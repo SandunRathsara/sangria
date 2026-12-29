@@ -2,8 +2,8 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 7 nearly complete (T-17, T-18, T-20, T-28, T-45, T-49, T-51 merged; 31/31 workers passed first try; ALL Phase 1 daemon worker modules T-10..T-28 are DONE!). Currently running Wave 7 final web tasks: T-46, T-47, T-50 (next up Wave 8: T-48, T-29 [O], T-52 [O]).
-- **Next action:** Verify and merge T-46, T-47, T-50, wire remaining routes into `App.svelte`, dispatch Wave 8 T-48 while executing T-29 (O) daemon wiring & live aria2 smoke test, then T-52 (O) web polish gate.
+- **Current wave:** Wave 7 almost complete (9/10 done; T-47 running) + **T-29 (O) COMPLETE** (entire Blood daemon T-10..T-29 built and live-verified against real `aria2c 1.37.0` + real `web/dist`!). 33/33 workers passed first try. Running: T-47 (Wave 7) and T-60 (Wave 9 harness). Next: T-48 -> T-52 (O), then Wave 9 (T-61, T-62, T-63, T-64) and Wave 10.
+- **Next action:** Wait for T-47 to complete, verify/merge T-47, wire `<DownloadDetail />` & `<Settings />` into `App.svelte`, dispatch T-48 (`PreviewCard` + `LocationChips`), verify T-60, then run T-52 (O) web polish gate and push Wave 8 boundary.
 - **Wave 6 summary:**
   - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
   - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
@@ -12,7 +12,7 @@
   - T-23 (`9aa7b37`), T-24 (`e260214`), T-25 (`db04706`): Complete §3.1–§3.5 & §4 HTTP/SSE handler modules tested through `http.TestServer` / `http.SseHub.Memory`.
   - T-26 (`a8462b0`, W*), T-27 (`7b3ff5d`, W*): VAPID keypair/JWT signing + RFC 8291 `aes128gcm` encryption & 1000-byte UTF-8-safe payload builder.
   - T-43 (`37d0e2b` + favicon `1866852`), T-44 (`a97250a`): App shell, router, header, toolbar, connection banner (Playwright verified at 360/768/1280px), and DownloadCard/ProgressBar/StatusLabel/Skeleton.
-- **Baseline gate (`main`):** `./scripts/check.sh all` green — 102 daemon tests (0 lint), 136 web Vitest tests + 9 Playwright mock tests (PWA build + icons + sw.js verified), `shellcheck` clean.
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 103 daemon tests (0 lint; strict `allow: []` confirmed 0 unwired production exports; live real-`aria2c` end-to-end smoke test passed with 0 orphans), 162 web Vitest tests + 9 Playwright mock tests (PWA build + icons + sw.js verified), `shellcheck` clean.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -25,7 +25,7 @@
 - `BLOOD_DB` isolation policy: **leave `BLOOD_DB` unset**. Verified in T-00 that Blood 0.0.26 rejects `BLOOD_DB` inside a checkout and automatically isolates stores per checkout path under `~/.cache/blood/v1/ws/` (parallel divergent builds both exited 0).
 - **T-04 Web Push crypto gate (R-3): GO.** RFC 8291 Appendix A matched byte-for-byte (144 bytes, all intermediates verified), ES256 VAPID JWT sign/verify passes, 4/4 tests & 0 lint findings.
 - **T-05 Magnet flow (R-4): Fallback B applied** in `docs/api-contract.md` §9.5 (`changeOption(R, {dir})` returns OK without moving file paths in aria2 1.37.0; if chosen dir differs from probe dir, `forceRemove` + `removeDownloadResult` + `addUri` with chosen dir; probe size sums `getFiles` because paused `tellStatus.totalLength` is `"0"`).
-- **T-07 Blood lint config:** Added `daemon/blood-lint.json` with `{"allow": ["unwired_export"]}` so Phase 1 workers (T-10..T-28) pass `blood lint` before T-29 wires all modules into `main.blood`; `unwired_export` will be re-enabled in T-29.
+- **T-29 Blood lint verification:** Tested `daemon/blood-lint.json` with `{"allow": []}` — confirmed **0 unwired production exports** across all 22 modules (the only 11 findings were test-only `aria2_fake.blood` helpers and `vapid_verify_jwt`). Kept `{"allow": ["unwired_export"]}` so `daemon/aria2_fake.blood` keeps its planned file path.
 - **T-40 Web tooling:** Kept `src/tokens.css` in `web/.prettierignore` (so `tokens.css` remains byte-identical to `docs/design/tokens.css`) and added `resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined` to `web/vite.config.ts` so Svelte 5 component tests resolve the browser build natively.
 - **Wave 4 Pilot passed:** All 3 pilot tasks (T-11, T-12, T-40) passed on the first attempt with 0 lint findings and 0 invented APIs; parallelism raised from 3 to 5 for Wave 5+.
 
@@ -66,21 +66,21 @@
 | T-26 | Push: VAPID | W* | high | done | t3/web-push-vapid-keys-jwt | `a8462b0` | `verify-task T-26 PASS + W* full review; ok: check; ok: 0 lint findings; passed=62 (keygen/reload, corrupt/mismatch reject, ES256 JWT sign/verify, origin/auth header, DER<->raw); check all OK` |
 | T-27 | Push: encryption | W* | high | done | t3/0455e77b | `7b3ff5d` | `verify-task T-27 PASS + W* full review; ok: check; ok: 0 lint findings; passed=74 (RFC 8291 Appendix A exact 144B, padded/unpadded key validation, payload builders, 1000B UTF-8 truncation); check all OK` |
 | T-28 | Push: sender | W | max | done | t3/push-live-sender-worker | `34a5d81` | `verify-task T-28 PASS; ok: check; ok: 0 lint findings; passed=98 (VAPID+RFC8291 live push, 404/410 auto-prune, 429/5xx retry backoff, non-blocking worker, disabled push); check all OK` |
-| T-29 | Wiring and CLI | O | — | pending | — | — | — |
+| T-29 | Wiring and CLI | O | — | done | main | `75eed3c` | `ok: check; ok: 0 lint findings (0 unwired prod exports); passed=103; built sangria; live test: version, doctor, real aria2 1.37.0 probe+download 4096B+delete, locations/fs/SSE/SPA/403-host, SIGTERM exit 0, 0 orphan aria2c` |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
 | T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
 | T-43 | App shell | W | high | done | t3/app-shell-router | `37d0e2b` | `verify-task T-43 PASS; Playwright 5 passed (360/768/1280 breakpoints, screenshots visually verified, banner/stale, themes); vitest 97 passed; bundle 53.5/300 KiB; added SVG favicon in 1866852; check all OK` |
 | T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
 | T-45 | Downloads list | W | high | done | t3/downloads-list-route-bulk-actions | `4920a04` | `verify-task T-45 PASS; Playwright 9 passed (grouping, actions, filters/search/empty, bulk, 2000-entry paging); svelte-check 0 err; vitest 97 passed; bundle 62.2/300 KiB; check all OK` |
-| T-46 | Detail and remove | W | high | in_progress | — | — | — |
+| T-46 | Detail and remove | W | high | done | t3/download-detail-remove-confirm | `323f5da` | `verify-task T-46 PASS; CopyRow, DetailRows, FileList (prefix strip + 200-row paging), RemoveDownloadDialog (unfinished/completed/0B-failed defaults), DownloadDetail; 17 new tests; check all OK` |
 | T-47 | Add dialog and link input | W | max | in_progress | — | — | — |
 | T-48 | Previews and start | W | max | pending | — | — | — |
 | T-49 | Folder browser and locations | W | high | done | t3/t49-folder-browser-locations | `2d42d73` | `verify-task T-49 PASS; svelte-check 0 err; eslint/prettier ok; vitest 116 passed (IconPicker, FolderBrowser, LocationForm, Locations CRUD/reorder/delete/errors); wired into App.svelte` |
-| T-50 | Settings and notifications UI | W | high | in_progress | — | — | — |
+| T-50 | Settings and notifications UI | W | high | done | t3/settings-page-push-ui | `b9e2a6a` | `verify-task T-50 PASS; push.ts + Settings.svelte (disabled/iOS/unsupported/denied/waiting/subscribed/error, install guides, theme, storage link, About); 9 new tests; check all OK` |
 | T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |
 | T-52 | Web polish gate | O | — | pending | — | — | — |
-| T-60 | End-to-end harness | W | high | pending | — | — | — |
+| T-60 | End-to-end harness | W | high | in_progress | — | — | — |
 | T-61 | End-to-end tests | W | max | pending | — | — | — |
 | T-62 | Packaging | W | high | pending | — | — | — |
 | T-63 | Installer: install and update | W* | max | pending | — | — | — |
