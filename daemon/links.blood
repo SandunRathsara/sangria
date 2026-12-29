@@ -1,0 +1,615 @@
+namespace sangria
+
+// Link validation, classification, magnet parsing, percent-decoding and batch
+// splitting per docs/api-contract.md §6. Never traps on arbitrary input.
+
+@derive(std.Eq, std.Show)
+pub struct ParsedLink {
+    pub kind: str,
+    pub source: str,
+    pub host: Option<str>,
+    pub name: str,
+    pub total_bytes: Option<u64>,
+}
+
+@derive(std.Eq, std.Show)
+pub enum LinkValidation {
+    Valid(ParsedLink),
+    Invalid { reason: str },
+}
+
+@derive(std.Eq, std.Show)
+pub struct BatchParseResult {
+    pub valid: Vec<ParsedLink>,
+    pub rejected: Vec<RejectedLink>,
+}
+
+priv fn is_trim_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8 || b == 10u8
+}
+
+priv fn trim_ascii_ws(s: str) -> str {
+    let n: u64 = s.len()
+    let start: u64 = 0u64
+    while start < n && is_trim_ws(s.byte(start)) {
+        start = start + 1u64
+    }
+    let end: u64 = n
+    while end > start && is_trim_ws(s.byte(end - 1u64)) {
+        end = end - 1u64
+    }
+    if start == 0u64 && end == n {
+        return s.clone()
+    }
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return s.clone()
+    }
+    s[start..end].clone()
+}
+
+priv fn lower_ascii_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+priv fn starts_with_ci(s: str, prefix: str) -> bool {
+    let p_len: u64 = prefix.len()
+    if p_len > s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < p_len {
+        if lower_ascii_byte(s.byte(i)) != lower_ascii_byte(prefix.byte(i)) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn has_bad_control_or_space(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b <= 32u8 || b == 127u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn is_ascii_letter(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_letter(b) || is_ascii_digit(b)
+}
+
+priv fn is_valid_scheme(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        return false
+    }
+    if !is_ascii_letter(s.byte(0u64)) {
+        return false
+    }
+    let i: u64 = 1u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if !is_ascii_alnum(b) && b != 43u8 && b != 45u8 && b != 46u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        if !is_ascii_digit(s.byte(i)) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 {
+        return .Some(b - 48u8)
+    }
+    if b >= 65u8 && b <= 70u8 {
+        return .Some(b - 55u8)
+    }
+    if b >= 97u8 && b <= 102u8 {
+        return .Some(b - 87u8)
+    }
+    .None
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    is_ascii_digit(b)
+        || (b >= 65u8 && b <= 70u8)
+        || (b >= 97u8 && b <= 102u8)
+}
+
+priv fn is_base32_byte(b: u8) -> bool {
+    is_ascii_letter(b) || (b >= 50u8 && b <= 55u8)
+}
+
+priv fn slice_opt(s: str, start: u64, end: u64) -> Option<str> {
+    let n: u64 = s.len()
+    if start > end || end > n {
+        return .None
+    }
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return .None
+    }
+    .Some(s[start..end].clone())
+}
+
+priv fn find_byte_from(s: str, needle: u8, start: u64) -> Option<u64> {
+    let n: u64 = s.len()
+    if start >= n {
+        return .None
+    }
+    let i: u64 = start
+    while i < n {
+        if s.byte(i) == needle {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn find_last_byte(s: str, needle: u8, start: u64, end_in: u64) -> Option<u64> {
+    let n: u64 = s.len()
+    let mut_end: u64 = end_in
+    if mut_end > n {
+        mut_end = n
+    }
+    if start >= mut_end {
+        return .None
+    }
+    let found: Option<u64> = .None
+    let i: u64 = start
+    while i < mut_end {
+        if s.byte(i) == needle {
+            found = .Some(i)
+        }
+        i = i + 1u64
+    }
+    found
+}
+
+pub fn percent_decode(raw: str, plus_as_space: bool) -> str {
+    let n: u64 = raw.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = raw.byte(i)
+        if plus_as_space && b == 43u8 {
+            out.push_byte(32u8)
+            i = i + 1u64
+        } else if b == 37u8 && (n - i) >= 3u64 {
+            let h1: u8 = raw.byte(i + 1u64)
+            let h2: u8 = raw.byte(i + 2u64)
+            match (hex_value(h1), hex_value(h2)) {
+                (.Some(v1), .Some(v2)) => {
+                    out.push_byte(v1 * 16u8 + v2)
+                    i = i + 3u64
+                },
+                _ => {
+                    out.push_byte(37u8)
+                    i = i + 1u64
+                },
+            }
+        } else {
+            out.push_byte(b)
+            i = i + 1u64
+        }
+    }
+    out.to_str() catch {
+        std.Malformed { .. } => raw.clone(),
+    }
+}
+
+priv fn invalid_link(reason: str) -> LinkValidation {
+    LinkValidation.Invalid { reason: reason.clone() }
+}
+
+priv fn valid_info_hash(hash: str) -> bool {
+    let n: u64 = hash.len()
+    if n == 40u64 {
+        let i: u64 = 0u64
+        while i < n {
+            if !is_hex_byte(hash.byte(i)) {
+                return false
+            }
+            i = i + 1u64
+        }
+        return true
+    }
+    if n == 32u64 {
+        let i: u64 = 0u64
+        while i < n {
+            if !is_base32_byte(hash.byte(i)) {
+                return false
+            }
+            i = i + 1u64
+        }
+        return true
+    }
+    false
+}
+
+priv fn parse_xl_value(raw: str) -> Option<u64> {
+    if !is_all_digits(raw) {
+        return .None
+    }
+    try {
+        .Some(std.num.parse_u64(raw)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn parse_magnet(trimmed: str) -> LinkValidation {
+    let query: Option<str> = slice_opt(trimmed, 8u64, trimmed.len())
+    let q: str = match query {
+        .Some(v) => v,
+        .None => return invalid_link("bad_magnet"),
+    }
+    let parts: Vec<str> = q.split("&")
+    let hash_raw: Option<str> = .None
+    let dn_raw: Option<str> = .None
+    let xl_raw: Option<str> = .None
+    for part in parts {
+        let eq: Option<u64> = find_byte_from(part, 61u8, 0u64)
+        if eq is .Some(eq_pos) {
+            let key_opt: Option<str> = slice_opt(part, 0u64, eq_pos)
+            let val_opt: Option<str> = slice_opt(part, eq_pos + 1u64, part.len())
+            match (key_opt, val_opt) {
+                (.Some(key), .Some(val)) => {
+                    if key == "xt" && hash_raw.is_none() {
+                        if starts_with_ci(val, "urn:btih:") {
+                            match slice_opt(val, 9u64, val.len()) {
+                                .Some(h) => {
+                                    if valid_info_hash(h) {
+                                        hash_raw = .Some(h)
+                                    }
+                                },
+                                .None => (),
+                            }
+                        }
+                    } else if key == "dn" && dn_raw.is_none() {
+                        let decoded: str = percent_decode(val, true)
+                        if !decoded.is_empty() {
+                            dn_raw = .Some(decoded)
+                        }
+                    } else if key == "xl" && xl_raw.is_none() {
+                        xl_raw = .Some(val.clone())
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    let hash: str = match hash_raw {
+        .Some(h) => h,
+        .None => return invalid_link("bad_magnet"),
+    }
+    let name: str = match dn_raw {
+        .Some(d) => d,
+        .None => {
+            let prefix: str = match slice_opt(hash, 0u64, 8u64) {
+                .Some(p) => p,
+                .None => hash.clone(),
+            }
+            "Magnet $prefix"
+        },
+    }
+    let total_bytes: Option<u64> = match xl_raw {
+        .Some(raw_xl) => parse_xl_value(raw_xl),
+        .None => .None,
+    }
+    LinkValidation.Valid(ParsedLink {
+        kind: "magnet",
+        source: trimmed.clone(),
+        host: .None,
+        name,
+        total_bytes,
+    })
+}
+
+priv fn valid_port(s: str) -> bool {
+    if !is_all_digits(s) {
+        return false
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    match parsed {
+        .Some(n) => n >= 1u64 && n <= 65535u64,
+        .None => false,
+    }
+}
+
+priv fn valid_hostname(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if !is_ascii_alnum(b) && b != 45u8 && b != 46u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn valid_ipv6_inner(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if !is_hex_byte(b) && b != 58u8 && b != 46u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn find_authority_end(s: str) -> u64 {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = s.byte(i)
+        if b == 47u8 || b == 63u8 || b == 35u8 {
+            return i
+        }
+        i = i + 1u64
+    }
+    n
+}
+
+priv fn derive_url_name(rest: str, auth_end: u64, fallback: str) -> str {
+    let n: u64 = rest.len()
+    if auth_end >= n {
+        return fallback.clone()
+    }
+    if rest.byte(auth_end) != 47u8 {
+        return fallback.clone()
+    }
+    let path_end: u64 = auth_end
+    let mut_path_end: u64 = path_end
+    while mut_path_end < n
+        && rest.byte(mut_path_end) != 63u8
+        && rest.byte(mut_path_end) != 35u8
+    {
+        mut_path_end = mut_path_end + 1u64
+    }
+    let last_slash_opt: Option<u64> =
+        find_last_byte(rest, 47u8, auth_end, mut_path_end)
+    let last_slash: u64 = match last_slash_opt {
+        .Some(v) => v,
+        .None => return fallback.clone(),
+    }
+    let seg_opt: Option<str> = slice_opt(rest, last_slash + 1u64, mut_path_end)
+    let seg: str = match seg_opt {
+        .Some(v) => v,
+        .None => return fallback.clone(),
+    }
+    if seg.is_empty() {
+        return fallback.clone()
+    }
+    let decoded: str = percent_decode(seg, false)
+    if decoded.is_empty() {
+        return fallback.clone()
+    }
+    decoded
+}
+
+priv fn parse_url(trimmed: str) -> LinkValidation {
+    let sep_opt: Option<u64> = try {
+        .Some(trimmed.find("://")?)
+    } catch {
+        std.NotFound { .. } => .None,
+    }
+    let sep: u64 = match sep_opt {
+        .Some(v) => v,
+        .None => return invalid_link("not_a_link"),
+    }
+    let scheme_opt: Option<str> = slice_opt(trimmed, 0u64, sep)
+    let scheme_raw: str = match scheme_opt {
+        .Some(v) => v,
+        .None => return invalid_link("not_a_link"),
+    }
+    if !is_valid_scheme(scheme_raw) {
+        return invalid_link("not_a_link")
+    }
+    let scheme: str = std.text.ascii_lower_str(scheme_raw)
+    let is_http: bool = scheme == "http" || scheme == "https"
+    let is_ftp: bool = scheme == "ftp" || scheme == "sftp"
+    if !is_http && !is_ftp {
+        return invalid_link("unsupported_scheme")
+    }
+    let rest_opt: Option<str> = slice_opt(trimmed, sep + 3u64, trimmed.len())
+    let rest: str = match rest_opt {
+        .Some(v) => v,
+        .None => return invalid_link("not_a_link"),
+    }
+    let auth_end: u64 = find_authority_end(rest)
+    let authority_opt: Option<str> = slice_opt(rest, 0u64, auth_end)
+    let authority: str = match authority_opt {
+        .Some(v) => v,
+        .None => return invalid_link("not_a_link"),
+    }
+    let at_opt: Option<u64> =
+        find_last_byte(authority, 64u8, 0u64, authority.len())
+    let hostport: str = match at_opt {
+        .Some(at) => match slice_opt(authority, at + 1u64, authority.len()) {
+            .Some(v) => v,
+            .None => return invalid_link("not_a_link"),
+        },
+        .None => authority.clone(),
+    }
+    let hp_len: u64 = hostport.len()
+    if hp_len == 0u64 {
+        return invalid_link("not_a_link")
+    }
+    let host: str = ""
+    if hostport.starts_with("[") {
+        let close_opt: Option<u64> = find_byte_from(hostport, 93u8, 1u64)
+        let close: u64 = match close_opt {
+            .Some(v) => v,
+            .None => return invalid_link("not_a_link"),
+        }
+        let inner_opt: Option<str> = slice_opt(hostport, 1u64, close)
+        let inner: str = match inner_opt {
+            .Some(v) => v,
+            .None => return invalid_link("not_a_link"),
+        }
+        if !valid_ipv6_inner(inner) {
+            return invalid_link("not_a_link")
+        }
+        if close + 1u64 < hp_len {
+            if hostport.byte(close + 1u64) != 58u8 {
+                return invalid_link("not_a_link")
+            }
+            let port_opt: Option<str> =
+                slice_opt(hostport, close + 2u64, hp_len)
+            let port: str = match port_opt {
+                .Some(v) => v,
+                .None => return invalid_link("not_a_link"),
+            }
+            if !valid_port(port) {
+                return invalid_link("not_a_link")
+            }
+        }
+        let bracket_opt: Option<str> = slice_opt(hostport, 0u64, close + 1u64)
+        host = match bracket_opt {
+            .Some(v) => v,
+            .None => return invalid_link("not_a_link"),
+        }
+    } else {
+        let colon_opt: Option<u64> = find_byte_from(hostport, 58u8, 0u64)
+        let host_part: str = match colon_opt {
+            .Some(colon) => match slice_opt(hostport, 0u64, colon) {
+                .Some(v) => v,
+                .None => return invalid_link("not_a_link"),
+            },
+            .None => hostport.clone(),
+        }
+        if colon_opt is .Some(colon) {
+            let port_opt: Option<str> =
+                slice_opt(hostport, colon + 1u64, hp_len)
+            let port: str = match port_opt {
+                .Some(v) => v,
+                .None => return invalid_link("not_a_link"),
+            }
+            if !valid_port(port) {
+                return invalid_link("not_a_link")
+            }
+        }
+        if !valid_hostname(host_part) {
+            return invalid_link("not_a_link")
+        }
+        host = host_part
+    }
+    let lower_host: str = std.text.ascii_lower_str(host)
+    let name: str = derive_url_name(rest, auth_end, lower_host)
+    let kind: str = if is_http { "http" } else { "ftp" }
+    LinkValidation.Valid(ParsedLink {
+        kind,
+        source: trimmed.clone(),
+        host: .Some(lower_host),
+        name,
+        total_bytes: .None,
+    })
+}
+
+pub fn validate_link(raw: str) -> LinkValidation {
+    let trimmed: str = trim_ascii_ws(raw)
+    let n: u64 = trimmed.len()
+    if n == 0u64 || n > 8192u64 {
+        return invalid_link("not_a_link")
+    }
+    let magnet_scheme: bool = starts_with_ci(trimmed, "magnet:?")
+    if has_bad_control_or_space(trimmed) {
+        if magnet_scheme {
+            return invalid_link("bad_magnet")
+        }
+        return invalid_link("not_a_link")
+    }
+    if magnet_scheme {
+        return parse_magnet(trimmed)
+    }
+    parse_url(trimmed)
+}
+
+pub fn parse_link_batch(text: str) -> BatchParseResult fails { SangriaError } {
+    let valid: Vec<ParsedLink> = Vec.new<ParsedLink>()
+    let rejected: Vec<RejectedLink> = Vec.new<RejectedLink>()
+    let seen_sources: Vec<str> = Vec.new<str>()
+    let lines: Vec<str> = text.split("\n")
+    let line_no: u64 = 0u64
+    let non_blank: u64 = 0u64
+    for raw_line in lines {
+        line_no = line_no + 1u64
+        let trimmed: str = trim_ascii_ws(raw_line)
+        if !trimmed.is_empty() {
+            non_blank = non_blank + 1u64
+            if non_blank > 50u64 {
+                fail sangria_error(
+                    422u16,
+                    "too_many_links",
+                    "Only 50 links can be added at once.",
+                )
+            }
+            match validate_link(trimmed) {
+                LinkValidation.Valid(parsed) => {
+                    if !seen_sources.contains(parsed.source.clone()) {
+                        seen_sources.push(parsed.source.clone())
+                        valid.push(parsed)
+                    }
+                },
+                LinkValidation.Invalid { reason } => {
+                    rejected.push(RejectedLink {
+                        line: line_no,
+                        text: trimmed.clone(),
+                        reason,
+                    })
+                },
+            }
+        }
+    }
+    BatchParseResult { valid, rejected }
+}
