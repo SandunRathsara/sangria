@@ -52,3 +52,59 @@ test "guard, json params/body, static spa and security headers via TestServer" {
         }
     }
 }
+
+@derive(std.Json, std.Eq)
+priv struct OptionalRecord {
+    pub schema: u64 = 1u64,
+    pub name: str,
+    pub total_bytes: Option<u64>,
+    pub note: Option<str>,
+}
+
+priv fn write_file_atomic_0600(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp: str = "$path.tmp"
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(tmp),
+        std.sys.OpenHow.ReadWriteCreateNew,
+        0o600u32,
+    )?
+    let write_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, content)?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+    }
+    std.sys.Fs.close(move fd)?
+    match write_res {
+        .Ok(()) => (),
+        .Err(err) => {
+            let rm_res: Result<(), std.sys.IoError> = try std.sys.Fs.remove(tmp)
+            match rm_res {
+                .Ok(()) => (),
+                .Err(_) => (),
+            }
+            fail err
+        },
+    }
+    std.sys.Fs.rename(tmp, path)?
+}
+
+test "atomic 0600 file write and json option roundtrip on MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        let rec: OptionalRecord = OptionalRecord {
+            schema: 1u64,
+            name: "demo.iso",
+            total_bytes: .None,
+            note: .Some("ok"),
+        }
+        let encoded: str = std.json.encode(rec)
+        assert encoded.contains("\"total_bytes\":null")
+        assert encoded.contains("\"note\":\"ok\"")
+
+        let target: str = "/data/state.json"
+        let bytes: Vec<u8> = std.bytes.of_str(encoded)
+        write_file_atomic_0600(target, bytes.view_of())?
+        let raw: str = std.sys.Fs.read_text(target)?
+        let decoded: OptionalRecord = std.json.decode<OptionalRecord>(raw)?
+        assert decoded == rec
+    }
+}
