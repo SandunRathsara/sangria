@@ -1,0 +1,444 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import Button from '../components/Button.svelte';
+  import Icon from '../components/Icon.svelte';
+  import Notice from '../components/Notice.svelte';
+  import Segmented from '../components/Segmented.svelte';
+  import Switch from '../components/Switch.svelte';
+  import type { EngineState } from '../lib/api/types';
+  import {
+    detectInstallPlatform,
+    getInstallPrompt,
+    isStandalone,
+    triggerInstallPrompt,
+  } from '../lib/pwa';
+  import {
+    detectPushSupport,
+    disablePushNotifications,
+    enablePushNotifications,
+    getCurrentSubscription,
+    sendTestNotification,
+    type PushSupportState,
+  } from '../lib/push';
+  import { t } from '../lib/strings';
+  import { connectionStore } from '../lib/stores/connection.svelte';
+  import { locationsStore } from '../lib/stores/locations.svelte';
+  import { serverStore } from '../lib/stores/server.svelte';
+  import { settingsStore, type ThemeChoice } from '../lib/stores/settings.svelte';
+  import { toastsStore } from '../lib/stores/toasts.svelte';
+
+  interface Props {
+    appVersion?: string;
+    onNavigate?: (path: string) => void;
+  }
+
+  let { appVersion = '0.1.0', onNavigate }: Props = $props();
+
+  const notificationsEnabled = $derived(serverStore.info?.push.enabled !== false);
+  const detectedSupport = $derived(detectPushSupport(serverStore.info?.push.enabled !== false));
+  let supportOverride = $state<PushSupportState | null>(null);
+  const support = $derived(supportOverride ?? detectedSupport);
+  const pushPublicKey = $derived(serverStore.info?.push.public_key ?? '');
+
+  const standalone = isStandalone();
+  const platform = detectInstallPlatform();
+  let hasPrompt = $state(getInstallPrompt() !== null);
+
+  let subscribed = $state(false);
+  let waiting = $state(false);
+  let busy = $state(false);
+  let testBusy = $state(false);
+  let subscribeError = $state(false);
+
+  const staticSupport = $derived(
+    support === 'ios_not_installed' || support === 'unsupported' || support === 'denied',
+  );
+  const switchChecked = $derived(waiting || (subscribed && support === 'ready'));
+  const switchDisabled = $derived(busy || waiting || connectionStore.isStale || staticSupport);
+  const showTestButton = $derived(subscribed && support === 'ready' && !waiting && !subscribeError);
+  const notifyHint = $derived(waiting ? t('settings.notifyWaiting') : t('settings.notifyHint'));
+
+  const locationCount = $derived(locationsStore.items.length);
+  const daemonVersion = $derived(serverStore.info?.version ?? t('common.unknown'));
+  const hostName = $derived(serverStore.info?.host_name ?? t('common.unknown'));
+  const engine = $derived(serverStore.info?.engine ?? null);
+  const engineStateLabel = $derived(engine ? engineStateText(engine.state) : t('common.unknown'));
+  const engineValue = $derived(
+    engine?.version
+      ? `${t('settings.engineValue', { version: engine.version })} · ${engineStateLabel}`
+      : engineStateLabel,
+  );
+
+  const themeOptions = [
+    { value: 'system', label: t('settings.themeSystem') },
+    { value: 'dark', label: t('settings.themeDark') },
+    { value: 'light', label: t('settings.themeLight') },
+  ];
+
+  function engineStateText(state: EngineState): string {
+    if (state === 'running') return t('settings.engineRunning');
+    if (state === 'starting') return t('settings.engineStarting');
+    if (state === 'restarting') return t('settings.engineRestarting');
+    if (state === 'unavailable') return t('settings.engineUnavailable');
+    return t('common.unknown');
+  }
+
+  onMount(() => {
+    let cancelled = false;
+    if (notificationsEnabled && support === 'ready') {
+      void getCurrentSubscription().then((subscription) => {
+        if (!cancelled && subscription) subscribed = true;
+      });
+    }
+    const onPrompt = () => {
+      hasPrompt = true;
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+    };
+  });
+
+  async function handleToggle(next: boolean): Promise<void> {
+    if (busy || switchDisabled) return;
+    subscribeError = false;
+    busy = true;
+    if (next) {
+      waiting = true;
+      try {
+        const result = await enablePushNotifications(pushPublicKey);
+        if (result.status === 'subscribed') {
+          subscribed = true;
+          supportOverride = 'ready';
+        } else if (result.status === 'denied') {
+          subscribed = false;
+          supportOverride = 'denied';
+        } else if (result.status === 'dismissed') {
+          subscribed = false;
+        } else {
+          subscribed = false;
+          subscribeError = true;
+        }
+      } finally {
+        waiting = false;
+        busy = false;
+      }
+    } else {
+      try {
+        const ok = await disablePushNotifications();
+        if (ok) {
+          subscribed = false;
+        } else {
+          toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+        }
+      } finally {
+        busy = false;
+      }
+    }
+  }
+
+  async function handleTest(): Promise<void> {
+    if (testBusy) return;
+    testBusy = true;
+    try {
+      const ok = await sendTestNotification();
+      if (ok) {
+        toastsStore.push({ tone: 'info', title: t('toast.testSent') });
+      } else {
+        toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+      }
+    } finally {
+      testBusy = false;
+    }
+  }
+
+  async function handleInstallClick(): Promise<void> {
+    await triggerInstallPrompt();
+    hasPrompt = getInstallPrompt() !== null;
+  }
+
+  function handleThemeChange(value: string): void {
+    const next: ThemeChoice = value === 'dark' || value === 'light' ? value : 'system';
+    settingsStore.setTheme(next);
+  }
+
+  function handleLocationsClick(event: MouseEvent): void {
+    if (!onNavigate) return;
+    event.preventDefault();
+    onNavigate('/locations');
+  }
+</script>
+
+<div class="settings">
+  {#if notificationsEnabled}
+    <section class="settings-section" aria-labelledby="settings-notifications">
+      <h2 class="settings-section__title" id="settings-notifications">
+        {t('settings.notifications')}
+      </h2>
+      <div class="card">
+        <Switch
+          checked={switchChecked}
+          disabled={switchDisabled}
+          label={t('settings.notifyToggle')}
+          hint={notifyHint}
+          onchange={(checked) => void handleToggle(checked)}
+        />
+        {#if support === 'ios_not_installed'}
+          <Notice tone="info" detail={t('settings.notifyIos')} />
+        {:else if support === 'unsupported'}
+          <Notice tone="info" detail={t('settings.notifyUnsupported')} />
+        {:else if support === 'denied'}
+          <Notice tone="warning" detail={t('settings.notifyBlocked')} />
+        {/if}
+        {#if subscribeError}
+          <Notice tone="danger" detail={t('settings.notifyError')} />
+        {/if}
+        {#if showTestButton}
+          <div class="settings-test">
+            <Button
+              variant="secondary"
+              icon="bell"
+              disabled={busy || testBusy || connectionStore.isStale}
+              onclick={() => void handleTest()}
+            >
+              {t('settings.notifyTest')}
+            </Button>
+          </div>
+        {/if}
+      </div>
+    </section>
+  {/if}
+
+  {#if !standalone}
+    <section class="settings-section" aria-labelledby="settings-install">
+      <h2 class="settings-section__title" id="settings-install">{t('settings.install')}</h2>
+      <div class="card">
+        {#if hasPrompt}
+          <p class="settings-section__lead">{t('settings.installBody')}</p>
+          <div class="settings-install-action">
+            <Button variant="primary" icon="install" onclick={() => void handleInstallClick()}>
+              {t('settings.install')}
+            </Button>
+          </div>
+        {:else if platform === 'ios'}
+          <div class="install-steps">
+            <h3 class="install-steps__title">{t('install.iosTitle')}</h3>
+            <ol>
+              <li class="install-steps__item">
+                <span>{t('install.ios1')}</span>
+                <Icon name="share" />
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.ios2')}</span>
+                <Icon name="add-to-home" />
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.ios3')}</span>
+              </li>
+            </ol>
+          </div>
+        {:else if platform === 'android'}
+          <div class="install-steps">
+            <h3 class="install-steps__title">{t('install.androidTitle')}</h3>
+            <ol>
+              <li class="install-steps__item">
+                <span>{t('install.android1')}</span>
+                <Icon name="more" />
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.android2')}</span>
+                <Icon name="add-to-home" />
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.android3')}</span>
+              </li>
+            </ol>
+          </div>
+        {:else if platform === 'chrome'}
+          <div class="install-steps">
+            <h3 class="install-steps__title">{t('install.chromeTitle')}</h3>
+            <ol>
+              <li class="install-steps__item">
+                <span>{t('install.chrome1')}</span>
+                <Icon name="install" />
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.chrome2')}</span>
+              </li>
+            </ol>
+          </div>
+        {:else if platform === 'mac'}
+          <div class="install-steps">
+            <h3 class="install-steps__title">{t('install.macTitle')}</h3>
+            <ol>
+              <li class="install-steps__item">
+                <span>{t('install.mac1')}</span>
+              </li>
+              <li class="install-steps__item">
+                <span>{t('install.mac2')}</span>
+              </li>
+            </ol>
+          </div>
+        {:else}
+          <div class="install-steps">
+            <h3 class="install-steps__title">{t('install.otherTitle')}</h3>
+            <p class="settings-section__lead">{t('install.otherBody')}</p>
+          </div>
+        {/if}
+      </div>
+    </section>
+  {/if}
+
+  <section class="settings-section" aria-labelledby="settings-appearance">
+    <h2 class="settings-section__title" id="settings-appearance">{t('settings.appearance')}</h2>
+    <Segmented
+      label={t('settings.theme')}
+      options={themeOptions}
+      value={settingsStore.theme}
+      onchange={handleThemeChange}
+    />
+  </section>
+
+  <section class="settings-section" aria-labelledby="settings-storage">
+    <h2 class="settings-section__title" id="settings-storage">{t('settings.storage')}</h2>
+    <div class="card card--rows">
+      <a class="settings-link" href="/locations" onclick={handleLocationsClick}>
+        <Icon name="loc-folder" />
+        <span>{t('loc.title')}</span>
+        <span class="settings-link__value num">
+          {t('settings.locationsCount', { count: locationCount })}
+        </span>
+        <Icon name="chevron-right" size="sm" />
+      </a>
+    </div>
+  </section>
+
+  <section class="settings-section" aria-labelledby="settings-about">
+    <h2 class="settings-section__title" id="settings-about">{t('settings.about')}</h2>
+    <div class="card card--rows">
+      <dl class="rows">
+        <div class="rows__row">
+          <dt class="rows__label">{t('settings.appVersion')}</dt>
+          <dd class="rows__value">{appVersion}</dd>
+        </div>
+        <div class="rows__row">
+          <dt class="rows__label">{t('settings.daemonVersion')}</dt>
+          <dd class="rows__value">{daemonVersion}</dd>
+        </div>
+        <div class="rows__row">
+          <dt class="rows__label">{t('settings.engine')}</dt>
+          <dd class="rows__value">{engineValue}</dd>
+        </div>
+        <div class="rows__row">
+          <dt class="rows__label">{t('settings.host')}</dt>
+          <dd class="rows__value">{hostName}</dd>
+        </div>
+      </dl>
+    </div>
+  </section>
+</div>
+
+<style>
+  .settings-section {
+    margin-bottom: var(--space-6);
+  }
+  .settings-section__title {
+    margin-bottom: var(--space-2);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-semibold);
+    color: var(--color-text-2);
+  }
+  .settings-section .card {
+    padding: var(--space-4);
+  }
+  .settings-section .card--rows {
+    padding: var(--space-1) var(--space-4);
+  }
+  .settings-section :global(.notice) {
+    margin-top: var(--space-4);
+  }
+  .settings-test,
+  .settings-install-action {
+    margin-top: var(--space-4);
+  }
+  .settings-link {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 3.5rem;
+    font-weight: var(--weight-medium);
+  }
+  .settings-link__value {
+    margin-left: auto;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    color: var(--color-text-2);
+  }
+  .settings-link > :global(.icon) {
+    color: var(--color-text-2);
+  }
+  .install-steps {
+    counter-reset: step;
+  }
+  .install-steps__title {
+    font-weight: var(--weight-semibold);
+    margin-bottom: var(--space-2);
+  }
+  .install-steps__item {
+    counter-increment: step;
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: var(--size-touch);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+  }
+  .install-steps__item::before {
+    content: counter(step);
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 1.75rem;
+    height: 1.75rem;
+    border-radius: 50%;
+    background: var(--color-surface-3);
+    font-weight: var(--weight-semibold);
+    font-variant-numeric: tabular-nums;
+  }
+  .install-steps__item :global(.icon) {
+    margin-left: auto;
+    color: var(--color-text-2);
+  }
+  .settings-section__lead {
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    margin-bottom: var(--space-3);
+  }
+  .rows {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+  }
+  .rows__row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding: var(--space-2) 0;
+  }
+  .rows__label {
+    color: var(--color-text-2);
+  }
+  .rows__value {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 639.98px) {
+    .settings-test :global(.button),
+    .settings-install-action :global(.button) {
+      width: 100%;
+    }
+  }
+</style>
