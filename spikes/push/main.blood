@@ -1,0 +1,462 @@
+namespace spike_push
+
+@derive(Eq, Show, Copy)
+pub enum PushError {
+    InvalidKey,
+    InvalidSalt,
+    InvalidAuthSecret,
+    BadKeyShare,
+    BadBase64,
+    BadDer,
+    BadHkdf,
+    BadAead,
+    BadLength,
+    RandomFailed,
+}
+
+@derive(std.Json)
+pub struct VapidJwtHeader {
+    pub alg: str,
+    pub typ: str,
+}
+
+@derive(std.Json)
+pub struct VapidClaims {
+    pub aud: str,
+    pub exp: u64,
+    pub sub: str,
+}
+
+pub struct KeyPair {
+    pub private_key: [u8; 32],
+    pub public_key: [u8; 65],
+}
+
+pub struct Aes128GcmTraced {
+    pub as_public: [u8; 65],
+    pub ecdh_secret: [u8; 32],
+    pub prk_key: [u8; 32],
+    pub ikm: [u8; 32],
+    pub prk: [u8; 32],
+    pub cek: [u8; 16],
+    pub nonce: [u8; 12],
+    pub output: Vec<u8>,
+}
+
+@derive(Copy)
+priv struct DerInt {
+    start: u64,
+    len: u64,
+    next: u64,
+}
+
+pub fn b64url_encode(data: [u8]) -> str {
+    std.enc.base64_str(data, std.enc.Base64.UrlNoPad)
+}
+
+priv fn b64url_decode(s: str) -> Vec<u8> fails { PushError } {
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    std.enc.base64_decode_vec(raw.view_of(), std.enc.Base64.UrlNoPad) catch {
+        std.Malformed { .. } => fail PushError.BadBase64,
+    }
+}
+
+pub fn bytes32(v: Vec<u8>) -> [u8; 32] fails { PushError } {
+    if v.len() != 32u64 { fail PushError.BadLength }
+    let src: [u8] = v.view_of()
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[i] }
+    out
+}
+
+pub fn bytes16(v: Vec<u8>) -> [u8; 16] fails { PushError } {
+    if v.len() != 16u64 { fail PushError.BadLength }
+    let src: [u8] = v.view_of()
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = src[i] }
+    out
+}
+
+pub fn bytes12(v: Vec<u8>) -> [u8; 12] fails { PushError } {
+    if v.len() != 12u64 { fail PushError.BadLength }
+    let src: [u8] = v.view_of()
+    let out: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { out[i] = src[i] }
+    out
+}
+
+priv fn bytes64(v: Vec<u8>) -> [u8; 64] fails { PushError } {
+    if v.len() != 64u64 { fail PushError.BadLength }
+    let src: [u8] = v.view_of()
+    let out: [u8; 64] = [0u8; 64]
+    for i in 0..64u64 { out[i] = src[i] }
+    out
+}
+
+pub fn bytes65(v: Vec<u8>) -> [u8; 65] fails { PushError } {
+    if v.len() != 65u64 { fail PushError.BadLength }
+    let src: [u8] = v.view_of()
+    let out: [u8; 65] = [0u8; 65]
+    for i in 0..65u64 { out[i] = src[i] }
+    out
+}
+
+pub fn p256_public_bytes(d: [u8; 32]) -> [u8; 65] fails { PushError } {
+    if !tls.p256_scalar_valid(d) { fail PushError.InvalidKey }
+    let out = std.bytes.Bytes.with_capacity(65u64)
+    tls.p256_public(d, mut out)
+    if out.len() != 65u64 { fail PushError.InvalidKey }
+    bytes65(out.into_vec())?
+}
+
+pub fn ecdh_secret(as_private: [u8; 32], ua_public: [u8]) -> [u8; 32] fails { PushError } {
+    if !tls.p256_scalar_valid(as_private) { fail PushError.InvalidKey }
+    if ua_public.len != 65u64 { fail PushError.InvalidKey }
+    let shared = try {
+        tls.p256_shared(as_private, ua_public)?
+    } catch {
+        tls.BadKeyShare { .. } => fail PushError.BadKeyShare,
+    }
+    let bytes: [u8; 32] = shared.expose()
+    shared.wipe()
+    bytes
+}
+
+pub fn encrypt_aes128gcm_deterministic_traced(
+    as_private: [u8; 32],
+    salt: [u8; 16],
+    auth_secret: [u8; 16],
+    ua_public: [u8],
+    plaintext: [u8],
+) -> Aes128GcmTraced fails { PushError } {
+    let as_public: [u8; 65] = p256_public_bytes(as_private)?
+    let ecdh: [u8; 32] = ecdh_secret(as_private, ua_public)?
+    let prk_key: [u8; 32] = std.crypto.hkdf_sha256_extract(auth_secret, ecdh)
+
+    let key_info = std.bytes.Bytes.with_capacity(144u64)
+    key_info.push_str("WebPush: info")
+    key_info.push_byte(0u8)
+    key_info.push_bytes(ua_public)
+    key_info.push_bytes(as_public)
+
+    let ikm_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk_key, key_info.view_of(), 32u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail PushError.BadHkdf,
+    }
+    let ikm: [u8; 32] = bytes32(ikm_vec)?
+    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(salt, ikm)
+
+    let cek_info = std.bytes.Bytes.with_capacity(28u64)
+    cek_info.push_str("Content-Encoding: aes128gcm")
+    cek_info.push_byte(0u8)
+    let cek_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk, cek_info.view_of(), 16u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail PushError.BadHkdf,
+    }
+    let cek: [u8; 16] = bytes16(cek_vec)?
+
+    let nonce_info = std.bytes.Bytes.with_capacity(24u64)
+    nonce_info.push_str("Content-Encoding: nonce")
+    nonce_info.push_byte(0u8)
+    let nonce_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk, nonce_info.view_of(), 12u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail PushError.BadHkdf,
+    }
+    let nonce: [u8; 12] = bytes12(nonce_vec)?
+
+    let record = std.bytes.Bytes.with_capacity(plaintext.len + 1u64)
+    record.push_bytes(plaintext)
+    record.push_byte(0x02u8)
+
+    let out = std.bytes.Bytes.with_capacity(87u64 + plaintext.len)
+    out.push_bytes(salt)
+    out.push_u32_be(4096u32)
+    out.push_byte(65u8)
+    out.push_bytes(as_public)
+    try {
+        std.crypto.aes_gcm_seal(
+            cek,
+            nonce,
+            "",
+            record.view_of(),
+            mut out,
+        )?
+    } catch {
+        std.crypto.AeadError.BadTag
+        | std.crypto.AeadError.InvalidKeyLength
+        | std.crypto.AeadError.InvalidNonceLength
+        | std.crypto.AeadError.InputTooLong => fail PushError.BadAead,
+    }
+
+    Aes128GcmTraced {
+        as_public,
+        ecdh_secret: ecdh,
+        prk_key,
+        ikm,
+        prk,
+        cek,
+        nonce,
+        output: out.into_vec(),
+    }
+}
+
+pub fn encrypt_aes128gcm_deterministic(
+    as_private: [u8; 32],
+    salt: [u8; 16],
+    auth_secret: [u8; 16],
+    ua_public: [u8],
+    plaintext: [u8],
+) -> Vec<u8> fails { PushError } {
+    let traced: Aes128GcmTraced = encrypt_aes128gcm_deterministic_traced(
+        as_private,
+        salt,
+        auth_secret,
+        ua_public,
+        plaintext,
+    )?
+    traced.output
+}
+
+pub fn random_scalar() -> [u8; 32] needs { std.sys.Random } fails { PushError } {
+    loop {
+        let raw: Vec<u8> = std.sys.Random.bytes(32u64) catch {
+            std.os.Errno { .. } => fail PushError.RandomFailed,
+        }
+        let candidate: [u8; 32] = bytes32(raw)?
+        if tls.p256_scalar_valid(candidate) {
+            break candidate
+        }
+        continue
+    }
+}
+
+pub fn encrypt_aes128gcm(
+    auth_secret: [u8; 16],
+    ua_public: [u8],
+    plaintext: [u8],
+) -> Vec<u8> needs { std.sys.Random } fails { PushError } {
+    let salt_raw: Vec<u8> = std.sys.Random.bytes(16u64) catch {
+        std.os.Errno { .. } => fail PushError.RandomFailed,
+    }
+    let salt: [u8; 16] = bytes16(salt_raw)?
+    let as_private: [u8; 32] = random_scalar()?
+    encrypt_aes128gcm_deterministic(
+        as_private,
+        salt,
+        auth_secret,
+        ua_public,
+        plaintext,
+    )?
+}
+
+pub fn generate_p256_keypair() -> KeyPair needs { std.sys.Random } fails { PushError } {
+    let private_key: [u8; 32] = random_scalar()?
+    let public_key: [u8; 65] = p256_public_bytes(private_key)?
+    KeyPair { private_key, public_key }
+}
+
+pub fn der_to_raw_p256(der: [u8]) -> [u8; 64] fails { PushError } {
+    if der.len < 8u64 { fail PushError.BadDer }
+    if der[0] != 0x30u8 { fail PushError.BadDer }
+    let seq_len: u64 = der[1].to_u64()
+    if (seq_len & 0x80u64) != 0u64 { fail PushError.BadDer }
+    let seq_start: u64 = 2u64
+    if seq_len > der.len - seq_start { fail PushError.BadDer }
+    let seq_end: u64 = seq_start + seq_len
+    if seq_end != der.len { fail PushError.BadDer }
+    let r: DerInt = parse_der_int(der, seq_start, seq_end)?
+    let s: DerInt = parse_der_int(der, r.next, seq_end)?
+    if s.next != seq_end { fail PushError.BadDer }
+    let raw: [u8; 64] = [0u8; 64]
+    let r_off: u64 = 32u64 - r.len
+    for i in 0..r.len { raw[r_off + i] = der[r.start + i] }
+    let s_off: u64 = 64u64 - s.len
+    for i in 0..s.len { raw[s_off + i] = der[s.start + i] }
+    raw
+}
+
+priv fn parse_der_int(der: [u8], at: u64, end: u64) -> DerInt fails { PushError } {
+    if at >= end { fail PushError.BadDer }
+    if der[at] != 0x02u8 { fail PushError.BadDer }
+    let len_pos: u64 = at + 1u64
+    if len_pos >= end { fail PushError.BadDer }
+    let ilen: u64 = der[len_pos].to_u64()
+    if ilen == 0u64 || (ilen & 0x80u64) != 0u64 || ilen > 33u64 {
+        fail PushError.BadDer
+    }
+    let start: u64 = len_pos + 1u64
+    if start >= end { fail PushError.BadDer }
+    if ilen > end - start { fail PushError.BadDer }
+    if der[start] >= 0x80u8 { fail PushError.BadDer }
+    let data_start: u64 = if ilen > 1u64 && der[start] == 0x00u8 {
+        if der[start + 1u64] < 0x80u8 { fail PushError.BadDer }
+        start + 1u64
+    } else {
+        if ilen == 1u64 && der[start] == 0x00u8 { fail PushError.BadDer }
+        start
+    }
+    let data_len: u64 = ilen - (data_start - start)
+    if data_len == 0u64 || data_len > 32u64 { fail PushError.BadDer }
+    DerInt { start: data_start, len: data_len, next: start + ilen }
+}
+
+priv fn der_int_start(bytes: [u8]) -> u64 {
+    let start: u64 = 0u64
+    loop {
+        if start + 1u64 >= bytes.len || bytes[start] != 0x00u8 {
+            break
+        }
+        start += 1u64
+    }
+    start
+}
+
+priv fn push_der_integer(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let start: u64 = der_int_start(bytes)
+    let body_len: u64 = bytes.len - start
+    let pad: bool = (bytes[start] & 0x80u8) != 0u8
+    let enc_len: u64 = if pad { body_len + 1u64 } else { body_len }
+    out.push_byte(0x02u8)
+    out.push_byte(enc_len.to_u8())
+    if pad { out.push_byte(0x00u8) }
+    out.push_bytes(bytes[start..bytes.len])
+}
+
+pub fn raw_to_der_p256(raw: [u8; 64]) -> Vec<u8> {
+    let r: [u8] = raw[0u64..32u64]
+    let s: [u8] = raw[32u64..64u64]
+    let r_start: u64 = der_int_start(r)
+    let s_start: u64 = der_int_start(s)
+    let r_len: u64 = r.len - r_start
+    let s_len: u64 = s.len - s_start
+    let r_pad: bool = (r[r_start] & 0x80u8) != 0u8
+    let s_pad: bool = (s[s_start] & 0x80u8) != 0u8
+    let r_enc: u64 = if r_pad { r_len + 1u64 } else { r_len }
+    let s_enc: u64 = if s_pad { s_len + 1u64 } else { s_len }
+    let body_len: u64 = 2u64 + r_enc + 2u64 + s_enc
+    let out = std.bytes.Bytes.with_capacity(2u64 + body_len)
+    out.push_byte(0x30u8)
+    out.push_byte(body_len.to_u8())
+    push_der_integer(mut out, r)
+    push_der_integer(mut out, s)
+    out.into_vec()
+}
+
+pub fn sign_vapid_jwt(
+    private_key: [u8; 32],
+    aud: str,
+    exp: u64,
+    sub: str,
+) -> str fails { PushError } {
+    if !tls.p256_scalar_valid(private_key) { fail PushError.InvalidKey }
+    let header_json: str = std.json.encode(VapidJwtHeader { alg: "ES256", typ: "JWT" })
+    let claims_json: str = std.json.encode(VapidClaims {
+        aud: aud.clone(),
+        exp,
+        sub: sub.clone(),
+    })
+    let header_bytes: Vec<u8> = std.bytes.of_str(header_json)
+    let claims_bytes: Vec<u8> = std.bytes.of_str(claims_json)
+    let header_b64: str = b64url_encode(header_bytes.view_of())
+    let claims_b64: str = b64url_encode(claims_bytes.view_of())
+    let signing_input: str = "$header_b64.$claims_b64"
+    let input_bytes: Vec<u8> = std.bytes.of_str(signing_input)
+    let digest: [u8; 32] = std.crypto.sha256(input_bytes.view_of())
+    let der: Vec<u8> = tls.ecdsa_p256_sign(private_key, digest)
+    let raw: [u8; 64] = der_to_raw_p256(der.view_of())?
+    let sig_b64: str = b64url_encode(raw)
+    "$signing_input.$sig_b64"
+}
+
+priv fn try_b64url_decode(s: str) -> Option<Vec<u8>> {
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    let decoded: Vec<u8> = std.enc.base64_decode_vec(
+        raw.view_of(),
+        std.enc.Base64.UrlNoPad,
+    ) catch {
+        std.Malformed { .. } => return .None,
+    }
+    .Some(decoded)
+}
+
+pub fn verify_vapid_jwt(public_key: [u8], jwt: str) -> bool {
+    if public_key.len != 65u64 || public_key[0] != 0x04u8 {
+        return false
+    }
+    let parts: Vec<str> = jwt.split(".")
+    if parts.len() != 3u64 { return false }
+    let header_b64: str = parts.get_cloned(0u64) ?? ""
+    let claims_b64: str = parts.get_cloned(1u64) ?? ""
+    let sig_b64: str = parts.get_cloned(2u64) ?? ""
+    if header_b64.is_empty() || claims_b64.is_empty() || sig_b64.is_empty() {
+        return false
+    }
+    let header_raw: Vec<u8> = match try_b64url_decode(header_b64) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let claims_raw: Vec<u8> = match try_b64url_decode(claims_b64) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if claims_raw.is_empty() { return false }
+    let header_text: str = std.text.from_utf8_slice(header_raw.view_of()) catch {
+        std.Malformed { .. } => return false,
+    }
+    let header: VapidJwtHeader = std.json.decode<VapidJwtHeader>(header_text) catch {
+        std.json.Bad { .. } => return false,
+    }
+    if header.alg != "ES256" { return false }
+    let sig_raw: Vec<u8> = match try_b64url_decode(sig_b64) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    if sig_raw.len() != 64u64 { return false }
+    let sig64: [u8; 64] = [0u8; 64]
+    let sig_src: [u8] = sig_raw.view_of()
+    for i in 0..64u64 { sig64[i] = sig_src[i] }
+    let der: Vec<u8> = raw_to_der_p256(sig64)
+    let signing_input: str = "$header_b64.$claims_b64"
+    let input_bytes: Vec<u8> = std.bytes.of_str(signing_input)
+    let digest: [u8; 32] = std.crypto.sha256(input_bytes.view_of())
+    try {
+        tls.ecdsa_verify(tls.Curve.P256, public_key, digest, der.view_of())?
+        true
+    } catch {
+        tls.BadSignature { .. } => false,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { PushError, std.sys.IoError } {
+    let kp: KeyPair = generate_p256_keypair()?
+    let pub_b64: str = b64url_encode(kp.public_key)
+    let jwt: str = sign_vapid_jwt(
+        kp.private_key,
+        "https://push.example.com",
+        1893456000u64,
+        "mailto:push@example.com",
+    )?
+    let verified: bool = verify_vapid_jwt(kp.public_key, jwt)
+    let ua: KeyPair = generate_p256_keypair()?
+    let auth_raw: Vec<u8> = std.sys.Random.bytes(16u64) catch {
+        std.os.Errno { .. } => fail PushError.RandomFailed,
+    }
+    let auth_secret: [u8; 16] = bytes16(auth_raw)?
+    let sample_plain: Vec<u8> = std.bytes.of_str("Sangria push test")
+    let sealed: Vec<u8> = encrypt_aes128gcm(
+        auth_secret,
+        ua.public_key,
+        sample_plain.view_of(),
+    )?
+    if sealed.len() != 86u64 + sample_plain.len() + 1u64 + 16u64 {
+        std.sys.Stdio.eprintln("push encryption length mismatch")
+        return 1u8
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("public_key: $pub_b64\n"))?
+    std.sys.Stdio.write_out(std.bytes.of_str("vapid_jwt: $jwt\n"))?
+    std.sys.Stdio.write_out(std.bytes.of_str("vapid_verified: $verified\n"))?
+    if verified { 0u8 } else { 1u8 }
+}

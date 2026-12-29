@@ -1,0 +1,199 @@
+namespace spike_push
+
+priv fn bad_der_rejected(der: [u8]) -> bool {
+    let _out: [u8; 64] = der_to_raw_p256(der) catch {
+        PushError.BadDer => return true,
+        PushError.InvalidKey => return false,
+        PushError.InvalidSalt => return false,
+        PushError.InvalidAuthSecret => return false,
+        PushError.BadKeyShare => return false,
+        PushError.BadBase64 => return false,
+        PushError.BadHkdf => return false,
+        PushError.BadAead => return false,
+        PushError.BadLength => return false,
+        PushError.RandomFailed => return false,
+    }
+    false
+}
+
+test "rfc8291_appendix_a_exact_vector" {
+    let as_private: [u8; 32] = bytes32(b64url_decode(
+        "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+    )?)?
+    let ua_public: Vec<u8> = b64url_decode(
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4"
+    )?
+    let salt: [u8; 16] = bytes16(b64url_decode("DGv6ra1nlYgDCS1FRnbzlw")?)?
+    let auth_secret: [u8; 16] = bytes16(b64url_decode("BTBZMqHH6r4Tts7J_aSIgg")?)?
+    let plaintext: Vec<u8> = std.bytes.of_str("When I grow up, I want to be a watermelon")
+
+    let traced: Aes128GcmTraced = encrypt_aes128gcm_deterministic_traced(
+        as_private,
+        salt,
+        auth_secret,
+        ua_public.view_of(),
+        plaintext.view_of(),
+    )?
+
+    let as_public_b64: str = b64url_encode(traced.as_public)
+    let want_as_public: str = "BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYW"
+    want_as_public.push("AmS6TlzAC8wEqKK6PBru3jl7A8")
+    assert as_public_b64 == want_as_public
+    assert b64url_encode(traced.ecdh_secret) == "kyrL1jIIOHEzg3sM2ZWRHDRB62YACZhhSlknJ672kSs"
+    assert b64url_encode(traced.prk_key) == "Snr3JMxaHVDXHWJn5wdC52WjpCtd2EIEGBykDcZW32k"
+    assert b64url_encode(traced.ikm) == "S4lYMb_L0FxCeq0WhDx813KgSYqU26kOyzWUdsXYyrg"
+    assert b64url_encode(traced.prk) == "09_eUZGrsvxChDCGRCdkLiDXrReGOEVeSCdCcPBSJSc"
+    assert b64url_encode(traced.cek) == "oIhVW04MRdy2XN9CiKLxTg"
+    assert b64url_encode(traced.nonce) == "4h_95klXJ5E_qnoN"
+
+    let expected_b64: str = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlm"
+    expected_b64.push("lMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK")
+    expected_b64.push("4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")
+    let expected: Vec<u8> = b64url_decode(expected_b64)?
+    assert expected.len() == 144u64
+    assert traced.output.len() == 144u64
+    assert std.bytes.eq(traced.output.view_of(), expected.view_of())
+
+    let direct: Vec<u8> = encrypt_aes128gcm_deterministic(
+        as_private,
+        salt,
+        auth_secret,
+        ua_public.view_of(),
+        plaintext.view_of(),
+    )?
+    assert std.bytes.eq(direct.view_of(), expected.view_of())
+}
+
+test "vapid_es256_jwt_sign_and_verify" {
+    let private_key: [u8; 32] = bytes32(b64url_decode(
+        "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw"
+    )?)?
+    let public_key: [u8; 65] = p256_public_bytes(private_key)?
+    let jwt: str = sign_vapid_jwt(
+        private_key,
+        "https://fcm.googleapis.com",
+        1893456000u64,
+        "mailto:alerts@example.com",
+    )?
+    let parts: Vec<str> = jwt.split(".")
+    assert parts.len() == 3u64
+    let header_b64: str = parts.get(0u64)?
+    let claims_b64: str = parts.get(1u64)?
+    let sig_b64: str = parts.get(2u64)?
+
+    let header_raw: Vec<u8> = b64url_decode(header_b64)?
+    let header_text: str = std.text.from_utf8_slice(header_raw.view_of())?
+    assert header_text.contains("ES256")
+    assert header_text.contains("JWT")
+
+    let sig_raw: Vec<u8> = b64url_decode(sig_b64)?
+    assert sig_raw.len() == 64u64
+    assert verify_vapid_jwt(public_key, jwt)
+
+    let signing_input: str = "$header_b64.$claims_b64"
+    let signing_bytes: Vec<u8> = std.bytes.of_str(signing_input)
+    let digest: [u8; 32] = std.crypto.sha256(signing_bytes.view_of())
+    let raw_sig: [u8; 64] = bytes64(sig_raw)?
+    let der: Vec<u8> = raw_to_der_p256(raw_sig)
+    let verified: bool = try {
+        tls.ecdsa_verify(tls.Curve.P256, public_key, digest, der.view_of())?
+        true
+    } catch {
+        tls.BadSignature { .. } => false,
+    }
+    assert verified
+
+    let bad_claims_json: str = std.json.encode(VapidClaims {
+        aud: "https://evil.example",
+        exp: 1893456000u64,
+        sub: "mailto:alerts@example.com",
+    })
+    let bad_claims_bytes: Vec<u8> = std.bytes.of_str(bad_claims_json)
+    let bad_claims_b64: str = b64url_encode(bad_claims_bytes.view_of())
+    let tampered: str = "$header_b64.$bad_claims_b64.$sig_b64"
+    assert !verify_vapid_jwt(public_key, tampered)
+
+    assert !verify_vapid_jwt(public_key, "not-a-jwt")
+    assert !verify_vapid_jwt(public_key, "$header_b64.$claims_b64")
+}
+
+test "der_raw_roundtrip_and_padding" {
+    // Short r/s are left-padded to 32 bytes; DER syntax is minimal.
+    let raw_a: [u8; 64] = [0u8; 64]
+    raw_a[31] = 0x01u8
+    raw_a[63] = 0x02u8
+    let der_a: Vec<u8> = raw_to_der_p256(raw_a)
+    let want_a: [u8; 8] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8,
+    ]
+    assert der_a.len() == 8u64
+    assert std.bytes.eq(der_a.view_of(), want_a)
+    let back_a: [u8; 64] = der_to_raw_p256(der_a.view_of())?
+    assert std.bytes.eq(back_a, raw_a)
+
+    // A high bit in r needs a 0x00 sign byte, stripped again on decode.
+    let raw_b: [u8; 64] = [0u8; 64]
+    raw_b[0] = 0x80u8
+    raw_b[31] = 0x01u8
+    raw_b[32] = 0x7Fu8
+    raw_b[63] = 0x02u8
+    let der_b: Vec<u8> = raw_to_der_p256(raw_b)
+    assert der_b.len() == 71u64
+    let dv: [u8] = der_b.view_of()
+    assert dv[0] == 0x30u8
+    assert dv[1] == 0x45u8
+    assert dv[2] == 0x02u8
+    assert dv[3] == 0x21u8
+    assert dv[4] == 0x00u8
+    assert dv[5] == 0x80u8
+    assert dv[37] == 0x02u8
+    assert dv[38] == 0x20u8
+    assert dv[39] == 0x7Fu8
+    let back_b: [u8; 64] = der_to_raw_p256(dv)?
+    assert std.bytes.eq(back_b, raw_b)
+
+    // Short r padded to 32 bytes, s sign byte stripped.
+    let der_c: [u8; 10] = [
+        0x30u8, 0x08u8, 0x02u8, 0x01u8, 0x05u8,
+        0x02u8, 0x03u8, 0x00u8, 0x80u8, 0x01u8,
+    ]
+    let back_c: [u8; 64] = der_to_raw_p256(der_c)?
+    let want_c: [u8; 64] = [0u8; 64]
+    want_c[31] = 0x05u8
+    want_c[62] = 0x80u8
+    want_c[63] = 0x01u8
+    assert std.bytes.eq(back_c, want_c)
+
+    // Malformed DER is rejected without trapping.
+    let bad_trunc: [u8; 5] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8]
+    assert bad_der_rejected(bad_trunc)
+    let bad_negative: [u8; 8] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x80u8,
+        0x02u8, 0x01u8, 0x01u8,
+    ]
+    assert bad_der_rejected(bad_negative)
+    let bad_trailing: [u8; 9] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8,
+        0x02u8, 0x01u8, 0x01u8, 0x00u8,
+    ]
+    assert bad_der_rejected(bad_trailing)
+    let bad_padded: [u8; 9] = [
+        0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8,
+        0x01u8, 0x02u8, 0x01u8, 0x01u8,
+    ]
+    assert bad_der_rejected(bad_padded)
+}
+
+test "keypair_generation_valid" {
+    provide { std.sys.Random.Fixed } {
+        let kp: KeyPair = generate_p256_keypair()?
+        assert tls.p256_scalar_valid(kp.private_key)
+        let public_key: [u8] = kp.public_key
+        assert public_key.len == 65u64
+        assert public_key[0] == 0x04u8
+        assert tls.ec_point_valid(tls.Curve.P256, public_key)
+        let pub_b64: str = b64url_encode(kp.public_key)
+        assert pub_b64.len() == 87u64
+        assert !pub_b64.contains("=")
+    }
+}
