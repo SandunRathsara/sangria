@@ -3,14 +3,14 @@
   import AppHeader from './components/AppHeader.svelte';
   import ConnectionBanner from './components/ConnectionBanner.svelte';
   import Icon from './components/Icon.svelte';
-  import ListToolbar from './components/ListToolbar.svelte';
   import ToastRegion from './components/ToastRegion.svelte';
   import DevComponents from './routes/DevComponents.svelte';
+  import Downloads from './routes/Downloads.svelte';
   import { eventsClient } from './lib/api/events';
   import type { Download } from './lib/api/types';
   import { formatBytes } from './lib/format';
   import { router } from './lib/router.svelte';
-  import type { FilterCounts, FilterKind } from './lib/router.svelte';
+  import type { FilterKind } from './lib/router.svelte';
   import { t } from './lib/strings';
   import type { StringKey } from './lib/strings';
   import { connectionStore } from './lib/stores/connection.svelte';
@@ -36,55 +36,6 @@
     route.name === 'downloads' || route.name === 'detail' ? route.filter : 'all',
   );
   const hostName = $derived(serverStore.info?.host_name ?? '');
-  let searchQuery = $state('');
-
-  function isActiveStatus(status: Download['status']): boolean {
-    return (
-      status === 'queued' ||
-      status === 'preparing' ||
-      status === 'downloading' ||
-      status === 'paused'
-    );
-  }
-
-  function matchesFilter(status: Download['status'], value: FilterKind): boolean {
-    if (value === 'all') return true;
-    if (value === 'active') return isActiveStatus(status);
-    if (value === 'completed') return status === 'completed';
-    return status === 'failed';
-  }
-
-  const activeCount = $derived(
-    downloadsStore.hasLoaded
-      ? downloadsStore.items.filter((item) => isActiveStatus(item.status)).length
-      : 0,
-  );
-
-  const counts = $derived.by((): FilterCounts => {
-    if (!downloadsStore.hasLoaded) {
-      return { all: '', active: '', completed: '', failed: '' };
-    }
-    const completed = serverStore.info?.completed_total ?? 0;
-    const failed = serverStore.info?.failed_total ?? 0;
-    return {
-      all: activeCount + completed + failed,
-      active: activeCount,
-      completed,
-      failed,
-    };
-  });
-
-  const filteredDownloads = $derived.by(() => {
-    if (!downloadsStore.hasLoaded) return [];
-    const query = searchQuery.trim().toLowerCase();
-    return downloadsStore.items.filter((item) => {
-      if (!matchesFilter(item.status, filter)) return false;
-      if (query !== '' && !item.name.toLowerCase().includes(query)) return false;
-      return true;
-    });
-  });
-
-  const resultCount = $derived(downloadsStore.hasLoaded ? filteredDownloads.length : undefined);
 
   const detailDownload = $derived.by(() => {
     if (!detailRoute) return null;
@@ -113,8 +64,9 @@
     router.setFilter(next);
   }
 
-  function handleSearchChange(next: string): void {
-    searchQuery = next;
+  function handleOpenDetail(id: number): void {
+    const suffix = filter !== 'all' ? `?filter=${filter}` : '';
+    router.navigate(`/downloads/${id}${suffix}`);
   }
 
   function handleDocumentClick(event: MouseEvent): void {
@@ -209,36 +161,23 @@
 
     <ConnectionBanner />
 
-    {#snippet listContent(contentId: string)}
+    {#snippet listContent(contentId: string, selectedId: number | null)}
       <main class="page" id={contentId}>
         <h1 class="visually-hidden">{t('app.name')}</h1>
-        <div class="stale" data-stale={connectionStore.isStale ? 'true' : undefined}>
-          <ListToolbar
-            {filter}
-            {counts}
-            search={searchQuery}
-            {resultCount}
-            onFilterChange={handleFilterChange}
-            onSearchChange={handleSearchChange}
-            menuDisabled={connectionStore.isStale}
-          />
-          {#if !downloadsStore.hasLoaded}
-            <p class="page__intro">{t('common.loading')}</p>
-          {:else}
-            <p class="page__intro">
-              {t('header.active', { count: activeCount })}
-              · {t('filter.completed')}: {counts.completed}
-              · {t('filter.failed')}: {counts.failed}
-            </p>
-          {/if}
-        </div>
+        <Downloads
+          {filter}
+          {selectedId}
+          onFilterChange={handleFilterChange}
+          onOpenDetail={handleOpenDetail}
+          onAddClick={handleAddClick}
+        />
       </main>
     {/snippet}
 
     {#if isDetail}
       <div class="split__columns" id="main-content">
         <div class="split__list">
-          {@render listContent('downloads')}
+          {@render listContent('downloads', detailRoute ? detailRoute.id : null)}
         </div>
         <aside class="split__detail page page--detail" aria-label={t('detail.title')}>
           <div class="split__detail-header">
@@ -308,7 +247,7 @@
         {/if}
       </main>
     {:else}
-      {@render listContent('main-content')}
+      {@render listContent('main-content', null)}
     {/if}
   </div>
   <ToastRegion toasts={toastsStore.toasts} />
@@ -335,11 +274,6 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     margin-bottom: var(--space-4);
-  }
-  .stale[data-stale='true'] {
-    opacity: 0.78;
-    --color-text-3: var(--color-text-2);
-    filter: saturate(0.45);
   }
   .shell-detail__name {
     font-size: var(--text-lg);
