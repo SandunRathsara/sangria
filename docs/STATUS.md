@@ -57,12 +57,12 @@
 | T-18 | Engine: recovery | W | max | pending | — | — | — |
 | T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
 | T-20 | Probes: magnet | W | max | pending | — | — | — |
-| T-21 | Locations and folders | W* | high | in_progress | — | — | — |
+| T-21 | Locations and folders | W* | high | done | t3/locations-crud-folder-browser | `d54f35f` | `verify-task T-21 PASS + W* hardening (both-set resolve->400, denied->403, real-OS symlink & 0500/0000 adversarial tests); ok: check; ok: 0 lint findings; passed=50; check all OK` |
 | T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
 | T-23 | API: state, probes, downloads | W | high | pending | — | — | — |
 | T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
 | T-25 | API: events | W | max | pending | — | — | — |
-| T-26 | Push: VAPID | W* | high | pending | — | — | — |
+| T-26 | Push: VAPID | W* | high | in_progress | — | — | — |
 | T-27 | Push: encryption | W* | high | pending | — | — | — |
 | T-28 | Push: sender | W | max | pending | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
