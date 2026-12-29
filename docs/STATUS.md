@@ -54,8 +54,8 @@
 | T-14 | aria2 fake | W | high | done | t3/2e45b4b6 | `efba38f` | `verify-task T-14 PASS; ok: check; ok: 0 lint findings; passed=33 (lifecycle, magnet metadata zero-totalLength, restart, unavailable); check all OK` |
 | T-15 | Supervisor | W* | max | done | t3/aria2-supervisor-process | `d35ab41` | `verify-task T-15 PASS + W* full review; ok: check; ok: 0 lint findings; passed=70 (0600 conf, version check, 1s->30s backoff, not_found retry, readiness timeout, clean stop); check all OK` |
 | T-16 | Engine: start and tick | W | max | done | t3/engine-core-state-start-tick | `f933fcf` | `verify-task T-16 PASS; ok: check; ok: 0 lint findings; passed=57 (start, dir validation, monotonic progress, completion + push, failure, magnet Fallback B, history paging); check all OK` |
-| T-17 | Engine: actions | W* | high | in_progress | — | — | — |
-| T-18 | Engine: recovery | W | max | pending | — | — | — |
+| T-17 | Engine: actions | W* | high | done | t3/engine-actions-safe-delete | `534d20d` | `verify-task T-17 PASS + W* hardening (cached multi-file delete, orphan .aria2 cleanup, prefix-sibling/symlink-dir adversarial SEC-6 tests); ok: check; ok: 0 lint findings; passed=93; check daemon OK` |
+| T-18 | Engine: recovery | W | max | in_progress | — | — | — |
 | T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
 | T-20 | Probes: magnet | W | max | done | t3/magnet-probe-lifecycle | `8044dad` | `verify-task T-20 PASS; ok: check; ok: 0 lint findings; passed=88 (magnet peers, followedBy R, zero-totalLength getFiles sum, 20-file cap, take ready/start-anyway, cancel R, retry); check all OK` |
 | T-21 | Locations and folders | W* | high | done | t3/locations-crud-folder-browser | `d54f35f` | `verify-task T-21 PASS + W* hardening (both-set resolve->400, denied->403, real-OS symlink & 0500/0000 adversarial tests); ok: check; ok: 0 lint findings; passed=50; check all OK` |
