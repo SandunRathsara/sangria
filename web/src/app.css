@@ -1,11 +1,377 @@
-:root {
-  color-scheme: dark light;
-}
+/* ==========================================================================
+   Sangria app styles: base, reset, typography and shared component classes.
+   Values come from tokens.css only. Copied from docs/design/mockups/mockup.css
+   sections 1, 2, 3, 8 (tile, dot-line), 16 (badge), 17 (skeleton), 20 (card).
+   No CSS nesting, light-dark(), popover or @starting-style.
+   ========================================================================== */
 
+/* ---------- 1. Base ---------- */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--color-bg);
+}
 body {
   margin: 0;
-  font-family:
-    system-ui,
-    -apple-system,
-    sans-serif;
+  min-height: 100vh;
+  min-height: 100dvh;
+  background:
+    var(--gradient-page) no-repeat,
+    var(--color-bg);
+  color: var(--color-text);
+  font: var(--weight-regular) var(--text-md)/var(--leading-md) var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+h1,
+h2,
+h3,
+p,
+ul,
+ol,
+dl,
+dd,
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+h1,
+h2,
+h3 {
+  font-size: inherit;
+  line-height: inherit;
+  font-weight: var(--weight-semibold);
+}
+ul,
+ol {
+  list-style: none;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+}
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+[hidden] {
+  display: none !important;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.skip-link {
+  position: fixed;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: var(--z-toast);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  transform: translateY(-200%);
+}
+.skip-link:focus {
+  transform: none;
+}
+
+/* Sprite container inlined once at the end of index.html */
+.svg-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* ---------- 2. Icon ---------- */
+.icon {
+  width: var(--size-icon);
+  height: var(--size-icon);
+  flex: none;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.icon--sm {
+  width: var(--size-icon-sm);
+  height: var(--size-icon-sm);
+}
+.icon--lg {
+  width: var(--size-icon-lg);
+  height: var(--size-icon-lg);
+  stroke-width: 1.5;
+}
+.icon--spin {
+  animation: spin var(--duration-spin) linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- 3. Button and IconButton ---------- */
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--size-touch);
+  padding: var(--space-2) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out);
+}
+.button:active {
+  transform: scale(0.98);
+}
+.button--primary {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+.button--primary:active {
+  background: var(--color-accent-active);
+}
+.button--secondary {
+  background: var(--color-surface-2);
+  border-color: var(--color-border);
+  color: var(--color-text);
+}
+.button--secondary:active {
+  background: var(--color-surface-3);
+}
+.button--ghost {
+  color: var(--color-accent-text);
+}
+.button--ghost:active {
+  background: var(--color-surface-3);
+}
+.button--danger {
+  background: var(--color-danger-fill);
+  color: var(--color-on-danger);
+}
+.button--danger:active {
+  background: var(--color-danger-fill-hover);
+}
+.button--danger-quiet {
+  color: var(--color-danger);
+  border-color: var(--color-border);
+  background: var(--color-surface-2);
+}
+.button--danger-quiet:active {
+  background: var(--color-surface-3);
+}
+.button--block {
+  width: 100%;
+}
+.button:disabled,
+.button[aria-disabled='true'],
+.icon-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+.button[aria-busy='true'] {
+  cursor: progress;
+}
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-touch);
+  height: var(--size-touch);
+  border-radius: var(--radius-md);
+  color: var(--color-text-2);
+  transition:
+    background-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.icon-button:active {
+  background: var(--color-surface-3);
+  color: var(--color-text);
+}
+.icon-button[aria-expanded='true'] {
+  background: var(--color-surface-3);
+  color: var(--color-text);
+}
+@media (hover: hover) {
+  .button--primary:hover:not(:disabled) {
+    background: var(--color-accent-hover);
+  }
+  .button--secondary:hover:not(:disabled),
+  .button--danger-quiet:hover:not(:disabled) {
+    background: var(--color-surface-3);
+  }
+  .button--ghost:hover:not(:disabled) {
+    background: var(--color-surface-2);
+  }
+  .button--danger:hover:not(:disabled) {
+    background: var(--color-danger-fill-hover);
+  }
+  .icon-button:hover:not(:disabled) {
+    background: var(--color-surface-3);
+    color: var(--color-text);
+  }
+}
+
+/* ---------- Shared: kind / location icon tile and dot line (CSS §8) ---------- */
+.tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--size-tile);
+  height: var(--size-tile);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-3);
+  color: var(--color-text-2);
+}
+.tile[data-tone='accent'] {
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+}
+.tile[data-tone='success'] {
+  background: var(--color-success-soft);
+  color: var(--color-success);
+}
+.tile[data-tone='danger'] {
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+}
+.tile[data-tone='warning'] {
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+}
+
+.dot-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-left: calc(-1 * var(--space-4));
+  clip-path: inset(0 0 0 var(--space-4));
+}
+.dot-line > * {
+  position: relative;
+  padding-left: var(--space-4);
+}
+.dot-line > *::before {
+  content: '·';
+  position: absolute;
+  left: 0;
+  width: var(--space-4);
+  text-align: center;
+  color: var(--color-text-3);
+}
+
+/* ---------- Shared: badge (CSS §16) ---------- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-text);
+  font-size: var(--text-xs);
+  line-height: var(--leading-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+
+/* ---------- Shared: skeleton (CSS §17) ---------- */
+.skeleton {
+  display: block;
+  height: var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-skeleton);
+  animation: skeleton var(--duration-pulse) ease-in-out infinite alternate;
+}
+.skeleton + .skeleton {
+  margin-top: var(--space-2);
+}
+.skeleton--wide {
+  width: 86%;
+}
+.skeleton--half {
+  width: 52%;
+}
+.skeleton--tile {
+  width: var(--size-tile);
+  height: var(--size-tile);
+  border-radius: var(--radius-md);
+}
+@keyframes skeleton {
+  to {
+    background: var(--color-skeleton-shine);
+  }
+}
+
+/* ---------- Shared: form layout helpers (CSS §15) ---------- */
+.field + .field,
+.field-group {
+  margin-top: var(--space-5);
+}
+.field__row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* ---------- Shared: card (CSS §20) ---------- */
+.card {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon--spin,
+  .skeleton {
+    animation: none !important;
+  }
 }
