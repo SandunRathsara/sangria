@@ -1,0 +1,597 @@
+namespace sangria
+
+// Probe lifecycle: batch creation, HTTP/FTP dry-run previews (§9.4),
+// 20 s timeout (ADD-6), duplicate detection (ADD-12), retry/cancel/take,
+// and automatic 30-minute expiry (ADD-10). Magnet flow lands in T-20.
+
+pub struct ActiveSource {
+    pub download_id: u64,
+    pub source: str,
+}
+
+pub struct ProbeEntry {
+    pub probe: Probe,
+    pub gid: Option<str>,
+    pub followed_gid: Option<str>,
+    pub probe_dir: str,
+    pub created_at_ms: u64,
+}
+
+pub struct ProbesState {
+    pub next_id: u64,
+    pub entries: Vec<ProbeEntry>,
+}
+
+pub fn probes_state_new() -> std.sync.Shared<std.sync.Mutex<ProbesState>> {
+    std.sync.Shared.new_mutex<ProbesState>(ProbesState {
+        next_id: 1u64,
+        entries: Vec.new<ProbeEntry>(),
+    })
+}
+
+priv fn probe_not_found_error() -> SangriaError {
+    sangria_error(404u16, "probe_not_found", "Preview not found.")
+}
+
+priv fn probe_not_failed_error() -> SangriaError {
+    sangria_error(409u16, "probe_not_failed", "Only failed previews can be retried.")
+}
+
+priv fn best_effort_remove(gid: str) needs { Aria2 } {
+    let removed: Result<(), SangriaError> = try Aria2.remove(gid, true)
+    match removed {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    let result_removed: Result<(), SangriaError> = try Aria2.remove_result(gid)
+    match result_removed {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+priv fn best_effort_remove_result(gid: str) needs { Aria2 } {
+    let result_removed: Result<(), SangriaError> = try Aria2.remove_result(gid)
+    match result_removed {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+priv fn cleanup_entry_jobs(entry: ProbeEntry) needs { Aria2 } {
+    if entry.gid is .Some(gid) {
+        best_effort_remove(gid)
+    }
+    if entry.followed_gid is .Some(followed_gid) {
+        best_effort_remove(followed_gid)
+    }
+}
+
+priv struct ProbeJobSpec {
+    kind: str,
+    source: str,
+    probe_dir: str,
+    default_dir: str,
+}
+
+priv fn start_probe_job(
+    spec: ProbeJobSpec,
+) -> Result<str, SangriaError> needs { Aria2 } {
+    let uris: Vec<str> = [spec.source.clone()]
+    let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
+    if spec.kind == "magnet" {
+        options.push(Aria2Option { key: "pause-metadata", value: "true" })
+        options.push(Aria2Option { key: "dir", value: spec.default_dir.clone() })
+    } else {
+        options.push(Aria2Option { key: "dry-run", value: "true" })
+        options.push(Aria2Option { key: "dir", value: spec.probe_dir.clone() })
+        options.push(Aria2Option { key: "max-tries", value: "2" })
+        options.push(Aria2Option { key: "timeout", value: "10" })
+        options.push(Aria2Option { key: "connect-timeout", value: "10" })
+    }
+    let started: Result<str, SangriaError> = try Aria2.add_uri(uris, options)
+    match started {
+        .Ok(gid) => .Ok(gid),
+        .Err(err) => .Err(err),
+    }
+}
+
+priv fn lookup_duplicate(
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+    source: str,
+) -> Option<u64> {
+    std.sync.Shared.with_mutex<Vec<ActiveSource>, Option<u64>>(
+        active_sources,
+        |mut entries: Vec<ActiveSource>| -> Option<u64> {
+            for item in entries {
+                if item.source == source {
+                    return .Some(item.download_id)
+                }
+            }
+            .None
+        },
+    )
+}
+
+priv fn allocate_probe_id(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<ProbesState, u64>(
+        state,
+        |mut st: ProbesState| -> u64 {
+            let id: u64 = st.next_id
+            st.next_id = std.u64.saturating_add(id, 1u64)
+            id
+        },
+    )
+}
+
+priv fn append_entry(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    entry: ProbeEntry,
+) {
+    std.sync.Shared.with_mutex<ProbesState, ()>(
+        state,
+        |mut st: ProbesState| {
+            st.entries.push(entry.clone())
+        },
+    )
+}
+
+priv fn list_probes(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+) -> Vec<Probe> {
+    std.sync.Shared.with_mutex<ProbesState, Vec<Probe>>(
+        state,
+        |mut st: ProbesState| -> Vec<Probe> {
+            let out: Vec<Probe> = Vec.new<Probe>()
+            for entry in st.entries {
+                out.push(entry.probe.clone())
+            }
+            out
+        },
+    )
+}
+
+priv fn find_probe(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    id: u64,
+) -> Option<Probe> {
+    std.sync.Shared.with_mutex<ProbesState, Option<Probe>>(
+        state,
+        |mut st: ProbesState| -> Option<Probe> {
+            for entry in st.entries {
+                if entry.probe.id == id {
+                    return .Some(entry.probe.clone())
+                }
+            }
+            .None
+        },
+    )
+}
+
+priv fn state_update_probe(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    id: u64,
+    new_probe: Probe,
+    new_gid: Option<str>,
+) -> Option<Probe> {
+    std.sync.Shared.with_mutex<ProbesState, Option<Probe>>(
+        state,
+        |mut st: ProbesState| -> Option<Probe> {
+            let updated: Option<Probe> = .None
+            for entry in mut st.entries {
+                if entry.probe.id == id {
+                    entry.probe = new_probe.clone()
+                    entry.gid = new_gid.clone()
+                    updated = .Some(new_probe.clone())
+                }
+            }
+            updated
+        },
+    )
+}
+
+priv fn take_entry(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    id: u64,
+) -> Option<ProbeEntry> {
+    std.sync.Shared.with_mutex<ProbesState, Option<ProbeEntry>>(
+        state,
+        |mut st: ProbesState| -> Option<ProbeEntry> {
+            let idx: u64 = 0u64
+            let found: bool = false
+            while idx < st.entries.len() && !found {
+                match st.entries.get_view(idx) {
+                    .Some(entry) => {
+                        if entry.probe.id == id {
+                            found = true
+                        } else {
+                            idx = idx + 1u64
+                        }
+                    },
+                    .None => idx = idx + 1u64,
+                }
+            }
+            if found {
+                st.entries.try_remove(idx)
+            } else {
+                .None
+            }
+        },
+    )
+}
+
+priv fn list_entries(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+) -> Vec<ProbeEntry> {
+    std.sync.Shared.with_mutex<ProbesState, Vec<ProbeEntry>>(
+        state,
+        |mut st: ProbesState| -> Vec<ProbeEntry> {
+            let out: Vec<ProbeEntry> = Vec.new<ProbeEntry>()
+            for entry in st.entries {
+                out.push(entry.clone())
+            }
+            out
+        },
+    )
+}
+
+priv fn take_expired_entries(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    now_ms: u64,
+) -> Vec<ProbeEntry> {
+    std.sync.Shared.with_mutex<ProbesState, Vec<ProbeEntry>>(
+        state,
+        |mut st: ProbesState| -> Vec<ProbeEntry> {
+            let expired: Vec<ProbeEntry> = Vec.new<ProbeEntry>()
+            let idx: u64 = 0u64
+            while idx < st.entries.len() {
+                let is_expired: bool = match st.entries.get_view(idx) {
+                    .Some(entry) => {
+                        let expiry: u64 =
+                            std.u64.saturating_add(entry.created_at_ms, 1_800_000u64)
+                        now_ms >= expiry
+                    },
+                    .None => false,
+                }
+                if is_expired {
+                    match st.entries.try_remove(idx) {
+                        .Some(entry) => expired.push(entry),
+                        .None => (),
+                    }
+                } else {
+                    idx = idx + 1u64
+                }
+            }
+            expired
+        },
+    )
+}
+
+priv fn extract_job_file_name(job: Aria2Job) -> Option<str> {
+    match job.files.get_view(0u64) {
+        .Some(first) => {
+            if first.path.is_empty() {
+                .None
+            } else {
+                let base_res: Result<str, std.NotFound> =
+                    try std.path.file_name(first.path.clone())
+                match base_res {
+                    .Ok(base) => {
+                        if base.is_empty() {
+                            .None
+                        } else {
+                            .Some(base)
+                        }
+                    },
+                    .Err(_) => .None,
+                }
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub layer Probes.Live(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    probe_dir: str,
+    default_dir: str,
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+): Probes needs { Aria2, Events } {
+    fn list() -> Vec<Probe> {
+        list_probes(state)
+    }
+
+    fn create(text: str, now_ms: u64) -> CreateProbesResponse fails { SangriaError } {
+        let batch: BatchParseResult = parse_link_batch(text)?
+        let valid_links: Vec<ParsedLink> = batch.valid.clone()
+        let rejected: Vec<RejectedLink> = batch.rejected.clone()
+        let probes: Vec<Probe> = Vec.new<Probe>()
+
+        for link in valid_links {
+            let duplicate: Option<u64> =
+                lookup_duplicate(active_sources, link.source)
+            let id: u64 = allocate_probe_id(state)
+            let is_magnet: bool = link.kind == "magnet"
+            let start_res: Result<str, SangriaError> = start_probe_job(
+                ProbeJobSpec {
+                    kind: link.kind.clone(),
+                    source: link.source.clone(),
+                    probe_dir: probe_dir.clone(),
+                    default_dir: default_dir.clone(),
+                },
+            )
+            let probe: Probe = Probe {
+                id,
+                status: "probing",
+                kind: link.kind.clone(),
+                source: link.source.clone(),
+                host: link.host.clone(),
+                name: link.name.clone(),
+                total_bytes: link.total_bytes,
+                file_count: if is_magnet { 0u64 } else { 1u64 },
+                files: Vec.new<ProbeFile>(),
+                peers: if is_magnet { .Some(0u64) } else { .None },
+                started_at_ms: now_ms,
+                error: .None,
+                duplicate_of: duplicate,
+            }
+            let gid: Option<str> = match start_res {
+                .Ok(started_gid) => .Some(started_gid),
+                .Err(err) => {
+                    probe.status = "failed"
+                    probe.error = .Some(DownloadError {
+                        code: "interrupted",
+                        message: err.message.clone(),
+                        aria2_code: .None,
+                    })
+                    .None
+                },
+            }
+            let entry: ProbeEntry = ProbeEntry {
+                probe: probe.clone(),
+                gid: gid.clone(),
+                followed_gid: .None,
+                probe_dir: probe_dir.clone(),
+                created_at_ms: now_ms,
+            }
+            append_entry(state, entry)
+            Events.publish(SseEvent.Probe(probe.clone()))
+            probes.push(probe)
+        }
+        CreateProbesResponse { probes, rejected }
+    }
+
+    fn get(id: u64) -> Probe fails { SangriaError } {
+        match find_probe(state, id) {
+            .Some(probe) => probe,
+            .None => fail probe_not_found_error(),
+        }
+    }
+
+    fn retry(id: u64, now_ms: u64) -> Probe fails { SangriaError } {
+        let current: Probe = match find_probe(state, id) {
+            .Some(probe) => probe,
+            .None => fail probe_not_found_error(),
+        }
+        if current.status != "failed" {
+            fail probe_not_failed_error()
+        }
+        let probe: Probe = Probe {
+            id: current.id,
+            status: "probing",
+            kind: current.kind.clone(),
+            source: current.source.clone(),
+            host: current.host.clone(),
+            name: current.name.clone(),
+            total_bytes: current.total_bytes,
+            file_count: current.file_count,
+            files: current.files.clone(),
+            peers: if current.kind == "magnet" { .Some(0u64) } else { current.peers },
+            started_at_ms: now_ms,
+            error: .None,
+            duplicate_of: current.duplicate_of,
+        }
+        let start_res: Result<str, SangriaError> = start_probe_job(
+            ProbeJobSpec {
+                kind: probe.kind.clone(),
+                source: probe.source.clone(),
+                probe_dir: probe_dir.clone(),
+                default_dir: default_dir.clone(),
+            },
+        )
+        let gid: Option<str> = match start_res {
+            .Ok(started_gid) => .Some(started_gid),
+            .Err(err) => {
+                probe.status = "failed"
+                probe.error = .Some(DownloadError {
+                    code: "interrupted",
+                    message: err.message.clone(),
+                    aria2_code: .None,
+                })
+                .None
+            },
+        }
+        let _ = state_update_probe(state, id, probe, gid)
+        Events.publish(SseEvent.Probe(probe.clone()))
+        probe
+    }
+
+    fn cancel(id: u64) {
+        match take_entry(state, id) {
+            .Some(entry) => {
+                cleanup_entry_jobs(entry)
+                Events.publish(SseEvent.ProbeRemoved(id))
+            },
+            .None => (),
+        }
+    }
+
+    fn take(id: u64) -> TakenProbe fails { SangriaError } {
+        let entry: ProbeEntry = match take_entry(state, id) {
+            .Some(found) => found,
+            .None => fail probe_not_found_error(),
+        }
+        let is_magnet: bool = entry.probe.kind == "magnet"
+        let returned_gid: Option<str> = if is_magnet {
+            entry.gid.clone()
+        } else {
+            .None
+        }
+        let returned_followed: Option<str> = if is_magnet {
+            entry.followed_gid.clone()
+        } else {
+            .None
+        }
+        if !is_magnet {
+            if entry.gid is .Some(gid) {
+                best_effort_remove(gid)
+            }
+            if entry.followed_gid is .Some(followed_gid) {
+                best_effort_remove(followed_gid)
+            }
+        }
+        Events.publish(SseEvent.ProbeRemoved(id))
+        TakenProbe {
+            probe: entry.probe.clone(),
+            gid: returned_gid,
+            followed_gid: returned_followed,
+            probe_dir: entry.probe_dir.clone(),
+        }
+    }
+
+    fn tick(jobs: Aria2AllJobs, now_ms: u64) {
+        let expired: Vec<ProbeEntry> = take_expired_entries(state, now_ms)
+        for entry in expired {
+            let expired_id: u64 = entry.probe.id
+            cleanup_entry_jobs(entry)
+            Events.publish(SseEvent.ProbeRemoved(expired_id))
+        }
+
+        let by_gid: Map<str, Aria2Job> = Map.new<str, Aria2Job>()
+        for job in jobs.active {
+            by_gid.insert(job.gid.clone(), job.clone())
+        }
+        for job in jobs.waiting {
+            by_gid.insert(job.gid.clone(), job.clone())
+        }
+        for job in jobs.stopped {
+            by_gid.insert(job.gid.clone(), job.clone())
+        }
+
+        let snapshot: Vec<ProbeEntry> = list_entries(state)
+        for entry in snapshot {
+            let is_http_probe: bool =
+                entry.probe.status == "probing" && entry.probe.kind != "magnet"
+            if is_http_probe {
+                let probe: Probe = entry.probe.clone()
+                let id: u64 = probe.id
+                let deadline: u64 =
+                    std.u64.saturating_add(probe.started_at_ms, 20_000u64)
+                if now_ms >= deadline {
+                    if entry.gid is .Some(gid) {
+                        best_effort_remove(gid)
+                    }
+                    let updated: Probe = Probe {
+                        id: probe.id,
+                        status: "failed",
+                        kind: probe.kind.clone(),
+                        source: probe.source.clone(),
+                        host: probe.host.clone(),
+                        name: probe.name.clone(),
+                        total_bytes: probe.total_bytes,
+                        file_count: probe.file_count,
+                        files: probe.files.clone(),
+                        peers: probe.peers,
+                        started_at_ms: probe.started_at_ms,
+                        error: .Some(DownloadError {
+                            code: "probe_timeout",
+                            message: "The preview took longer than 20 seconds.",
+                            aria2_code: .None,
+                        }),
+                        duplicate_of: probe.duplicate_of,
+                    }
+                    let _ = state_update_probe(state, id, updated, .None)
+                    Events.publish(SseEvent.Probe(updated))
+                } else if entry.gid is .Some(gid) {
+                    match by_gid.lookup_str(gid) {
+                        .Some(job) => {
+                            if job.status == "complete" {
+                                let total_bytes: Option<u64> =
+                                    if job.total_length > 0u64 {
+                                        .Some(job.total_length)
+                                    } else {
+                                        .None
+                                    }
+                                let new_name: Option<str> =
+                                    extract_job_file_name(job)
+                                let updated: Probe = Probe {
+                                    id: probe.id,
+                                    status: "ready",
+                                    kind: probe.kind.clone(),
+                                    source: probe.source.clone(),
+                                    host: probe.host.clone(),
+                                    name: match new_name {
+                                        .Some(file_name) => {
+                                            if file_name.is_empty() {
+                                                probe.name.clone()
+                                            } else {
+                                                file_name
+                                            }
+                                        },
+                                        .None => probe.name.clone(),
+                                    },
+                                    total_bytes,
+                                    file_count: probe.file_count,
+                                    files: probe.files.clone(),
+                                    peers: probe.peers,
+                                    started_at_ms: probe.started_at_ms,
+                                    error: .None,
+                                    duplicate_of: probe.duplicate_of,
+                                }
+                                best_effort_remove_result(gid)
+                                let _ = state_update_probe(
+                                    state,
+                                    id,
+                                    updated,
+                                    .None,
+                                )
+                                Events.publish(SseEvent.Probe(updated))
+                            } else if job.status == "error" {
+                                let error: DownloadError = map_aria2_error(
+                                    job.error_code,
+                                    job.error_message,
+                                )
+                                let updated: Probe = Probe {
+                                    id: probe.id,
+                                    status: "failed",
+                                    kind: probe.kind.clone(),
+                                    source: probe.source.clone(),
+                                    host: probe.host.clone(),
+                                    name: probe.name.clone(),
+                                    total_bytes: probe.total_bytes,
+                                    file_count: probe.file_count,
+                                    files: probe.files.clone(),
+                                    peers: probe.peers,
+                                    started_at_ms: probe.started_at_ms,
+                                    error: .Some(error),
+                                    duplicate_of: probe.duplicate_of,
+                                }
+                                best_effort_remove_result(gid)
+                                let _ = state_update_probe(
+                                    state,
+                                    id,
+                                    updated,
+                                    .None,
+                                )
+                                Events.publish(SseEvent.Probe(updated))
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+            }
+        }
+    }
+}
