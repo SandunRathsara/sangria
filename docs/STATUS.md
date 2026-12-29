@@ -46,16 +46,16 @@
 | T-10 | Config and paths | W | high | done | t3/config-and-paths | `5fc4e50` | `verify-task T-10 PASS; ok: check; ok: 0 lint findings; passed=22 (defaults, all keys + tilde, unknown key/section errors, range/type errors, XDG/env overrides); check all OK` |
 | T-11 | Links | W | high | done | t3/links-validation-parsing | `a216375` | `verify-task T-11 PASS; ok: check; ok: 0 lint findings; passed=16 (all 70 link + 5 clipboard fixture vectors, batch/50-limit, 8192B boundary, 600-input fuzz test); check all OK` |
 | T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
-| T-13 | aria2 RPC client | W | high | in_progress | — | — | — |
-| T-14 | aria2 fake | W | high | in_progress | — | — | — |
-| T-15 | Supervisor | W* | max | pending | — | — | — |
-| T-16 | Engine: start and tick | W | max | pending | — | — | — |
+| T-13 | aria2 RPC client | W | high | done | t3/aria2-rpc-client-mapping | `54bb0a8` | `verify-task T-13 PASS; ok: check; ok: 0 lint findings; passed=38 (multicall + real T-02/T-05 JSON + all error codes + secret redaction); check all OK` |
+| T-14 | aria2 fake | W | high | done | t3/2e45b4b6 | `efba38f` | `verify-task T-14 PASS; ok: check; ok: 0 lint findings; passed=33 (lifecycle, magnet metadata zero-totalLength, restart, unavailable); check all OK` |
+| T-15 | Supervisor | W* | max | in_progress | — | — | — |
+| T-16 | Engine: start and tick | W | max | in_progress | — | — | — |
 | T-17 | Engine: actions | W* | high | pending | — | — | — |
 | T-18 | Engine: recovery | W | max | pending | — | — | — |
-| T-19 | Probes: HTTP/FTP | W | high | pending | — | — | — |
+| T-19 | Probes: HTTP/FTP | W | high | in_progress | — | — | — |
 | T-20 | Probes: magnet | W | max | pending | — | — | — |
-| T-21 | Locations and folders | W* | high | pending | — | — | — |
-| T-22 | API: guard, errors, static | W* | high | in_progress | — | — | — |
+| T-21 | Locations and folders | W* | high | in_progress | — | — | — |
+| T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
 | T-23 | API: state, probes, downloads | W | high | pending | — | — | — |
 | T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
 | T-25 | API: events | W | max | pending | — | — | — |
@@ -64,7 +64,7 @@
 | T-28 | Push: sender | W | max | pending | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
-| T-41 | API client and stores | W | high | in_progress | — | — | — |
+| T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
 | T-42 | Mock daemon | W | high | in_progress | — | — | — |
 | T-43 | App shell | W | high | pending | — | — | — |
 | T-44 | Download card and progress bar | W | max | pending | — | — | — |
@@ -114,7 +114,7 @@
 | DMN-7 | `sangria version` and `sangria doctor` | T-29 | AT-1, AT-13 | pending |
 | DMN-8 | Serve static web app + API on same port with SPA fallback | T-22, T-29 | AT-2, AT-9 | pending |
 | ADD-1 | Always-visible Add download control (FAB / header / `N`) | T-43, T-47 | AT-2, AT-5 | pending |
-| ADD-2 | Identical client/server link validation (HTTP/HTTPS/FTP/SFTP/magnet) | T-07, T-11, T-41, T-47 | AT-1, AT-5, AT-9 | pending |
+| ADD-2 | Identical client/server link validation (HTTP/HTTPS/FTP/SFTP/magnet) | T-07, T-11, T-41, T-47 | AT-1, AT-5, AT-9 | covered (daemon+web) |
 | ADD-3 | Clipboard prefill on open, silent ignore, Paste fallback | T-47 | AT-6 | pending |
 | ADD-4 | Batch paste up to 50 links, invalid lines listed without blocking | T-11, T-19, T-47, T-48 | AT-5 | pending |
 | ADD-5 | Preview without writing target file; name, size, kind, host, magnet files | T-19, T-20, T-48 | AT-2, AT-14, MT-6 | pending |
@@ -156,15 +156,15 @@
 | NTF-6 | Push sends run in background lane, never blocking API/SSE/downloads | T-03, T-28 | AT-1 | pending |
 | NTF-7 | `push.enabled = false` disables push and hides UI controls | T-28, T-50 | AT-1, T-52 | pending |
 | SEC-1 | Daemon and aria2 RPC listen on loopback (`127.0.0.1`) only | T-15, T-29 | AT-9 | pending |
-| SEC-2 | Reject invalid `Host` headers with HTTP 403 | T-22 | AT-9 | pending |
-| SEC-3 | Non-GET/HEAD require `application/json` and matching `Origin` host | T-22 | AT-9 | pending |
+| SEC-2 | Reject invalid `Host` headers with HTTP 403 | T-22 | AT-9 | covered |
+| SEC-3 | Non-GET/HEAD require `application/json` and matching `Origin` host | T-22 | AT-9 | covered |
 | SEC-4 | Reject forbidden link schemes server-side | T-11, T-19 | AT-9 | partial (T-11 done) |
 | SEC-5 | Folder API canonicalises paths, rejects relative/NUL, dirs only, single-name mkdir | T-21 | AT-9 | pending |
 | SEC-6 | Delete files limited to aria2-listed files inside download dir + `.aria2`, no symlink escape | T-17 | AT-8 | pending |
 | SEC-7 | State, VAPID, push, aria2.conf files mode `0600` in `0700` dir | T-10, T-12, T-15, T-26 | AT-1 | pending |
 | SEC-8 | Never log or return aria2 secret, VAPID private key, or push subscription keys | T-15, T-26, T-28, T-29 | AT-1 | pending |
-| SEC-9 | `nosniff`, `no-referrer`, strict same-origin CSP (no inline script/style, no framing) | T-22 | AT-9 | pending |
-| SEC-10 | 256 KiB body limit; malformed input returns 4xx and never traps daemon | T-11, T-22 | AT-9 | pending |
+| SEC-9 | `nosniff`, `no-referrer`, strict same-origin CSP (no inline script/style, no framing) | T-22 | AT-9 | covered |
+| SEC-10 | 256 KiB body limit; malformed input returns 4xx and never traps daemon | T-11, T-22 | AT-9 | covered |
 | SEC-11 | Installer never pipes to `sudo sh`, scoped printed `sudo`, HTTPS + SHA-256 | T-63 | AT-13 | pending |
 | SEC-12 | README explains trust model and pre-alpha Blood TLS/crypto caveat | T-67 | T-67 review | pending |
 | REL-1 | No input/aria2/remote response crashes daemon; service restarts | T-11, T-13, T-22, T-62 | AT-9, AT-10 | pending |
@@ -177,7 +177,7 @@
 | UX-2 | WCAG 2.1 AA contrast, keyboard nav + focus ring, progressbar ARIA, >=44px touch targets | T-40, T-44, T-52 | T-52 | pending |
 | UX-3 | Responsive breakpoints (<640, >=640, >=1100 side panel) and bottom sheets/modals | T-43, T-46 | T-52, T-68 | pending |
 | UX-4 | Destructive actions confirmed/undoable; human-readable errors; raw codes in detail only | T-46, T-49 | T-52 | pending |
-| UX-5 | Binary units, speeds/s, durations, locale times, centralized English strings module | T-07, T-41 | AT-1 | pending |
+| UX-5 | Binary units, speeds/s, durations, locale times, centralized English strings module | T-07, T-41 | AT-1 | covered |
 | UX-6 | Actionable empty states | T-45, T-49 | T-52 | pending |
 | MNT-1 | MIT LICENSE, README, CONTRIBUTING, CHANGELOG, THIRD-PARTY-NOTICES | T-00, T-67 | T-67 review | pending |
 | MNT-2 | Single `scripts/check.sh` gate locally and in CI | T-00, T-65 | AT-1 | pending |
