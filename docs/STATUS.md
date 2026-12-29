@@ -2,9 +2,13 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 3 complete (T-06 cookbook + T-07 contracts done & pushed); launching Wave 4 Pilot (T-11, T-12, T-40; 3 parallel workers).
-- **Next action:** Verify and merge Wave 4 Pilot (T-11, T-12, T-40), evaluate pilot metrics per plan §9.6 (minutes, cycles, API accuracy, screenshot review of `/dev/components`), then widen to Wave 5.
-- **Wave 3 highlights:** `docs/blood-notes.md` populated with 14 compile-verified Blood patterns copied from `spikes/`; `daemon/model.blood` + `daemon/services.blood`, 17 contract fixtures in `fixtures/` (including 70 link + 5 clipboard vectors in `fixtures/links.json`), `web/src/lib/api/types.ts`, and `web/src/lib/strings.ts` (330 strings generated via `scripts/gen-strings.mjs`) all pass bidirectional contract tests under `scripts/check.sh all`. Added `daemon/blood-lint.json` (`{"allow": ["unwired_export"]}`) for Phase 1 parallel module builds; to be re-enabled in T-29.
+- **Current wave:** Wave 4 Pilot complete & PASSED (T-11, T-12, T-40 all merged first try); widening parallelism 3 -> 5 and launching Wave 5 (T-10, T-13, T-14, T-22, T-41, then T-42).
+- **Next action:** Verify and merge Wave 5 (T-10, T-13, T-14, T-22, T-41, T-42), then proceed to Wave 6 (T-15, T-16, T-19, T-21, T-23..T-27, T-43, T-44).
+- **Wave 4 Pilot review (§9.6):**
+  - T-12 (Blood Store): ~5 min, 1st attempt, 0 lint findings, 0 invented APIs, 7/7 MemFs tests passed.
+  - T-11 (Blood Links): ~6 min, 1st attempt, 0 lint findings, 0 invented APIs, 70+5 fixture vectors + 600-input fuzz passed.
+  - T-40 (Web Tokens & 15 base components): ~14 min, 1st attempt, 35/35 tests, 43.9/300 KiB gzip, 0 inline styles/scripts, visual check of `/dev/components` matches `docs/design/screens/components.*`.
+  - **Pilot decision:** Keep task sizing and brief format; widen parallelism to 5 workers; added Vitest browser resolve condition to `web/vite.config.ts` and kept `src/tokens.css` in `web/.prettierignore`.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -18,6 +22,8 @@
 - **T-04 Web Push crypto gate (R-3): GO.** RFC 8291 Appendix A matched byte-for-byte (144 bytes, all intermediates verified), ES256 VAPID JWT sign/verify passes, 4/4 tests & 0 lint findings.
 - **T-05 Magnet flow (R-4): Fallback B applied** in `docs/api-contract.md` §9.5 (`changeOption(R, {dir})` returns OK without moving file paths in aria2 1.37.0; if chosen dir differs from probe dir, `forceRemove` + `removeDownloadResult` + `addUri` with chosen dir; probe size sums `getFiles` because paused `tellStatus.totalLength` is `"0"`).
 - **T-07 Blood lint config:** Added `daemon/blood-lint.json` with `{"allow": ["unwired_export"]}` so Phase 1 workers (T-10..T-28) pass `blood lint` before T-29 wires all modules into `main.blood`; `unwired_export` will be re-enabled in T-29.
+- **T-40 Web tooling:** Kept `src/tokens.css` in `web/.prettierignore` (so `tokens.css` remains byte-identical to `docs/design/tokens.css`) and added `resolve: process.env.VITEST ? { conditions: ['browser'] } : undefined` to `web/vite.config.ts` so Svelte 5 component tests resolve the browser build natively.
+- **Wave 4 Pilot passed:** All 3 pilot tasks (T-11, T-12, T-40) passed on the first attempt with 0 lint findings and 0 invented APIs; parallelism raised from 3 to 5 for Wave 5+.
 
 ## Open Questions for Owner
 
@@ -37,11 +43,11 @@
 | T-05 | Spike E: magnet flow | W | high | done | t3/spike-e-magnet-flow | `442606c` | `verify-task T-05 PASS; shellcheck ok; live aria2 1.37.0 Ubuntu magnet: follow-torrent=false ok, changeOption NOT effective -> Fallback B verified (dir_b=2 dir_a=0), paused totalLength=0 -> sum getFiles; api-contract §9.5 updated; check all OK` |
 | T-06 | Cookbook | O | — | done | main | `c318c56` | `spikes/server ok: check, 0 lint, passed=2 (incl. atomic 0600 write & JSON Option); 14 compile-verified Blood patterns in docs/blood-notes.md` |
 | T-07 | Contracts | O | — | done | main | `54a16c8` | `scripts/check.sh all OK: daemon check/0 lint/passed=4 (17 fixtures roundtrip + fake layers); web svelte-check 0 err, eslint/prettier ok, vitest 12 passed (11 contract tests + smoke), bundle 11.1 KiB; shellcheck ok` |
-| T-10 | Config and paths | W | high | pending | — | — | — |
+| T-10 | Config and paths | W | high | in_progress | — | — | — |
 | T-11 | Links | W | high | done | t3/links-validation-parsing | `a216375` | `verify-task T-11 PASS; ok: check; ok: 0 lint findings; passed=16 (all 70 link + 5 clipboard fixture vectors, batch/50-limit, 8192B boundary, 600-input fuzz test); check all OK` |
 | T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
-| T-13 | aria2 RPC client | W | high | pending | — | — | — |
-| T-14 | aria2 fake | W | high | pending | — | — | — |
+| T-13 | aria2 RPC client | W | high | in_progress | — | — | — |
+| T-14 | aria2 fake | W | high | in_progress | — | — | — |
 | T-15 | Supervisor | W* | max | pending | — | — | — |
 | T-16 | Engine: start and tick | W | max | pending | — | — | — |
 | T-17 | Engine: actions | W* | high | pending | — | — | — |
@@ -49,7 +55,7 @@
 | T-19 | Probes: HTTP/FTP | W | high | pending | — | — | — |
 | T-20 | Probes: magnet | W | max | pending | — | — | — |
 | T-21 | Locations and folders | W* | high | pending | — | — | — |
-| T-22 | API: guard, errors, static | W* | high | pending | — | — | — |
+| T-22 | API: guard, errors, static | W* | high | in_progress | — | — | — |
 | T-23 | API: state, probes, downloads | W | high | pending | — | — | — |
 | T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
 | T-25 | API: events | W | max | pending | — | — | — |
@@ -57,8 +63,8 @@
 | T-27 | Push: encryption | W* | high | pending | — | — | — |
 | T-28 | Push: sender | W | max | pending | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
-| T-40 | Tokens and base components | W | high | in_progress | — | — | — |
-| T-41 | API client and stores | W | high | pending | — | — | — |
+| T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
+| T-41 | API client and stores | W | high | in_progress | — | — | — |
 | T-42 | Mock daemon | W | high | pending | — | — | — |
 | T-43 | App shell | W | high | pending | — | — | — |
 | T-44 | Download card and progress bar | W | max | pending | — | — | — |
@@ -167,7 +173,7 @@
 | REL-4 | API list/control p95 <= 200 ms with 2000 history entries | T-12, T-23 | T-68 | pending |
 | REL-5 | First-load bundle <= 300 KiB compressed, interactive <= 2 s | T-00, T-52 | AT-1, AT-12 | pending |
 | REL-6 | SSE keep-alive <= 20 s; client backoff 1s->15s + full resync | T-25, T-41 | AT-1, AT-2 | pending |
-| UX-1 | Dark-first wine-red + amber palette, light theme, CSS custom property tokens | T-40 | T-52, T-68 | pending |
+| UX-1 | Dark-first wine-red + amber palette, light theme, CSS custom property tokens | T-40 | T-52, T-68 | covered (T-40 done) |
 | UX-2 | WCAG 2.1 AA contrast, keyboard nav + focus ring, progressbar ARIA, >=44px touch targets | T-40, T-44, T-52 | T-52 | pending |
 | UX-3 | Responsive breakpoints (<640, >=640, >=1100 side panel) and bottom sheets/modals | T-43, T-46 | T-52, T-68 | pending |
 | UX-4 | Destructive actions confirmed/undoable; human-readable errors; raw codes in detail only | T-46, T-49 | T-52 | pending |
