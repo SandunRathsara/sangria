@@ -1,0 +1,1016 @@
+namespace sangria
+
+// Tests for engine controls (DL-6, DL-7) and SEC-6 safe deletion.
+
+priv fn ea_expect_error<T: ?Discard>(
+    res: Result<T, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == status
+            assert err.code == code
+        },
+    }
+}
+
+priv fn ea_exists(path: str) -> bool needs { std.sys.Fs } {
+    let res: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(path)
+    match res {
+        .Ok(v) => v,
+        .Err(_) => false,
+    }
+}
+
+priv fn ea_stored(
+    id: u64,
+    kind: str,
+    status: str,
+    dir: str,
+    name: str,
+    gid: Option<str>,
+) -> StoredDownload {
+    let source: str = if kind == "magnet" {
+        "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=$name"
+    } else {
+        "https://example.test/files/$name"
+    }
+    let finished: Option<u64> = if status == "completed" || status == "failed" {
+        .Some(10_000u64)
+    } else {
+        .None
+    }
+    let error_opt: Option<DownloadError> = if status == "failed" {
+        .Some(DownloadError {
+            code: "not_found",
+            message: "The server says this file does not exist.",
+            aria2_code: .Some(3i64),
+        })
+    } else {
+        .None
+    }
+    StoredDownload {
+        schema: SCHEMA_VERSION,
+        id,
+        kind: kind.clone(),
+        source,
+        name: name.clone(),
+        dir: dir.clone(),
+        path: .Some(std.path.join(dir, name)),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(1024u64),
+        completed_bytes: if status == "completed" { 1024u64 } else { 0u64 },
+        file_count: 1u64,
+        error: error_opt,
+        added_at_ms: 1000u64 + id,
+        started_at_ms: if status == "queued" || status == "preparing" {
+            .None
+        } else {
+            .Some(2000u64 + id)
+        },
+        finished_at_ms: finished,
+        gid: gid.clone(),
+        average_speed_bps: 100u64,
+    }
+}
+
+priv fn ea_job_files(gid: str, status: str, dir: str, paths: Vec<str>) -> Aria2Job {
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    let i: u64 = 0u64
+    let n: u64 = paths.len()
+    while i < n {
+        if paths.get_cloned(i) is .Some(p) {
+            files.push(Aria2FileEntry {
+                index: i,
+                path: p,
+                length: 100u64,
+                completed_length: 0u64,
+            })
+        }
+        i = i + 1u64
+    }
+    Aria2Job {
+        gid: gid.clone(),
+        status: status.clone(),
+        total_length: 100u64,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir: dir.clone(),
+        files,
+        is_bittorrent: false,
+        bt_name: .None,
+        followed_by: Vec.new<str>(),
+        following: .None,
+    }
+}
+
+priv fn ea_job_one(gid: str, status: str, dir: str, path: str) -> Aria2Job {
+    let paths: Vec<str> = Vec.new<str>()
+    paths.push(path.clone())
+    ea_job_files(gid, status, dir, paths)
+}
+
+priv fn ea_add_jobs(
+    aria: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    jobs: Vec<Aria2Job>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        aria,
+        |mut st: FakeAria2State| {
+            for job in jobs {
+                st.jobs.push(job.clone())
+            }
+        },
+    )
+}
+
+priv fn ea_new_state(
+    downloads: Vec<StoredDownload>,
+) -> std.sync.Shared<std.sync.Mutex<EngineState>> {
+    let file: DownloadsFile = DownloadsFile {
+        schema: SCHEMA_VERSION,
+        next_id: 100u64,
+        downloads: downloads.clone(),
+    }
+    engine_state_new(file, "host", "/home/test")
+}
+
+priv fn ea_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+) -> Vec<SseEvent> {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, Vec<SseEvent>>(
+        log,
+        |mut items: Vec<SseEvent>| -> Vec<SseEvent> { items.clone() },
+    )
+}
+
+priv fn ea_clear_events(log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>) {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, ()>(
+        log,
+        |mut items: Vec<SseEvent>| { items.clear() },
+    )
+}
+
+priv fn ea_stored_get(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<StoredDownload> {
+    std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            for item in st.downloads_file.downloads {
+                if item.id == id {
+                    return .Some(item.clone())
+                }
+            }
+            .None
+        },
+    )
+}
+
+priv fn ea_live_get(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<LiveMetrics> {
+    std.sync.Shared.with_mutex<EngineState, Option<LiveMetrics>>(
+        state,
+        |mut st: EngineState| -> Option<LiveMetrics> { st.live.lookup(id) },
+    )
+}
+
+priv fn ea_published_get(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<Download> {
+    std.sync.Shared.with_mutex<EngineState, Option<Download>>(
+        state,
+        |mut st: EngineState| -> Option<Download> { st.last_published.lookup(id) },
+    )
+}
+
+priv fn ea_set_live(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    metrics: LiveMetrics,
+    published: Option<Download>,
+) {
+    std.sync.Shared.with_mutex<EngineState, ()>(
+        state,
+        |mut st: EngineState| {
+            st.live.insert(id, metrics.clone())
+            if published is .Some(dl) {
+                st.last_published.insert(id, dl.clone())
+            }
+        },
+    )
+}
+
+priv fn ea_metrics_with(files: Vec<DownloadFile>) -> LiveMetrics {
+    LiveMetrics {
+        speed_bps: 500u64,
+        eta_seconds: .Some(10u64),
+        connections: 3u64,
+        seeders: .Some(2u64),
+        files: files.clone(),
+    }
+}
+
+priv fn ea_fake_options(
+    aria: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+) -> Vec<Aria2Option> {
+    std.sync.Shared.with_mutex<FakeAria2State, Vec<Aria2Option>>(
+        aria,
+        |mut st: FakeAria2State| -> Vec<Aria2Option> { st.last_options.clone() },
+    )
+}
+
+priv fn ea_option_has(options: Vec<Aria2Option>, key: str, value: str) -> bool {
+    for opt in options {
+        if opt.key == key && opt.value == value {
+            return true
+        }
+    }
+    false
+}
+
+priv fn ea_option_count(options: Vec<Aria2Option>, key: str) -> u64 {
+    let count: u64 = 0u64
+    for opt in options {
+        if opt.key == key {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+test "pause_resume_retry_transitions_and_bad_status_409" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        jobs.push(ea_job_one("g1", "active", "/downloads", "/downloads/one.bin"))
+        jobs.push(ea_job_one("g2", "active", "/downloads", "/downloads/two.bin"))
+        jobs.push(ea_job_one("g3", "active", "/downloads", "[METADATA]Torrent.iso"))
+        jobs.push(ea_job_one("g4", "paused", "/downloads", "/downloads/four.bin"))
+        jobs.push(ea_job_one("g7", "active", "/downloads", "/downloads/seven.bin"))
+        ea_add_jobs(aria_state, jobs)
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(ea_stored(1u64, "http", "downloading", "/downloads", "one.bin", .Some("g1")))
+        downloads.push(ea_stored(2u64, "http", "queued", "/downloads", "two.bin", .Some("g2")))
+        let d3: StoredDownload = ea_stored(
+            3u64,
+            "magnet",
+            "preparing",
+            "/downloads",
+            "Torrent.iso",
+            .Some("g3"),
+        )
+        d3.file_count = 2u64
+        downloads.push(d3)
+        downloads.push(ea_stored(4u64, "http", "paused", "/downloads", "four.bin", .Some("g4")))
+        downloads.push(ea_stored(5u64, "http", "completed", "/downloads", "five.bin", .None))
+        downloads.push(ea_stored(6u64, "http", "failed", "/downloads", "six.bin", .None))
+        downloads.push(ea_stored(7u64, "http", "downloading", "/downloads", "seven.bin", .Some("g7")))
+        downloads.push(ea_stored(8u64, "magnet", "failed", "/downloads", "Magnet.iso", .None))
+        let engine = ea_new_state(downloads)
+        defer engine.release_mutex()
+
+        let live_files: Vec<DownloadFile> = Vec.new<DownloadFile>()
+        live_files.push(DownloadFile {
+            path: "one.bin",
+            total_bytes: 1024u64,
+            completed_bytes: 512u64,
+        })
+        ea_set_live(engine, 1u64, ea_metrics_with(live_files), .None)
+        ea_set_live(
+            engine,
+            6u64,
+            LiveMetrics {
+                speed_bps: 111u64,
+                eta_seconds: .Some(3u64),
+                connections: 2u64,
+                seeders: .None,
+                files: Vec.new<DownloadFile>(),
+            },
+            .None,
+        )
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        let stopped: EngineInfo = EngineInfo {
+            state: "starting",
+            version: .None,
+        }
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                // Pause from downloading/queued/preparing.
+                let dl1: Download = engine_pause(engine, 1u64, 2000u64)?
+                assert dl1.id == 1u64
+                assert dl1.status == "paused"
+                assert dl1.speed_bps == 0u64
+                assert dl1.eta_seconds.is_none()
+                assert dl1.connections == 0u64
+                assert dl1.seeders.is_none()
+                assert dl1.path == .Some("/downloads/one.bin")
+                let ev1: Vec<SseEvent> = ea_events(ev_log)
+                assert ev1.len() == 2u64
+                match ev1.get_cloned(0u64) {
+                    .Some(SseEvent.Download(evdl)) => {
+                        assert evdl.id == 1u64
+                        assert evdl.status == "paused"
+                        assert evdl.speed_bps == 0u64
+                    },
+                    _ => assert false,
+                }
+                match ev1.get_cloned(1u64) {
+                    .Some(SseEvent.Server(_)) => (),
+                    _ => assert false,
+                }
+                let paused1: Option<StoredDownload> = ea_stored_get(engine, 1u64)
+                match paused1 {
+                    .Some(item) => assert item.status == "paused",
+                    .None => assert false,
+                }
+                let live1: Option<LiveMetrics> = ea_live_get(engine, 1u64)
+                match live1 {
+                    .Some(metrics) => {
+                        assert metrics.speed_bps == 0u64
+                        assert metrics.eta_seconds.is_none()
+                        assert metrics.connections == 0u64
+                        assert metrics.seeders.is_none()
+                        assert metrics.files.len() == 1u64
+                    },
+                    .None => assert false,
+                }
+                let pub1: Option<Download> = ea_published_get(engine, 1u64)
+                match pub1 {
+                    .Some(pubdl) => assert pubdl.status == "paused",
+                    .None => assert false,
+                }
+                let loaded1: DownloadsFile = Store.load_downloads()?
+                assert loaded1.downloads.get_cloned(0u64).is_some()
+                match loaded1.downloads.get_cloned(0u64) {
+                    .Some(saved) => assert saved.status == "paused",
+                    .None => assert false,
+                }
+                let calls1: Vec<str> = fake_aria2_calls(aria_state)
+                assert calls1.contains("pause")
+
+                let dl2: Download = engine_pause(engine, 2u64, 2100u64)?
+                assert dl2.status == "paused"
+                let dl3: Download = engine_pause(engine, 3u64, 2200u64)?
+                assert dl3.status == "paused"
+
+                // 409 from paused, completed, failed.
+                let bad_pause_1: Result<Download, SangriaError> =
+                    try engine_pause(engine, 4u64, 2300u64)
+                ea_expect_error(bad_pause_1, 409u16, "bad_status")
+                let bad_pause_2: Result<Download, SangriaError> =
+                    try engine_pause(engine, 5u64, 2300u64)
+                ea_expect_error(bad_pause_2, 409u16, "bad_status")
+                let bad_pause_3: Result<Download, SangriaError> =
+                    try engine_pause(engine, 6u64, 2300u64)
+                ea_expect_error(bad_pause_3, 409u16, "bad_status")
+                let missing_pause: Result<Download, SangriaError> =
+                    try engine_pause(engine, 999u64, 2300u64)
+                ea_expect_error(missing_pause, 404u16, "download_not_found")
+
+                // Resume from paused.
+                ea_clear_events(ev_log)
+                let resumed: Download = engine_resume(engine, 1u64, 3000u64)?
+                assert resumed.id == 1u64
+                assert resumed.status == "queued"
+                let ev_res: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_res.len() == 2u64
+                match ev_res.get_cloned(0u64) {
+                    .Some(SseEvent.Download(evdl)) => {
+                        assert evdl.status == "queued"
+                    },
+                    _ => assert false,
+                }
+                match ev_res.get_cloned(1u64) {
+                    .Some(SseEvent.Server(_)) => (),
+                    _ => assert false,
+                }
+                match ea_stored_get(engine, 1u64) {
+                    .Some(item) => assert item.status == "queued",
+                    .None => assert false,
+                }
+                let loaded_res: DownloadsFile = Store.load_downloads()?
+                match loaded_res.downloads.get_cloned(0u64) {
+                    .Some(saved) => assert saved.status == "queued",
+                    .None => assert false,
+                }
+                let calls_res: Vec<str> = fake_aria2_calls(aria_state)
+                assert calls_res.contains("unpause")
+                let resumed4: Download = engine_resume(engine, 4u64, 3100u64)?
+                assert resumed4.status == "queued"
+
+                // 409 resume from queued/downloading/completed and 404 unknown.
+                let bad_res_1: Result<Download, SangriaError> =
+                    try engine_resume(engine, 1u64, 3200u64)
+                ea_expect_error(bad_res_1, 409u16, "bad_status")
+                let bad_res_2: Result<Download, SangriaError> =
+                    try engine_resume(engine, 7u64, 3200u64)
+                ea_expect_error(bad_res_2, 409u16, "bad_status")
+                let bad_res_3: Result<Download, SangriaError> =
+                    try engine_resume(engine, 5u64, 3200u64)
+                ea_expect_error(bad_res_3, 409u16, "bad_status")
+                let missing_resume: Result<Download, SangriaError> =
+                    try engine_resume(engine, 999u64, 3200u64)
+                ea_expect_error(missing_resume, 404u16, "download_not_found")
+
+                // Retry failed HTTP: keeps id/dir/name/location, clears error/finished.
+                ea_clear_events(ev_log)
+                let retried: Download = engine_retry(engine, 6u64, 4000u64)?
+                assert retried.id == 6u64
+                assert retried.status == "queued"
+                assert retried.dir == "/downloads"
+                assert retried.name == "six.bin"
+                assert retried.location_id == .Some(1u64)
+                assert retried.location_name == "Downloads"
+                assert retried.error.is_none()
+                assert retried.finished_at_ms.is_none()
+                let opts_http: Vec<Aria2Option> = ea_fake_options(aria_state)
+                assert ea_option_has(opts_http, "dir", "/downloads")
+                assert ea_option_has(opts_http, "out", "six.bin")
+                match ea_stored_get(engine, 6u64) {
+                    .Some(item) => {
+                        assert item.id == 6u64
+                        assert item.status == "queued"
+                        assert item.error.is_none()
+                        assert item.finished_at_ms.is_none()
+                        assert item.gid.is_some()
+                    },
+                    .None => assert false,
+                }
+                match ea_live_get(engine, 6u64) {
+                    .Some(metrics) => {
+                        assert metrics.speed_bps == 0u64
+                        assert metrics.eta_seconds.is_none()
+                        assert metrics.connections == 0u64
+                        assert metrics.files.len() == 0u64
+                    },
+                    .None => assert false,
+                }
+                let ev_retry: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_retry.len() == 2u64
+                match ev_retry.get_cloned(0u64) {
+                    .Some(SseEvent.Download(evdl)) => {
+                        assert evdl.id == 6u64
+                        assert evdl.status == "queued"
+                        assert evdl.error.is_none()
+                    },
+                    _ => assert false,
+                }
+                match ev_retry.get_cloned(1u64) {
+                    .Some(SseEvent.Server(_)) => (),
+                    _ => assert false,
+                }
+                let loaded_retry: DownloadsFile = Store.load_downloads()?
+                let found_retry: bool = false
+                for item in loaded_retry.downloads {
+                    if item.id == 6u64 {
+                        found_retry = true
+                        assert item.status == "queued"
+                        assert item.error.is_none()
+                        assert item.finished_at_ms.is_none()
+                    }
+                }
+                assert found_retry
+                let calls_retry: Vec<str> = fake_aria2_calls(aria_state)
+                assert calls_retry.contains("add_uri")
+
+                // Retry failed magnet: preparing, dir only (no out).
+                ea_clear_events(ev_log)
+                let retried_m: Download = engine_retry(engine, 8u64, 4100u64)?
+                assert retried_m.id == 8u64
+                assert retried_m.kind == "magnet"
+                assert retried_m.status == "preparing"
+                assert retried_m.name == "Magnet.iso"
+                let opts_mag: Vec<Aria2Option> = ea_fake_options(aria_state)
+                assert ea_option_has(opts_mag, "dir", "/downloads")
+                assert ea_option_count(opts_mag, "out") == 0u64
+
+                // 409 retry from completed/downloading.
+                let bad_retry_1: Result<Download, SangriaError> =
+                    try engine_retry(engine, 5u64, 4200u64)
+                ea_expect_error(bad_retry_1, 409u16, "bad_status")
+                let bad_retry_2: Result<Download, SangriaError> =
+                    try engine_retry(engine, 7u64, 4200u64)
+                ea_expect_error(bad_retry_2, 409u16, "bad_status")
+                let missing_retry: Result<Download, SangriaError> =
+                    try engine_retry(engine, 999u64, 4200u64)
+                ea_expect_error(missing_retry, 404u16, "download_not_found")
+            }
+
+            // Engine unavailable: pause/resume/retry/bulk all 503.
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(stopped),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                let p: Result<Download, SangriaError> = try engine_pause(engine, 2u64, 5000u64)
+                ea_expect_error(p, 503u16, "engine_unavailable")
+                let r: Result<Download, SangriaError> = try engine_resume(engine, 2u64, 5000u64)
+                ea_expect_error(r, 503u16, "engine_unavailable")
+                let rt: Result<Download, SangriaError> = try engine_retry(engine, 6u64, 5000u64)
+                ea_expect_error(rt, 503u16, "engine_unavailable")
+                let pa: Result<u64, SangriaError> = try engine_pause_all(engine, 5000u64)
+                ea_expect_error(pa, 503u16, "engine_unavailable")
+                let ra: Result<u64, SangriaError> = try engine_resume_all(engine, 5000u64)
+                ea_expect_error(ra, 503u16, "engine_unavailable")
+            }
+        }
+    }
+}
+
+test "pause_all_resume_all_and_clear_finished" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        jobs.push(ea_job_one("g1", "active", "/downloads", "/downloads/one.bin"))
+        jobs.push(ea_job_one("g2", "active", "/downloads", "/downloads/two.bin"))
+        jobs.push(ea_job_one("g3", "active", "/downloads", "/downloads/three.bin"))
+        jobs.push(ea_job_one("g4", "paused", "/downloads", "/downloads/four.bin"))
+        ea_add_jobs(aria_state, jobs)
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(ea_stored(1u64, "http", "queued", "/downloads", "one.bin", .Some("g1")))
+        downloads.push(ea_stored(2u64, "http", "preparing", "/downloads", "two.bin", .Some("g2")))
+        downloads.push(ea_stored(3u64, "http", "downloading", "/downloads", "three.bin", .Some("g3")))
+        downloads.push(ea_stored(4u64, "http", "paused", "/downloads", "four.bin", .Some("g4")))
+        downloads.push(ea_stored(5u64, "http", "completed", "/downloads", "five.bin", .None))
+        downloads.push(ea_stored(6u64, "http", "failed", "/downloads", "six.bin", .None))
+        let engine = ea_new_state(downloads)
+        defer engine.release_mutex()
+
+        std.sys.Fs.make_dir_all("/downloads")?
+        std.sys.write_text("/downloads/five.bin", "completed-bytes")?
+        std.sys.write_text("/downloads/six.bin", "failed-bytes")?
+        assert ea_exists("/downloads/five.bin")
+        assert ea_exists("/downloads/six.bin")
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        let stopped: EngineInfo = EngineInfo {
+            state: "stopped",
+            version: .None,
+        }
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                let affected_pause: u64 = engine_pause_all(engine, 2000u64)?
+                assert affected_pause == 3u64
+                match ea_stored_get(engine, 1u64) {
+                    .Some(item) => assert item.status == "paused",
+                    .None => assert false,
+                }
+                match ea_stored_get(engine, 2u64) {
+                    .Some(item) => assert item.status == "paused",
+                    .None => assert false,
+                }
+                match ea_stored_get(engine, 3u64) {
+                    .Some(item) => assert item.status == "paused",
+                    .None => assert false,
+                }
+                match ea_stored_get(engine, 5u64) {
+                    .Some(item) => assert item.status == "completed",
+                    .None => assert false,
+                }
+                match ea_stored_get(engine, 6u64) {
+                    .Some(item) => assert item.status == "failed",
+                    .None => assert false,
+                }
+                let loaded_pa: DownloadsFile = Store.load_downloads()?
+                let paused_count: u64 = 0u64
+                for item in loaded_pa.downloads {
+                    if item.status == "paused" {
+                        paused_count = paused_count + 1u64
+                    }
+                }
+                assert paused_count == 4u64
+                let ev_pa: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_pa.len() == 4u64
+                let dl_events_pa: u64 = 0u64
+                let server_events_pa: u64 = 0u64
+                for ev in ev_pa {
+                    match ev {
+                        .Download(dl) => {
+                            dl_events_pa = dl_events_pa + 1u64
+                            assert dl.status == "paused"
+                        },
+                        .Server(_) => server_events_pa = server_events_pa + 1u64,
+                        _ => assert false,
+                    }
+                }
+                assert dl_events_pa == 3u64
+                assert server_events_pa == 1u64
+
+                ea_clear_events(ev_log)
+                let affected_resume: u64 = engine_resume_all(engine, 3000u64)?
+                assert affected_resume == 4u64
+                let loaded_ra: DownloadsFile = Store.load_downloads()?
+                let queued_count: u64 = 0u64
+                for item in loaded_ra.downloads {
+                    if item.status == "queued" {
+                        queued_count = queued_count + 1u64
+                    }
+                }
+                assert queued_count == 4u64
+                match ea_stored_get(engine, 4u64) {
+                    .Some(item) => assert item.status == "queued",
+                    .None => assert false,
+                }
+                let ev_ra: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_ra.len() == 5u64
+                let dl_events_ra: u64 = 0u64
+                let server_events_ra: u64 = 0u64
+                for ev in ev_ra {
+                    match ev {
+                        .Download(dl) => {
+                            dl_events_ra = dl_events_ra + 1u64
+                            assert dl.status == "queued"
+                        },
+                        .Server(_) => server_events_ra = server_events_ra + 1u64,
+                        _ => assert false,
+                    }
+                }
+                assert dl_events_ra == 4u64
+                assert server_events_ra == 1u64
+
+                ea_clear_events(ev_log)
+                let cleared: u64 = engine_clear_finished(engine)?
+                assert cleared == 2u64
+                assert ea_stored_get(engine, 5u64).is_none()
+                assert ea_stored_get(engine, 6u64).is_none()
+                assert ea_stored_get(engine, 1u64).is_some()
+                let loaded_cf: DownloadsFile = Store.load_downloads()?
+                assert loaded_cf.downloads.len() == 4u64
+                let ev_cf: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_cf.len() == 3u64
+                match ev_cf.get_cloned(0u64) {
+                    .Some(SseEvent.DownloadRemoved(id)) => assert id == 5u64,
+                    _ => assert false,
+                }
+                match ev_cf.get_cloned(1u64) {
+                    .Some(SseEvent.DownloadRemoved(id)) => assert id == 6u64,
+                    _ => assert false,
+                }
+                match ev_cf.get_cloned(2u64) {
+                    .Some(SseEvent.Server(srv)) => {
+                        assert srv.completed_total == 0u64
+                        assert srv.failed_total == 0u64
+                    },
+                    _ => assert false,
+                }
+                assert ea_exists("/downloads/five.bin")
+                assert ea_exists("/downloads/six.bin")
+            }
+
+            // clear_finished works with engine unavailable and leaves files untouched.
+            let down_downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+            down_downloads.push(ea_stored(
+                11u64,
+                "http",
+                "completed",
+                "/downloads",
+                "five.bin",
+                .None,
+            ))
+            down_downloads.push(ea_stored(
+                12u64,
+                "http",
+                "failed",
+                "/downloads",
+                "six.bin",
+                .None,
+            ))
+            down_downloads.push(ea_stored(
+                13u64,
+                "http",
+                "downloading",
+                "/downloads",
+                "three.bin",
+                .Some("g99"),
+            ))
+            let engine2 = ea_new_state(down_downloads)
+            defer engine2.release_mutex()
+            ea_clear_events(ev_log)
+            provide {
+                Supervisor.Fixed(stopped),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                let cleared2: u64 = engine_clear_finished(engine2)?
+                assert cleared2 == 2u64
+                assert ea_stored_get(engine2, 11u64).is_none()
+                assert ea_stored_get(engine2, 12u64).is_none()
+                assert ea_stored_get(engine2, 13u64).is_some()
+                let ev2: Vec<SseEvent> = ea_events(ev_log)
+                assert ev2.len() == 3u64
+                assert ea_exists("/downloads/five.bin")
+                assert ea_exists("/downloads/six.bin")
+            }
+        }
+    }
+}
+
+test "remove_keep_files_vs_delete_files_and_control_file" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        jobs.push(ea_job_one("g1", "active", "/downloads", "/downloads/keep.bin"))
+        jobs.push(ea_job_one("g2", "active", "/downloads", "/downloads/part.bin"))
+        let torrent_paths: Vec<str> = Vec.new<str>()
+        torrent_paths.push("/downloads/Torrent/owned/a.bin")
+        torrent_paths.push("/downloads/Torrent/owned/sub/b.bin")
+        torrent_paths.push("/downloads/Torrent/keep/c.bin")
+        jobs.push(ea_job_files(
+            "g3",
+            "active",
+            "/downloads/Torrent",
+            torrent_paths,
+        ))
+        let clean_paths: Vec<str> = Vec.new<str>()
+        clean_paths.push("/downloads/CleanTorrent/sub/x.bin")
+        jobs.push(ea_job_files(
+            "g4",
+            "active",
+            "/downloads/CleanTorrent",
+            clean_paths,
+        ))
+        ea_add_jobs(aria_state, jobs)
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(ea_stored(1u64, "http", "downloading", "/downloads", "keep.bin", .Some("g1")))
+        downloads.push(ea_stored(2u64, "http", "downloading", "/downloads", "part.bin", .Some("g2")))
+        let d3: StoredDownload = ea_stored(
+            3u64,
+            "magnet",
+            "downloading",
+            "/downloads",
+            "Torrent",
+            .Some("g3"),
+        )
+        d3.file_count = 3u64
+        d3.path = .Some("/downloads/Torrent")
+        downloads.push(d3)
+        let d4: StoredDownload = ea_stored(
+            4u64,
+            "magnet",
+            "downloading",
+            "/downloads",
+            "CleanTorrent",
+            .Some("g4"),
+        )
+        d4.file_count = 2u64
+        d4.path = .Some("/downloads/CleanTorrent")
+        downloads.push(d4)
+        let sample2: StoredDownload = ea_stored(
+            2u64,
+            "http",
+            "downloading",
+            "/downloads",
+            "part.bin",
+            .Some("g2"),
+        )
+        let engine = ea_new_state(downloads)
+        defer engine.release_mutex()
+        ea_set_live(
+            engine,
+            2u64,
+            ea_metrics_with(Vec.new<DownloadFile>()),
+            .Some(engine_to_download(sample2, .None)),
+        )
+
+        std.sys.Fs.make_dir_all("/downloads")?
+        std.sys.write_text("/downloads/keep.bin", "keep")?
+        std.sys.write_text("/downloads/keep.bin.aria2", "ctl")?
+        std.sys.write_text("/downloads/part.bin", "part")?
+        std.sys.write_text("/downloads/part.bin.aria2", "ctl")?
+        std.sys.write_text("/downloads/sibling.txt", "sibling")?
+        std.sys.Fs.make_dir_all("/downloads/Torrent/owned/sub")?
+        std.sys.Fs.make_dir_all("/downloads/Torrent/keep")?
+        std.sys.write_text("/downloads/Torrent/owned/a.bin", "a")?
+        std.sys.write_text("/downloads/Torrent/owned/a.bin.aria2", "ctl")?
+        std.sys.write_text("/downloads/Torrent/owned/sub/b.bin", "b")?
+        std.sys.write_text("/downloads/Torrent/keep/c.bin", "c")?
+        std.sys.write_text("/downloads/Torrent/keep/unrelated.txt", "stay")?
+        std.sys.Fs.make_dir_all("/downloads/CleanTorrent/sub")?
+        std.sys.write_text("/downloads/CleanTorrent/sub/x.bin", "x")?
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                // delete_files=false keeps everything.
+                engine_remove(engine, 1u64, false)?
+                assert ea_stored_get(engine, 1u64).is_none()
+                assert ea_exists("/downloads/keep.bin")
+                assert ea_exists("/downloads/keep.bin.aria2")
+                assert ea_exists("/downloads/sibling.txt")
+                let ev_keep: Vec<SseEvent> = ea_events(ev_log)
+                assert ev_keep.len() == 2u64
+                match ev_keep.get_cloned(0u64) {
+                    .Some(SseEvent.DownloadRemoved(id)) => assert id == 1u64,
+                    _ => assert false,
+                }
+                match ev_keep.get_cloned(1u64) {
+                    .Some(SseEvent.Server(_)) => (),
+                    _ => assert false,
+                }
+                let calls_keep: Vec<str> = fake_aria2_calls(aria_state)
+                assert calls_keep.contains("remove")
+                assert calls_keep.contains("remove_result")
+
+                // delete_files=true deletes reported file + control file, leaves sibling.
+                ea_clear_events(ev_log)
+                engine_remove(engine, 2u64, true)?
+                assert ea_stored_get(engine, 2u64).is_none()
+                assert ea_live_get(engine, 2u64).is_none()
+                assert ea_published_get(engine, 2u64).is_none()
+                assert !ea_exists("/downloads/part.bin")
+                assert !ea_exists("/downloads/part.bin.aria2")
+                assert ea_exists("/downloads/sibling.txt")
+                assert ea_exists("/downloads/keep.bin")
+                let loaded2: DownloadsFile = Store.load_downloads()?
+                let still_present: bool = false
+                for item in loaded2.downloads {
+                    if item.id == 2u64 {
+                        still_present = true
+                    }
+                }
+                assert !still_present
+
+                // Multi-file torrent: owned empty subdirs removed, non-empty kept.
+                ea_clear_events(ev_log)
+                engine_remove(engine, 3u64, true)?
+                assert !ea_exists("/downloads/Torrent/owned/a.bin")
+                assert !ea_exists("/downloads/Torrent/owned/a.bin.aria2")
+                assert !ea_exists("/downloads/Torrent/owned/sub/b.bin")
+                assert !ea_exists("/downloads/Torrent/owned/sub")
+                assert !ea_exists("/downloads/Torrent/owned")
+                assert !ea_exists("/downloads/Torrent/keep/c.bin")
+                assert ea_exists("/downloads/Torrent/keep/unrelated.txt")
+                assert ea_exists("/downloads/Torrent/keep")
+                assert ea_exists("/downloads/Torrent")
+                assert ea_exists("/downloads")
+
+                // Nested owned subdirs: deepest first removes them, keeps download_dir.
+                ea_clear_events(ev_log)
+                engine_remove(engine, 4u64, true)?
+                assert !ea_exists("/downloads/CleanTorrent/sub/x.bin")
+                assert !ea_exists("/downloads/CleanTorrent/sub")
+                assert !ea_exists("/downloads/CleanTorrent")
+                assert ea_exists("/downloads")
+                assert ea_exists("/downloads/sibling.txt")
+            }
+        }
+    }
+}
+
+test "security_sec6_blocks_symlink_escape_and_outside_paths" {
+    // Lexical and in-memory path rejection.
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/downloads")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.write_text("/other/secret.txt", "secret")?
+        std.sys.write_text("/other/secret.txt.aria2", "secret-ctl")?
+        std.sys.write_text("/downloads/file.bin", "file")?
+        std.sys.write_text("/downloads/file.bin.aria2", "ctl")?
+
+        let reported: Vec<str> = Vec.new<str>()
+        reported.push("/other/secret.txt")
+        reported.push("/downloads/../other/secret.txt")
+        reported.push("/other/secret.txt.aria2")
+        reported.push("")
+        reported.push("relative/secret.txt")
+        reported.push("[METADATA]file.bin")
+        let nul_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+        nul_buf.push_str("/downloads/bad")
+        nul_buf.push_byte(0u8)
+        nul_buf.push_str("name")
+        let nul_path: str = nul_buf.to_str()?
+        reported.push(nul_path)
+        safe_delete_download_files(
+            "/downloads",
+            reported,
+            .Some("/other/secret.txt"),
+            false,
+        )
+        assert ea_exists("/other/secret.txt")
+        assert ea_exists("/other/secret.txt.aria2")
+
+        // Missing or relative download_dir aborts without deleting anything.
+        let only_file: Vec<str> = Vec.new<str>()
+        only_file.push("/downloads/file.bin")
+        safe_delete_download_files("/missing-dir", only_file, .None, false)
+        assert ea_exists("/downloads/file.bin")
+        safe_delete_download_files("downloads", only_file, .None, false)
+        assert ea_exists("/downloads/file.bin")
+    }
+
+    // Real-OS symlink escape checks.
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let seed = std.sys.Fs.temp_seed("sangria-t17-sec")
+        let root: str = "/tmp/sangria-t17-sec-${seed.0}-${seed.1}"
+        let _ = try std.sys.Fs.remove_tree(root)
+        std.sys.Fs.create_dir_mode(root, 0o700u32)?
+        let downloads: str = "$root/downloads"
+        let outside: str = "$root/outside"
+        std.sys.Fs.create_dir_mode(downloads, 0o700u32)?
+        std.sys.Fs.create_dir_mode(outside, 0o700u32)?
+        std.sys.write_text("$outside/secret.txt", "outside-secret")?
+        std.sys.write_text("$outside/dir-secret.txt", "outside-dir-secret")?
+        std.sys.write_text("$outside/control-secret.txt", "outside-control")?
+        std.sys.write_text("$downloads/victim.bin", "victim")?
+        std.sys.write_text("$downloads/regular.bin", "regular")?
+        std.sys.write_text("$downloads/regular.bin.aria2", "regular-ctl")?
+        std.sys.Fs.symlink("$outside/secret.txt", "$downloads/escape.txt")?
+        std.sys.Fs.symlink(outside, "$downloads/linkdir")?
+        std.sys.Fs.symlink(
+            "$outside/control-secret.txt",
+            "$downloads/victim.bin.aria2",
+        )?
+
+        let reported: Vec<str> = Vec.new<str>()
+        reported.push("$downloads/escape.txt")
+        reported.push("$downloads/linkdir/dir-secret.txt")
+        reported.push("$downloads/victim.bin")
+        reported.push("$downloads/regular.bin")
+        safe_delete_download_files(downloads, reported, .None, false)
+
+        assert ea_exists("$outside/secret.txt")
+        assert ea_exists("$outside/dir-secret.txt")
+        assert ea_exists("$outside/control-secret.txt")
+        assert ea_exists("$downloads/escape.txt")
+        assert ea_exists("$downloads/linkdir")
+        assert !ea_exists("$downloads/victim.bin")
+        assert ea_exists("$downloads/victim.bin.aria2")
+        assert !ea_exists("$downloads/regular.bin")
+        assert !ea_exists("$downloads/regular.bin.aria2")
+        assert ea_exists(downloads)
+
+        let _ = try std.sys.Fs.remove_tree(root)
+    }
+}
