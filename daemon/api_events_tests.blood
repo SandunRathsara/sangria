@@ -1,0 +1,348 @@
+namespace sangria
+
+// T-25 tests: SSE frame encoding (§4), Events.Sse layer, snapshot-on-connect,
+// heartbeat/headers, engine failure, and disconnect cleanup.
+
+priv fn t25_location(id: u64, name: str, path: str, position: u64) -> Location {
+    Location {
+        id,
+        name: name.clone(),
+        path: path.clone(),
+        icon: "folder",
+        is_default: position == 0u64,
+        position,
+        available: true,
+    }
+}
+
+priv fn t25_download(id: u64) -> Download {
+    Download {
+        id,
+        kind: "http",
+        source: "https://example.test/files/file-$id.iso",
+        name: "file-$id.iso",
+        dir: "/downloads",
+        path: .Some("/downloads/file-$id.iso"),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: "downloading",
+        total_bytes: .Some(4096u64),
+        completed_bytes: 1024u64,
+        speed_bps: 512u64,
+        eta_seconds: .Some(6u64),
+        connections: 4u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1000u64),
+        finished_at_ms: .None,
+    }
+}
+
+priv fn t25_probe(id: u64) -> Probe {
+    let files: Vec<ProbeFile> = []
+    files.push(ProbeFile {
+        path: "Some Name/disc1.iso",
+        total_bytes: 734003200u64,
+    })
+    Probe {
+        id,
+        status: "ready",
+        kind: "magnet",
+        source: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Some+Name",
+        host: .None,
+        name: "Some Name",
+        total_bytes: .Some(1503238553u64),
+        file_count: 12u64,
+        files,
+        peers: .Some(14u64),
+        started_at_ms: 1000u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+priv fn t25_server() -> ServerInfo {
+    ServerInfo {
+        version: VERSION.clone(),
+        host_name: "homeserver",
+        engine: EngineInfo { state: "running", version: .Some("1.37.0") },
+        push: PushInfo { enabled: true, public_key: .Some("TEST_PUB") },
+        home_dir: "/home/sam",
+        speed_bps: 5242880u64,
+        active_count: 1u64,
+        completed_total: 131u64,
+        failed_total: 6u64,
+    }
+}
+
+priv fn t25_snapshot() -> StateSnapshot {
+    let downloads: Vec<Download> = []
+    downloads.push(t25_download(42u64))
+    let locations: Vec<Location> = []
+    locations.push(t25_location(1u64, "Downloads", "/home/sam/Downloads", 0u64))
+    locations.push(t25_location(2u64, "Movies", "/mnt/media/movies", 1u64))
+    let probes: Vec<Probe> = []
+    probes.push(t25_probe(7u64))
+    StateSnapshot {
+        server: t25_server(),
+        downloads,
+        locations,
+        probes,
+    }
+}
+
+priv fn t25_engine_unimplemented() -> SangriaError {
+    sangria_error(500u16, "internal", "Not implemented in events test engine.")
+}
+
+priv layer T25Engine(
+    snapshot: StateSnapshot,
+    fail_state: bool,
+): Engine {
+    fn state() -> StateSnapshot fails { SangriaError } {
+        if fail_state {
+            fail sangria_error(
+                503u16,
+                "engine_unavailable",
+                "The download engine is not running.",
+            )
+        }
+        snapshot.clone()
+    }
+
+    fn list_history(
+        _before_id: Option<u64>,
+        _limit: u64,
+    ) -> DownloadPageResponse fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn detail(_id: u64) -> DownloadDetail fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn start(
+        _req: StartDownloadRequest,
+        _now_ms: u64,
+    ) -> Download fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn pause(_id: u64, _now_ms: u64) -> Download fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn resume(_id: u64, _now_ms: u64) -> Download fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn retry(_id: u64, _now_ms: u64) -> Download fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn remove(_id: u64, _delete_files: bool) fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn pause_all(_now_ms: u64) -> u64 fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn resume_all(_now_ms: u64) -> u64 fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn clear_finished() -> u64 fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
+
+    fn recover(_now_ms: u64) fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+}
+
+test "sse_frame_encoding_all_seven_events" {
+    assert SSE_TOPIC_EVENTS == "events"
+    assert SSE_HEARTBEAT_MS == 15_000u64
+
+    let snap: StateSnapshot = t25_snapshot()
+    let state_frame: http.SseFrame = sse_frame_for_event(SseEvent.State(snap.clone()))
+    assert state_frame.event == "state"
+    assert state_frame.id == ""
+    assert state_frame.data == std.json.encode(snap)
+    let state_decoded: StateSnapshot = std.json.decode<StateSnapshot>(state_frame.data)?
+    assert state_decoded == snap
+
+    let dl: Download = t25_download(42u64)
+    let dl_frame: http.SseFrame = sse_frame_for_event(SseEvent.Download(dl.clone()))
+    assert dl_frame.event == "download"
+    assert dl_frame.id == ""
+    assert dl_frame.data == std.json.encode(dl)
+    let dl_decoded: Download = std.json.decode<Download>(dl_frame.data)?
+    assert dl_decoded == dl
+
+    let removed_dl_frame: http.SseFrame =
+        sse_frame_for_event(SseEvent.DownloadRemoved(42u64))
+    assert removed_dl_frame.event == "download_removed"
+    assert removed_dl_frame.id == ""
+    assert removed_dl_frame.data == std.json.encode(IdEvent { id: 42u64 })
+    let removed_dl_decoded: IdEvent =
+        std.json.decode<IdEvent>(removed_dl_frame.data)?
+    assert removed_dl_decoded == IdEvent { id: 42u64 }
+
+    let probe: Probe = t25_probe(7u64)
+    let probe_frame: http.SseFrame = sse_frame_for_event(SseEvent.Probe(probe.clone()))
+    assert probe_frame.event == "probe"
+    assert probe_frame.id == ""
+    assert probe_frame.data == std.json.encode(probe)
+    let probe_decoded: Probe = std.json.decode<Probe>(probe_frame.data)?
+    assert probe_decoded == probe
+
+    let removed_probe_frame: http.SseFrame =
+        sse_frame_for_event(SseEvent.ProbeRemoved(7u64))
+    assert removed_probe_frame.event == "probe_removed"
+    assert removed_probe_frame.id == ""
+    assert removed_probe_frame.data == std.json.encode(IdEvent { id: 7u64 })
+    let removed_probe_decoded: IdEvent =
+        std.json.decode<IdEvent>(removed_probe_frame.data)?
+    assert removed_probe_decoded == IdEvent { id: 7u64 }
+
+    let locs: Vec<Location> = []
+    locs.push(t25_location(1u64, "Downloads", "/home/sam/Downloads", 0u64))
+    locs.push(t25_location(2u64, "Movies", "/mnt/media/movies", 1u64))
+    let locs_frame: http.SseFrame = sse_frame_for_event(SseEvent.Locations(locs.clone()))
+    assert locs_frame.event == "locations"
+    assert locs_frame.id == ""
+    assert locs_frame.data == std.json.encode(LocationsResponse { locations: locs.clone() })
+    let locs_decoded: LocationsResponse =
+        std.json.decode<LocationsResponse>(locs_frame.data)?
+    assert locs_decoded == LocationsResponse { locations: locs }
+
+    let srv: ServerInfo = t25_server()
+    let srv_frame: http.SseFrame = sse_frame_for_event(SseEvent.Server(srv.clone()))
+    assert srv_frame.event == "server"
+    assert srv_frame.id == ""
+    assert srv_frame.data == std.json.encode(srv)
+    let srv_decoded: ServerInfo = std.json.decode<ServerInfo>(srv_frame.data)?
+    assert srv_decoded == srv
+}
+
+test "sse_events_subscribe_snapshot_then_broadcast_download" {
+    let snap: StateSnapshot = t25_snapshot()
+    let conn: http.ConnId = http.ConnId { slot: 1u32, gen: 1u32 }
+    let meta: http.RequestMeta = http.RequestMeta { conn_id: conn, route_id: 1u32 }
+
+    provide { std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+            provide { T25Engine(snap.clone(), false) } {
+                provide { Events.Sse } {
+                    let outcome: http.Outcome = handle_events_sse(meta)
+                    match outcome {
+                        http.Outcome.Sse { head, config, flight: _ } => {
+                            assert head.status == 200u16
+                            assert head.headers.get("Cache-Control") == .Some("no-cache")
+                            assert head.headers.get("X-Accel-Buffering") == .Some("no")
+                            assert config.heartbeat_ms == SSE_HEARTBEAT_MS
+                        },
+                        _ => assert false,
+                    }
+                    assert http.SseHub.subscriber_count(SSE_TOPIC_EVENTS) == 1u64
+
+                    let initial: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+                    assert initial.len() == 1u64
+                    let first: http.SseDelivery = initial.get(0u64)?
+                    assert first.conn == conn
+                    assert first.frame.event == "state"
+                    assert first.frame.id == ""
+                    let snap_decoded: StateSnapshot =
+                        std.json.decode<StateSnapshot>(first.frame.data)?
+                    assert snap_decoded == snap
+
+                    let dl: Download = t25_download(42u64)
+                    Events.publish(SseEvent.Download(dl.clone()))
+                    let broadcast: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+                    assert broadcast.len() == 1u64
+                    let second: http.SseDelivery = broadcast.get(0u64)?
+                    assert second.conn == conn
+                    assert second.frame.event == "download"
+                    assert second.frame.id == ""
+                    let dl_decoded: Download =
+                        std.json.decode<Download>(second.frame.data)?
+                    assert dl_decoded == dl
+                }
+            }
+        }
+    }
+}
+
+test "sse_events_error_on_engine_failure_does_not_subscribe" {
+    let snap: StateSnapshot = t25_snapshot()
+    let conn: http.ConnId = http.ConnId { slot: 2u32, gen: 1u32 }
+    let meta: http.RequestMeta = http.RequestMeta { conn_id: conn, route_id: 1u32 }
+
+    provide { std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+            provide { T25Engine(snap, true) } {
+                let outcome: http.Outcome = handle_events_sse(meta)
+                match outcome {
+                    http.Outcome.Reply(resp) => {
+                        assert resp.status == 503u16
+                        assert resp.content_type == "application/json"
+                        match resp.body {
+                            http.Body.Text(raw) => {
+                                let env: ApiErrorEnvelope =
+                                    std.json.decode<ApiErrorEnvelope>(raw)?
+                                assert env.error.code == "engine_unavailable"
+                                assert env.error.message == "The download engine is not running."
+                            },
+                            _ => assert false,
+                        }
+                    },
+                    _ => assert false,
+                }
+                assert http.SseHub.subscriber_count(SSE_TOPIC_EVENTS) == 0u64
+                let pending: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+                assert pending.is_empty()
+            }
+        }
+    }
+}
+
+test "sse_events_close_unsubscribes" {
+    let snap: StateSnapshot = t25_snapshot()
+    let conn: http.ConnId = http.ConnId { slot: 3u32, gen: 1u32 }
+    let meta: http.RequestMeta = http.RequestMeta { conn_id: conn, route_id: 1u32 }
+
+    provide { std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+            provide { T25Engine(snap, false) } {
+                provide { Events.Sse } {
+                    let outcome: http.Outcome = handle_events_sse(meta)
+                    match outcome {
+                        http.Outcome.Sse { head, config: _, flight: _ } => {
+                            assert head.status == 200u16
+                        },
+                        _ => assert false,
+                    }
+                    assert http.SseHub.subscriber_count(SSE_TOPIC_EVENTS) == 1u64
+                    let initial: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+                    assert initial.len() == 1u64
+
+                    handle_events_close(meta)
+                    assert http.SseHub.subscriber_count(SSE_TOPIC_EVENTS) == 0u64
+
+                    Events.publish(SseEvent.Download(t25_download(42u64)))
+                    let after_close: Vec<http.SseDelivery> = http.SseHub.drain_pending()
+                    assert after_close.is_empty()
+
+                    handle_events_close(meta)
+                    assert http.SseHub.subscriber_count(SSE_TOPIC_EVENTS) == 0u64
+                }
+            }
+        }
+    }
+}
