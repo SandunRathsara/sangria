@@ -1,0 +1,658 @@
+namespace sangria
+
+// T-28 tests: Push.Live subscription management, delivery headers/pruning,
+// retries, and background worker end-to-end.
+
+priv fn t28_p256dh() -> str {
+    let s: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-"
+    s.push("AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
+    s
+}
+
+priv fn t28_auth() -> str {
+    "BTBZMqHH6r4Tts7J_aSIgg"
+}
+
+priv fn t28_sub_req(endpoint: str) -> PushSubscribeRequest {
+    PushSubscribeRequest {
+        endpoint: endpoint.clone(),
+        keys: PushKeys {
+            p256dh: t28_p256dh(),
+            auth: t28_auth(),
+        },
+    }
+}
+
+priv fn t28_job(endpoint: str, payload: str) -> PushJob {
+    PushJob {
+        endpoint: endpoint.clone(),
+        p256dh: t28_p256dh(),
+        auth: t28_auth(),
+        payload_json: payload.clone(),
+    }
+}
+
+priv fn t28_zero_delays3() -> Vec<u64> {
+    let delays: Vec<u64> = Vec.new<u64>()
+    delays.push(0u64)
+    delays.push(0u64)
+    delays.push(0u64)
+    delays
+}
+
+priv fn t28_expect_error<T: ?Discard>(
+    res: Result<T, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == status
+            assert err.code == code
+        },
+    }
+}
+
+priv fn t28_has_endpoint(file: PushFile, endpoint: str) -> bool {
+    for item in file.subscriptions {
+        if item.endpoint == endpoint {
+            return true
+        }
+    }
+    false
+}
+
+priv fn t28_state_len(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<PushState, u64>(
+        state,
+        |mut st: PushState| -> u64 { st.subscriptions.len() },
+    )
+}
+
+priv fn t28_state_pub_b64(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> str {
+    std.sync.Shared.with_mutex<PushState, str>(
+        state,
+        |mut st: PushState| -> str {
+            match st.keypair.clone() {
+                .Some(kp) => kp.public_key_b64.clone(),
+                .None => "",
+            }
+        },
+    )
+}
+
+priv fn t28_sample_download(status: str, name: str) -> Download {
+    Download {
+        id: 42u64,
+        kind: "http",
+        source: "https://example.test/tool.tar.gz",
+        name: name.clone(),
+        dir: "/home/sam/Downloads",
+        path: .None,
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(1024u64),
+        completed_bytes: 1024u64,
+        speed_bps: 0u64,
+        eta_seconds: .None,
+        connections: 0u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1100u64),
+        finished_at_ms: .Some(2000u64),
+    }
+}
+
+// Wraps a stub client and returns the next queued status for each request.
+priv layer T28StatusSequenceClient(
+    statuses: std.sync.Shared<std.sync.Mutex<Vec<u16>>>,
+): http.Client needs { http.Client } {
+    fn open(
+        req: http.ClientRequest,
+    ) -> http.OpenedResponse fails { http.ClientError } {
+        let opened: http.OpenedResponse = http.Client.open(req)?
+        let (_status, headers, body): (
+            u16,
+            http.ClientHeaders,
+            http.BodyHandle,
+        ) = http.OpenedResponse.into_parts(move opened)
+        let next: u16 = std.sync.Shared.with_mutex<Vec<u16>, u16>(
+            statuses,
+            |mut q: Vec<u16>| -> u16 {
+                q.remove(0u64) catch {
+                    std.NotFound { .. } => 500u16,
+                }
+            },
+        )
+        http.OpenedResponse.new(next, move headers, move body)
+    }
+
+    fn read_body(
+        mut handle: http.BodyHandle,
+        max_bytes: u64,
+    ) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+
+    fn close_body(
+        move handle: http.BodyHandle,
+    ) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+
+    fn execute_all(
+        reqs: [http.ClientRequest],
+        max_in_flight: u64,
+    ) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        http.Client.execute_all(reqs, max_in_flight)
+    }
+}
+
+test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            // Disabled mode: no VAPID generation, subscribe/test_push fail 404.
+            let disabled_state = push_state_init(
+                false,
+                "mailto:alerts@example.test",
+            )?;
+            defer disabled_state.release_mutex()
+            let ch1 = std.sync.Channel.new<PushJob>(16u64)
+            defer std.sync.Channel.release(move ch1)
+            let sink1 = ch1.sink()
+            provide { Push.Live(disabled_state, move sink1) } {
+                let cfg: PushInfo = Push.config()
+                assert !cfg.enabled
+                assert cfg.public_key is .None
+                let ep: str = "https://push.example.test/disabled"
+                let sub_res: Result<(), SangriaError> =
+                    try Push.subscribe(t28_sub_req(ep), 1000u64)
+                t28_expect_error(sub_res, 404u16, "push_disabled")
+                let test_res: Result<(), SangriaError> =
+                    try Push.test_push(ep)
+                t28_expect_error(test_res, 404u16, "push_disabled")
+            }
+            let vapid_present: bool = std.sys.Fs.exists("/data/vapid.json")?
+            assert !vapid_present
+
+            // Enabled mode: validation, idempotency, 50-subscription cap, persistence.
+            let state = push_state_init(
+                true,
+                "mailto:alerts@example.test",
+            )?
+            defer state.release_mutex()
+            let ch2 = std.sync.Channel.new<PushJob>(16u64)
+            defer std.sync.Channel.release(move ch2)
+            let sink2 = ch2.sink()
+            provide { Push.Live(state, move sink2) } {
+                let cfg: PushInfo = Push.config()
+                assert cfg.enabled
+                match cfg.public_key {
+                    .Some(k) => assert k.len() == 87u64,
+                    .None => assert false,
+                }
+                let vapid_exists: bool =
+                    std.sys.Fs.exists("/data/vapid.json")?
+                assert vapid_exists
+
+                let bad_url: Result<(), SangriaError> = try Push.subscribe(
+                    t28_sub_req("http://push.example.test/ep"),
+                    1000u64,
+                )
+                t28_expect_error(bad_url, 422u16, "bad_subscription")
+
+                let bad_key_req: PushSubscribeRequest = PushSubscribeRequest {
+                    endpoint: "https://push.example.test/ep",
+                    keys: PushKeys {
+                        p256dh: "not-a-key",
+                        auth: t28_auth(),
+                    },
+                }
+                let bad_keys: Result<(), SangriaError> =
+                    try Push.subscribe(bad_key_req, 1000u64)
+                t28_expect_error(bad_keys, 422u16, "bad_subscription")
+
+                let ep1: str = "https://push.example.test/ep1"
+                Push.subscribe(t28_sub_req(ep1), 1000u64)?
+                Push.subscribe(t28_sub_req(ep1), 2000u64)?
+                let after_ep1: PushFile = Store.load_push()?
+                assert after_ep1.schema == 1u64
+                assert after_ep1.subscriptions.len() == 1u64
+                match after_ep1.subscriptions.get_view(0u64) {
+                    .Some(s) => {
+                        assert s.endpoint == ep1
+                        assert s.added_at_ms == 2000u64
+                    },
+                    .None => assert false,
+                }
+
+                let i: u64 = 0u64
+                while i < 52u64 {
+                    let ep: str = "https://push.example.test/ep-${i}"
+                    Push.subscribe(t28_sub_req(ep), 3000u64 + i)?
+                    i = i + 1u64
+                }
+                let capped: PushFile = Store.load_push()?
+                assert capped.subscriptions.len() == 50u64
+                assert !t28_has_endpoint(capped, ep1)
+                assert !t28_has_endpoint(
+                    capped,
+                    "https://push.example.test/ep-0",
+                )
+                assert !t28_has_endpoint(
+                    capped,
+                    "https://push.example.test/ep-1",
+                )
+                assert t28_has_endpoint(
+                    capped,
+                    "https://push.example.test/ep-2",
+                )
+                assert t28_has_endpoint(
+                    capped,
+                    "https://push.example.test/ep-51",
+                )
+                assert t28_state_len(state) == 50u64
+
+                Push.unsubscribe("https://push.example.test/ep-2")?
+                Push.unsubscribe("https://push.example.test/ep-2")?
+                let after_unsub: PushFile = Store.load_push()?
+                assert after_unsub.subscriptions.len() == 49u64
+                assert !t28_has_endpoint(
+                    after_unsub,
+                    "https://push.example.test/ep-2",
+                )
+            }
+
+            // Unsubscribe still works and persists while push is disabled.
+            let disabled_state2 = push_state_init(
+                false,
+                "mailto:alerts@example.test",
+            )?
+            defer disabled_state2.release_mutex()
+            let ch3 = std.sync.Channel.new<PushJob>(4u64)
+            defer std.sync.Channel.release(move ch3)
+            let sink3 = ch3.sink()
+            provide { Push.Live(disabled_state2, move sink3) } {
+                let cfg2: PushInfo = Push.config()
+                assert !cfg2.enabled
+                assert cfg2.public_key is .None
+                Push.unsubscribe("https://push.example.test/ep-3")?
+            }
+            let after_disabled: PushFile = Store.load_push()?
+            assert after_disabled.subscriptions.len() == 48u64
+            assert !t28_has_endpoint(
+                after_disabled,
+                "https://push.example.test/ep-3",
+            )
+        }
+    }
+}
+
+test "push_deliver_201_sends_vapid_and_aes128gcm_headers" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(
+                true,
+                "mailto:alerts@example.test",
+            )?
+            defer state.release_mutex()
+            let pub_b64: str = t28_state_pub_b64(state)
+            assert pub_b64.len() == 87u64
+
+            let endpoint: str = "https://push.example.test/sub/abc"
+            let payload: str = "{\"type\":\"test\",\"title\":\"Sangria\"}"
+            let job: PushJob = t28_job(endpoint, payload)
+            let delays: Vec<u64> = Vec.new<u64>()
+            let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg) } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    201u16,
+                    "",
+                )
+                let delivered: bool = push_deliver_job(
+                    state,
+                    job,
+                    1_893_456_000u64,
+                    delays,
+                )
+                assert delivered
+                assert http.ClientStubCtrl.request_count() == 1u64
+                let requests: Vec<http.ClientRequest> =
+                    http.ClientStubCtrl.requests()
+                assert requests.len() == 1u64
+                match requests.get_cloned(0u64) {
+                    .Some(req) => {
+                        match req.method {
+                            http.Method.Post => (),
+                            _ => assert false,
+                        }
+                        assert req.url == endpoint
+                        let auth_val: str = match req.headers.get("Authorization") {
+                            .Some(v) => v,
+                            .None => "",
+                        }
+                        assert auth_val.starts_with("vapid t=")
+                        assert auth_val.ends_with(", k=$pub_b64")
+                        assert req.headers.get("TTL") == .Some("86400")
+                        assert req.headers.get("Urgency") == .Some("normal")
+                        assert req.headers.get("Content-Encoding")
+                            == .Some("aes128gcm")
+                        assert req.headers.get("Content-Type")
+                            == .Some("application/octet-stream")
+                        match req.body {
+                            http.ClientBody.Bytes { data } => {
+                                let expected_len: u64 =
+                                    86u64 + payload.len() + 1u64 + 16u64
+                                assert data.len() == expected_len
+                                let bytes: [u8] = data.view_of()
+                                assert bytes[16] == 0u8
+                                assert bytes[17] == 0u8
+                                assert bytes[18] == 0x10u8
+                                assert bytes[19] == 0u8
+                                assert bytes[20] == 65u8
+                                assert bytes[21] == 0x04u8
+                            },
+                            _ => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "push_deliver_404_and_410_prunes_subscription_from_store" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(
+                true,
+                "mailto:alerts@example.test",
+            )?
+            defer state.release_mutex()
+
+            let ep410: str = "https://push.example.test/gone410"
+            let ch1 = std.sync.Channel.new<PushJob>(8u64)
+            defer std.sync.Channel.release(move ch1)
+            let sink1 = ch1.sink()
+            provide { Push.Live(state, move sink1) } {
+                Push.subscribe(t28_sub_req(ep410), 1000u64)?
+            }
+            let job410: PushJob = t28_job(ep410, "{\"type\":\"test\"}")
+            let delays1: Vec<u64> = t28_zero_delays3()
+            let stub_cfg1: http.ClientStubConfig =
+                http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg1) } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    410u16,
+                    "",
+                )
+                let delivered: bool = push_deliver_job(
+                    state,
+                    job410,
+                    1_893_456_000u64,
+                    delays1,
+                )
+                assert !delivered
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+            assert t28_state_len(state) == 0u64
+            let after410: PushFile = Store.load_push()?
+            assert after410.subscriptions.len() == 0u64
+
+            let ep404: str = "https://push.example.test/gone404"
+            let ch2 = std.sync.Channel.new<PushJob>(8u64)
+            defer std.sync.Channel.release(move ch2)
+            let sink2 = ch2.sink()
+            provide { Push.Live(state, move sink2) } {
+                Push.subscribe(t28_sub_req(ep404), 2000u64)?
+            }
+            let job404: PushJob = t28_job(ep404, "{\"type\":\"test\"}")
+            let delays2: Vec<u64> = t28_zero_delays3()
+            let stub_cfg2: http.ClientStubConfig =
+                http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg2) } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    404u16,
+                    "",
+                )
+                let delivered2: bool = push_deliver_job(
+                    state,
+                    job404,
+                    1_893_456_000u64,
+                    delays2,
+                )
+                assert !delivered2
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+            assert t28_state_len(state) == 0u64
+            let after404: PushFile = Store.load_push()?
+            assert after404.subscriptions.len() == 0u64
+        }
+    }
+}
+
+test "push_deliver_429_and_5xx_retries_up_to_3_times_then_succeeds_or_drops" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let endpoint: str = "https://push.example.test/sub/retry"
+            let initial: Vec<StoredPushSubscription> =
+                Vec.new<StoredPushSubscription>()
+            initial.push(StoredPushSubscription {
+                endpoint: endpoint.clone(),
+                p256dh: t28_p256dh(),
+                auth: t28_auth(),
+                added_at_ms: 1000u64,
+            })
+            Store.save_push(PushFile {
+                schema: SCHEMA_VERSION,
+                subscriptions: initial,
+            })?
+            let state = push_state_init(
+                true,
+                "mailto:alerts@example.test",
+            )?
+            defer state.release_mutex()
+            let job: PushJob = t28_job(endpoint, "{\"type\":\"test\"}")
+            let delays: Vec<u64> = t28_zero_delays3()
+
+            // 429, 503, 201 -> succeeds on attempt 3 (3 HTTP calls total).
+            let seq1_values: Vec<u16> = Vec.new<u16>()
+            seq1_values.push(429u16)
+            seq1_values.push(503u16)
+            seq1_values.push(201u16)
+            let seq1: std.sync.Shared<std.sync.Mutex<Vec<u16>>> =
+                std.sync.Shared.new_mutex<Vec<u16>>(seq1_values)
+            defer seq1.release_mutex()
+            let stub_cfg1: http.ClientStubConfig =
+                http.ClientStubConfig.empty()
+            provide {
+                http.Client.Stub(move stub_cfg1),
+                T28StatusSequenceClient(seq1),
+            } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    200u16,
+                    "",
+                )
+                let delivered: bool = push_deliver_job(
+                    state,
+                    job,
+                    1_893_456_000u64,
+                    delays,
+                )
+                assert delivered
+                assert http.ClientStubCtrl.request_count() == 3u64
+            }
+            assert t28_state_len(state) == 1u64
+            let kept1: PushFile = Store.load_push()?
+            assert kept1.subscriptions.len() == 1u64
+            assert t28_has_endpoint(kept1, endpoint)
+
+            // 429, 500, 502, 503 -> initial + 3 retries then drop.
+            let seq2_values: Vec<u16> = Vec.new<u16>()
+            seq2_values.push(429u16)
+            seq2_values.push(500u16)
+            seq2_values.push(502u16)
+            seq2_values.push(503u16)
+            let seq2: std.sync.Shared<std.sync.Mutex<Vec<u16>>> =
+                std.sync.Shared.new_mutex<Vec<u16>>(seq2_values)
+            defer seq2.release_mutex()
+            let stub_cfg2: http.ClientStubConfig =
+                http.ClientStubConfig.empty()
+            provide {
+                http.Client.Stub(move stub_cfg2),
+                T28StatusSequenceClient(seq2),
+            } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    200u16,
+                    "",
+                )
+                let delivered2: bool = push_deliver_job(
+                    state,
+                    job,
+                    1_893_456_000u64,
+                    delays,
+                )
+                assert !delivered2
+                assert http.ClientStubCtrl.request_count() == 4u64
+            }
+            assert t28_state_len(state) == 1u64
+            let kept2: PushFile = Store.load_push()?
+            assert kept2.subscriptions.len() == 1u64
+            assert t28_has_endpoint(kept2, endpoint)
+        }
+    }
+}
+
+test "push_live_notify_and_test_push_background_worker_end_to_end" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(
+                true,
+                "mailto:alerts@example.test",
+            )?
+            defer state.release_mutex()
+            let worker_state = state.share()
+            defer worker_state.release_mutex()
+            let ch = std.sync.Channel.new<PushJob>(16u64)
+            defer std.sync.Channel.release(move ch)
+            let sink = ch.sink()
+
+            let endpoint: str = "https://push.example.test/sub/live"
+            let download: Download =
+                t28_sample_download("completed", "tool.tar.gz")
+            let expected_test: str =
+                push_encode_payload(push_payload_test())
+            let expected_done: str =
+                push_encode_payload(push_payload_completed(download))
+
+            let stub_cfg: http.ClientStubConfig =
+                http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg) } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    201u16,
+                    "",
+                )
+                provide { Push.Live(state, move sink) } {
+                    Push.subscribe(t28_sub_req(endpoint), 1000u64)?
+                    let missing: Result<(), SangriaError> =
+                        try Push.test_push(
+                            "https://push.example.test/sub/missing",
+                        )
+                    t28_expect_error(
+                        missing,
+                        404u16,
+                        "subscription_not_found",
+                    )
+                    Push.test_push(endpoint)?
+                    Push.notify(
+                        t28_sample_download("downloading", "ignored.bin"),
+                    )
+                    Push.notify(download)
+                }
+                ch.close()
+                let worker_delays: Vec<u64> = Vec.new<u64>()
+                push_run_worker(ch, worker_state, worker_delays)
+                assert http.ClientStubCtrl.request_count() == 2u64
+                let requests: Vec<http.ClientRequest> =
+                    http.ClientStubCtrl.requests()
+                assert requests.len() == 2u64
+                match requests.get_cloned(0u64) {
+                    .Some(req) => {
+                        assert req.url == endpoint
+                        match req.body {
+                            http.ClientBody.Bytes { data } => {
+                                let want_len: u64 =
+                                    86u64 + expected_test.len() + 1u64 + 16u64
+                                assert data.len() == want_len
+                            },
+                            _ => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                match requests.get_cloned(1u64) {
+                    .Some(req) => {
+                        assert req.url == endpoint
+                        match req.body {
+                            http.ClientBody.Bytes { data } => {
+                                let want_len: u64 =
+                                    86u64 + expected_done.len() + 1u64 + 16u64
+                                assert data.len() == want_len
+                            },
+                            _ => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                let saved_after: PushFile = Store.load_push()?
+                assert saved_after.subscriptions.len() == 1u64
+            }
+        }
+    }
+}
