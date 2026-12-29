@@ -73,6 +73,31 @@ priv fn probe_test_option(
     false
 }
 
+priv fn probe_test_count_peer_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+    id: u64,
+    peers: u64,
+) -> u64 {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, u64>(
+        log,
+        |mut items: Vec<SseEvent>| -> u64 {
+            let count: u64 = 0u64
+            for item in items {
+                let event: SseEvent = item.clone()
+                match event {
+                    SseEvent.Probe(probe) => {
+                        if probe.id == id && probe.peers == .Some(peers) {
+                            count = count + 1u64
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            count
+        },
+    )
+}
+
 test "create_http_probe_completes_with_size_and_filename" {
     let fake_state = fake_aria2_new()
     let fake_layer = fake_state.share()
@@ -570,6 +595,370 @@ test "create_magnet_probe_placeholder_uses_pause_metadata" {
                 )
                 assert probe_test_option(options, "dir", "/data/Downloads")
                 assert fake_aria2_get_job(fake_state, "gid-1").is_some()
+            }
+        }
+    }
+}
+
+test "magnet_probe_peers_metadata_complete_and_zero_total_length_sum" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Initial+Name&xl=1234\n"
+                let response: CreateProbesResponse = Probes.create(text, 1000u64)?
+                assert response.probes.len() == 1u64
+                let created: Probe = response.probes.get(0u64)?
+                assert created.id == 1u64
+                assert created.status == "probing"
+                assert created.kind == "magnet"
+                assert created.name == "Initial Name"
+                assert created.total_bytes == .Some(1234u64)
+                assert created.file_count == 0u64
+                assert created.files.is_empty()
+                assert created.peers == .Some(0u64)
+
+                let options: Vec<Aria2Option> = probe_test_last_options(fake_state)
+                assert probe_test_option(options, "pause-metadata", "true")
+                assert probe_test_option(options, "dir", "/data/Downloads")
+
+                fake_aria2_advance(fake_state, "gid-1", 0u64, 0u64, 0u64, 7u64)
+                let jobs_peers: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_peers, 2000u64)
+                let with_peers: Probe = Probes.get(1u64)?
+                assert with_peers.status == "probing"
+                assert with_peers.peers == .Some(7u64)
+                assert probe_test_count_peer_events(ev_log, 1u64, 7u64) == 1u64
+
+                // Magnet probes never hit the 20 s HTTP/FTP timeout.
+                let jobs_25s: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_25s, 26000u64)
+                let at_25s: Probe = Probes.get(1u64)?
+                assert at_25s.status == "probing"
+                assert at_25s.error == .None
+                assert at_25s.peers == .Some(7u64)
+                assert fake_aria2_get_job(fake_state, "gid-1").is_some()
+
+                let meta_files: Vec<Aria2FileEntry> = [
+                    Aria2FileEntry {
+                        index: 0u64,
+                        path: "/data/Downloads/Folder/part1.bin",
+                        length: 3000u64,
+                        completed_length: 0u64,
+                    },
+                    Aria2FileEntry {
+                        index: 1u64,
+                        path: "/data/Downloads/Folder/part2.bin",
+                        length: 2000u64,
+                        completed_length: 0u64,
+                    },
+                ]
+                let r_gid: str = fake_aria2_complete_magnet_metadata(
+                    fake_state,
+                    "gid-1",
+                    "Real Name",
+                    meta_files,
+                    true,
+                )
+                assert r_gid == "gid-2"
+                let jobs_meta: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_meta, 27000u64)
+
+                let ready: Probe = Probes.get(1u64)?
+                assert ready.status == "ready"
+                assert ready.name == "Real Name"
+                assert ready.total_bytes == .Some(5000u64)
+                assert ready.file_count == 2u64
+                assert ready.files.len() == 2u64
+                let first_file: ProbeFile = ready.files.get(0u64)?
+                assert first_file.path == "Folder/part1.bin"
+                assert first_file.total_bytes == 3000u64
+                let second_file: ProbeFile = ready.files.get(1u64)?
+                assert second_file.path == "Folder/part2.bin"
+                assert second_file.total_bytes == 2000u64
+                assert ready.peers == .Some(0u64)
+                assert ready.error == .None
+                assert probe_test_count_events(ev_log, 1u64, "ready") == 1u64
+                assert fake_aria2_get_job(fake_state, "gid-1").is_none()
+                match fake_aria2_get_job(fake_state, r_gid) {
+                    .Some(job) => {
+                        assert job.status == "paused"
+                        assert job.total_length == 0u64
+                    },
+                    .None => assert false,
+                }
+
+                // Still live just before 30 minutes, expired at 30 minutes.
+                let jobs_before_expiry: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_before_expiry, 1800999u64)
+                assert Probes.list().len() == 1u64
+                assert probe_test_count_removed(ev_log, 1u64) == 0u64
+
+                let jobs_at_expiry: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_at_expiry, 1801000u64)
+                assert Probes.list().is_empty()
+                assert probe_test_count_removed(ev_log, 1u64) == 1u64
+                assert fake_aria2_get_job(fake_state, r_gid).is_none()
+            }
+        }
+    }
+}
+
+test "magnet_probe_take_ready_and_start_anyway_handoff" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let first_text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ready+One\n"
+                let first_resp: CreateProbesResponse =
+                    Probes.create(first_text, 1000u64)?
+                let first_probe: Probe = first_resp.probes.get(0u64)?
+                assert first_probe.id == 1u64
+
+                let ready_files: Vec<Aria2FileEntry> = [
+                    Aria2FileEntry {
+                        index: 0u64,
+                        path: "/data/Downloads/ready.bin",
+                        length: 4096u64,
+                        completed_length: 0u64,
+                    },
+                ]
+                let r_gid: str = fake_aria2_complete_magnet_metadata(
+                    fake_state,
+                    "gid-1",
+                    "Ready Torrent",
+                    ready_files,
+                    true,
+                )
+                assert r_gid == "gid-2"
+                let jobs: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs, 2000u64)
+                let ready_probe: Probe = Probes.get(1u64)?
+                assert ready_probe.status == "ready"
+
+                let second_text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234568&dn=Start+Anyway\n"
+                let second_resp: CreateProbesResponse =
+                    Probes.create(second_text, 3000u64)?
+                let second_probe: Probe = second_resp.probes.get(0u64)?
+                assert second_probe.id == 2u64
+                assert second_probe.status == "probing"
+                assert second_probe.kind == "magnet"
+                assert Probes.list().len() == 2u64
+
+                let taken_ready: TakenProbe = Probes.take(1u64)?
+                assert taken_ready.probe.id == 1u64
+                assert taken_ready.probe.status == "ready"
+                assert taken_ready.gid == .None
+                assert taken_ready.followed_gid == .Some(r_gid.clone())
+                assert taken_ready.probe_dir == "/data/Downloads"
+                match fake_aria2_get_job(fake_state, r_gid) {
+                    .Some(job) => {
+                        assert job.status == "paused"
+                        assert job.total_length == 0u64
+                    },
+                    .None => assert false,
+                }
+                let calls_after_ready: Vec<str> = fake_aria2_calls(fake_state)
+                assert !calls_after_ready.contains("unpause")
+                assert !calls_after_ready.contains("remove")
+                assert Probes.list().len() == 1u64
+
+                let taken_probing: TakenProbe = Probes.take(2u64)?
+                assert taken_probing.probe.id == 2u64
+                assert taken_probing.probe.status == "probing"
+                assert taken_probing.gid == .Some("gid-3")
+                assert taken_probing.followed_gid == .None
+                assert taken_probing.probe_dir == "/data/Downloads"
+                match fake_aria2_get_job(fake_state, "gid-3") {
+                    .Some(job) => assert job.status == "active",
+                    .None => assert false,
+                }
+                assert Probes.list().is_empty()
+                assert probe_test_count_removed(ev_log, 1u64) == 1u64
+                assert probe_test_count_removed(ev_log, 2u64) == 1u64
+                match fake_aria2_get_job(fake_state, r_gid) {
+                    .Some(job) => assert job.status == "paused",
+                    .None => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "magnet_probe_cancel_removes_paused_r_and_error_retry" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let first_text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Cancel+Me\n"
+                let first_resp: CreateProbesResponse =
+                    Probes.create(first_text, 1000u64)?
+                assert first_resp.probes.len() == 1u64
+
+                let cancel_files: Vec<Aria2FileEntry> = [
+                    Aria2FileEntry {
+                        index: 0u64,
+                        path: "/data/Downloads/cancel.bin",
+                        length: 1024u64,
+                        completed_length: 0u64,
+                    },
+                ]
+                let r_gid: str = fake_aria2_complete_magnet_metadata(
+                    fake_state,
+                    "gid-1",
+                    "Cancel Torrent",
+                    cancel_files,
+                    true,
+                )
+                assert r_gid == "gid-2"
+                let jobs_ready: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_ready, 2000u64)
+                let ready_probe: Probe = Probes.get(1u64)?
+                assert ready_probe.status == "ready"
+                assert fake_aria2_get_job(fake_state, r_gid).is_some()
+
+                Probes.cancel(1u64)
+                assert Probes.list().is_empty()
+                assert probe_test_count_removed(ev_log, 1u64) == 1u64
+                assert fake_aria2_get_job(fake_state, r_gid).is_none()
+
+                let second_text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234568&dn=Broken+Meta\n"
+                let second_resp: CreateProbesResponse =
+                    Probes.create(second_text, 5000u64)?
+                let second_probe: Probe = second_resp.probes.get(0u64)?
+                assert second_probe.id == 2u64
+                assert second_probe.status == "probing"
+                assert fake_aria2_get_job(fake_state, "gid-3").is_some()
+
+                fake_aria2_fail(
+                    fake_state,
+                    "gid-3",
+                    27i64,
+                    "Invalid torrent metadata.",
+                )
+                let jobs_fail: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_fail, 6000u64)
+                let failed: Probe = Probes.get(2u64)?
+                assert failed.status == "failed"
+                match failed.error {
+                    .Some(err) => {
+                        assert err.code == "bad_link"
+                        assert err.message == "Invalid torrent metadata."
+                        assert err.aria2_code == .Some(27i64)
+                    },
+                    .None => assert false,
+                }
+                assert fake_aria2_get_job(fake_state, "gid-3").is_none()
+
+                let retried: Probe = Probes.retry(2u64, 7000u64)?
+                assert retried.status == "probing"
+                assert retried.error == .None
+                assert retried.peers == .Some(0u64)
+                assert retried.file_count == 0u64
+                assert retried.files.is_empty()
+                assert retried.started_at_ms == 7000u64
+                assert fake_aria2_get_job(fake_state, "gid-4").is_some()
+                let retry_options: Vec<Aria2Option> =
+                    probe_test_last_options(fake_state)
+                assert probe_test_option(retry_options, "pause-metadata", "true")
+                assert probe_test_option(retry_options, "dir", "/data/Downloads")
+                assert probe_test_count_events(ev_log, 2u64, "failed") == 1u64
+                assert probe_test_count_events(ev_log, 2u64, "probing") == 2u64
+
+                let taken_retry: TakenProbe = Probes.take(2u64)?
+                assert taken_retry.gid == .Some("gid-4")
+                assert taken_retry.followed_gid == .None
+                assert taken_retry.probe_dir == "/data/Downloads"
+                assert fake_aria2_get_job(fake_state, "gid-4").is_some()
             }
         }
     }

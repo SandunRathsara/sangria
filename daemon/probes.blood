@@ -1,8 +1,9 @@
 namespace sangria
 
 // Probe lifecycle: batch creation, HTTP/FTP dry-run previews (§9.4),
-// 20 s timeout (ADD-6), duplicate detection (ADD-12), retry/cancel/take,
-// and automatic 30-minute expiry (ADD-10). Magnet flow lands in T-20.
+// magnet metadata previews (§9.5), 20 s HTTP/FTP timeout (ADD-6),
+// duplicate detection (ADD-12), retry/cancel/take, and automatic
+// 30-minute expiry (ADD-10).
 
 pub struct ActiveSource {
     pub download_id: u64,
@@ -175,6 +176,7 @@ priv fn state_update_probe(
     id: u64,
     new_probe: Probe,
     new_gid: Option<str>,
+    new_followed_gid: Option<str>,
 ) -> Option<Probe> {
     std.sync.Shared.with_mutex<ProbesState, Option<Probe>>(
         state,
@@ -184,6 +186,7 @@ priv fn state_update_probe(
                 if entry.probe.id == id {
                     entry.probe = new_probe.clone()
                     entry.gid = new_gid.clone()
+                    entry.followed_gid = new_followed_gid.clone()
                     updated = .Some(new_probe.clone())
                 }
             }
@@ -293,6 +296,239 @@ priv fn extract_job_file_name(job: Aria2Job) -> Option<str> {
     }
 }
 
+priv fn strip_probe_dir_prefix(dir: str, path: str) -> Option<str> {
+    if dir.is_empty() {
+        return .None
+    }
+    let prefix: str = if dir.ends_with("/") {
+        dir.clone()
+    } else {
+        "$dir/"
+    }
+    let plen: u64 = prefix.len()
+    if path.starts_with(prefix) && path.len() >= plen
+        && path.is_char_boundary(plen)
+    {
+        .Some(path[plen..path.len()].clone())
+    } else {
+        .None
+    }
+}
+
+priv fn magnet_probe_relative_path(
+    primary_dir: str,
+    fallback_dir: str,
+    path: str,
+) -> str {
+    let primary: Option<str> =
+        strip_probe_dir_prefix(primary_dir, path)
+    if primary is .Some(stripped) {
+        return stripped
+    }
+    let fallback: Option<str> =
+        strip_probe_dir_prefix(fallback_dir, path)
+    if fallback is .Some(stripped) {
+        return stripped
+    }
+    path.clone()
+}
+
+priv fn build_magnet_probe_files(
+    entries: Vec<Aria2FileEntry>,
+    primary_dir: str,
+    fallback_dir: str,
+) -> (Vec<ProbeFile>, u64) {
+    let files: Vec<ProbeFile> = Vec.new<ProbeFile>()
+    let count: u64 = 0u64
+    for entry in entries {
+        if !entry.path.starts_with("[METADATA]") {
+            count = std.u64.saturating_add(count, 1u64)
+            if files.len() < 20u64 {
+                files.push(ProbeFile {
+                    path: magnet_probe_relative_path(
+                        primary_dir,
+                        fallback_dir,
+                        entry.path,
+                    ),
+                    total_bytes: entry.length,
+                })
+            }
+        }
+    }
+    (files, count)
+}
+
+priv fn tick_magnet_probe(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    entry: ProbeEntry,
+    metadata_gid: str,
+    metadata_job: Aria2Job,
+    by_gid: Map<str, Aria2Job>,
+    default_dir: str,
+) needs { Aria2, Events } {
+    let probe: Probe = entry.probe.clone()
+    let id: u64 = probe.id
+    let metadata_status: str = metadata_job.status.clone()
+    if metadata_status == "active" || metadata_status == "waiting" {
+        let connections: u64 = metadata_job.connections
+        if probe.peers != .Some(connections) {
+            let updated: Probe = Probe {
+                id: probe.id,
+                status: probe.status.clone(),
+                kind: probe.kind.clone(),
+                source: probe.source.clone(),
+                host: probe.host.clone(),
+                name: probe.name.clone(),
+                total_bytes: probe.total_bytes,
+                file_count: probe.file_count,
+                files: probe.files.clone(),
+                peers: .Some(connections),
+                started_at_ms: probe.started_at_ms,
+                error: probe.error.clone(),
+                duplicate_of: probe.duplicate_of,
+            }
+            let _ = state_update_probe(
+                state,
+                id,
+                updated,
+                .Some(metadata_gid.clone()),
+                entry.followed_gid,
+            )
+            Events.publish(SseEvent.Probe(updated))
+        }
+    } else if metadata_status == "error" {
+        let error: DownloadError = map_aria2_error(
+            metadata_job.error_code,
+            metadata_job.error_message,
+        )
+        best_effort_remove_result(metadata_gid)
+        let updated: Probe = Probe {
+            id: probe.id,
+            status: "failed",
+            kind: probe.kind.clone(),
+            source: probe.source.clone(),
+            host: probe.host.clone(),
+            name: probe.name.clone(),
+            total_bytes: probe.total_bytes,
+            file_count: probe.file_count,
+            files: probe.files.clone(),
+            peers: probe.peers,
+            started_at_ms: probe.started_at_ms,
+            error: .Some(error),
+            duplicate_of: probe.duplicate_of,
+        }
+        let _ = state_update_probe(state, id, updated, .None, .None)
+        Events.publish(SseEvent.Probe(updated))
+    } else if metadata_status == "complete" {
+        let followed_opt: Option<str> = metadata_job.followed_by.get_cloned(0u64)
+        if followed_opt is .Some(r_gid) {
+            best_effort_remove_result(metadata_gid)
+            let r_opt: Option<Aria2Job> = match by_gid.lookup_str(r_gid.clone()) {
+                .Some(found) => .Some(found),
+                .None => {
+                    let status_res: Result<Aria2Job, SangriaError> =
+                        try Aria2.tell_status(r_gid)
+                    match status_res {
+                        .Ok(job) => .Some(job),
+                        .Err(_) => .None,
+                    }
+                },
+            }
+            if r_opt is .Some(r_job) {
+                let fetched: Result<Vec<Aria2FileEntry>, SangriaError> =
+                    try Aria2.get_files(r_gid)
+                let entries: Vec<Aria2FileEntry> = match fetched {
+                    .Ok(list) => {
+                        if list.is_empty() {
+                            r_job.files.clone()
+                        } else {
+                            list
+                        }
+                    },
+                    .Err(_) => r_job.files.clone(),
+                }
+                let sum: u64 = sum_aria2_file_lengths(entries.clone())
+                let r_dir: str = r_job.dir.clone()
+                let primary_dir: str = if r_dir.is_empty() {
+                    default_dir.clone()
+                } else {
+                    r_dir.clone()
+                }
+                let built: (Vec<ProbeFile>, u64) = build_magnet_probe_files(
+                    entries,
+                    primary_dir,
+                    default_dir,
+                )
+                let files: Vec<ProbeFile> = built.0
+                let file_count: u64 = built.1
+                let new_name: str = match r_job.bt_name.clone() {
+                    .Some(bt_name) => {
+                        if bt_name.is_empty() {
+                            probe.name.clone()
+                        } else {
+                            bt_name
+                        }
+                    },
+                    .None => probe.name.clone(),
+                }
+                let total_bytes: Option<u64> = if r_job.total_length > 0u64 {
+                    .Some(r_job.total_length)
+                } else if sum > 0u64 {
+                    .Some(sum)
+                } else {
+                    probe.total_bytes
+                }
+                let updated: Probe = Probe {
+                    id: probe.id,
+                    status: "ready",
+                    kind: probe.kind.clone(),
+                    source: probe.source.clone(),
+                    host: probe.host.clone(),
+                    name: new_name,
+                    total_bytes,
+                    file_count,
+                    files,
+                    peers: .Some(r_job.connections),
+                    started_at_ms: probe.started_at_ms,
+                    error: .None,
+                    duplicate_of: probe.duplicate_of,
+                }
+                let _ = state_update_probe(
+                    state,
+                    id,
+                    updated,
+                    .None,
+                    .Some(r_gid.clone()),
+                )
+                Events.publish(SseEvent.Probe(updated))
+            }
+        } else {
+            best_effort_remove_result(metadata_gid)
+            let updated: Probe = Probe {
+                id: probe.id,
+                status: "failed",
+                kind: probe.kind.clone(),
+                source: probe.source.clone(),
+                host: probe.host.clone(),
+                name: probe.name.clone(),
+                total_bytes: probe.total_bytes,
+                file_count: probe.file_count,
+                files: probe.files.clone(),
+                peers: probe.peers,
+                started_at_ms: probe.started_at_ms,
+                error: .Some(DownloadError {
+                    code: "bad_link",
+                    message: "The link or torrent data is invalid.",
+                    aria2_code: .None,
+                }),
+                duplicate_of: probe.duplicate_of,
+            }
+            let _ = state_update_probe(state, id, updated, .None, .None)
+            Events.publish(SseEvent.Probe(updated))
+        }
+    }
+}
+
 pub layer Probes.Live(
     state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
     probe_dir: str,
@@ -349,11 +585,16 @@ pub layer Probes.Live(
                     .None
                 },
             }
+            let stored_probe_dir: str = if is_magnet {
+                default_dir.clone()
+            } else {
+                probe_dir.clone()
+            }
             let entry: ProbeEntry = ProbeEntry {
                 probe: probe.clone(),
                 gid: gid.clone(),
                 followed_gid: .None,
-                probe_dir: probe_dir.clone(),
+                probe_dir: stored_probe_dir,
                 created_at_ms: now_ms,
             }
             append_entry(state, entry)
@@ -378,6 +619,7 @@ pub layer Probes.Live(
         if current.status != "failed" {
             fail probe_not_failed_error()
         }
+        let is_magnet: bool = current.kind == "magnet"
         let probe: Probe = Probe {
             id: current.id,
             status: "probing",
@@ -386,9 +628,13 @@ pub layer Probes.Live(
             host: current.host.clone(),
             name: current.name.clone(),
             total_bytes: current.total_bytes,
-            file_count: current.file_count,
-            files: current.files.clone(),
-            peers: if current.kind == "magnet" { .Some(0u64) } else { current.peers },
+            file_count: if is_magnet { 0u64 } else { current.file_count },
+            files: if is_magnet {
+                Vec.new<ProbeFile>()
+            } else {
+                current.files.clone()
+            },
+            peers: if is_magnet { .Some(0u64) } else { current.peers },
             started_at_ms: now_ms,
             error: .None,
             duplicate_of: current.duplicate_of,
@@ -413,7 +659,7 @@ pub layer Probes.Live(
                 .None
             },
         }
-        let _ = state_update_probe(state, id, probe, gid)
+        let _ = state_update_probe(state, id, probe, gid, .None)
         Events.publish(SseEvent.Probe(probe.clone()))
         probe
     }
@@ -512,7 +758,13 @@ pub layer Probes.Live(
                         }),
                         duplicate_of: probe.duplicate_of,
                     }
-                    let _ = state_update_probe(state, id, updated, .None)
+                    let _ = state_update_probe(
+                        state,
+                        id,
+                        updated,
+                        .None,
+                        .None,
+                    )
                     Events.publish(SseEvent.Probe(updated))
                 } else if entry.gid is .Some(gid) {
                     match by_gid.lookup_str(gid) {
@@ -556,6 +808,7 @@ pub layer Probes.Live(
                                     id,
                                     updated,
                                     .None,
+                                    .None,
                                 )
                                 Events.publish(SseEvent.Probe(updated))
                             } else if job.status == "error" {
@@ -584,9 +837,30 @@ pub layer Probes.Live(
                                     id,
                                     updated,
                                     .None,
+                                    .None,
                                 )
                                 Events.publish(SseEvent.Probe(updated))
                             }
+                        },
+                        .None => (),
+                    }
+                }
+            }
+            let is_magnet_probe: bool = entry.probe.status == "probing"
+                && entry.probe.kind == "magnet"
+            if is_magnet_probe {
+                let metadata_gid_opt: Option<str> = entry.gid.clone()
+                if metadata_gid_opt is .Some(metadata_gid) {
+                    match by_gid.lookup_str(metadata_gid.clone()) {
+                        .Some(metadata_job) => {
+                            tick_magnet_probe(
+                                state,
+                                entry,
+                                metadata_gid,
+                                metadata_job,
+                                by_gid,
+                                default_dir,
+                            )
                         },
                         .None => (),
                     }
