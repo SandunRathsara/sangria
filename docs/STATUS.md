@@ -51,26 +51,26 @@
 | T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
 | T-13 | aria2 RPC client | W | high | done | t3/aria2-rpc-client-mapping | `54bb0a8` | `verify-task T-13 PASS; ok: check; ok: 0 lint findings; passed=38 (multicall + real T-02/T-05 JSON + all error codes + secret redaction); check all OK` |
 | T-14 | aria2 fake | W | high | done | t3/2e45b4b6 | `efba38f` | `verify-task T-14 PASS; ok: check; ok: 0 lint findings; passed=33 (lifecycle, magnet metadata zero-totalLength, restart, unavailable); check all OK` |
-| T-15 | Supervisor | W* | max | in_progress | — | — | — |
+| T-15 | Supervisor | W* | max | done | t3/aria2-supervisor-process | `d35ab41` | `verify-task T-15 PASS + W* full review; ok: check; ok: 0 lint findings; passed=70 (0600 conf, version check, 1s->30s backoff, not_found retry, readiness timeout, clean stop); check all OK` |
 | T-16 | Engine: start and tick | W | max | done | t3/engine-core-state-start-tick | `f933fcf` | `verify-task T-16 PASS; ok: check; ok: 0 lint findings; passed=57 (start, dir validation, monotonic progress, completion + push, failure, magnet Fallback B, history paging); check all OK` |
-| T-17 | Engine: actions | W* | high | pending | — | — | — |
+| T-17 | Engine: actions | W* | high | in_progress | — | — | — |
 | T-18 | Engine: recovery | W | max | pending | — | — | — |
 | T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
-| T-20 | Probes: magnet | W | max | pending | — | — | — |
+| T-20 | Probes: magnet | W | max | in_progress | — | — | — |
 | T-21 | Locations and folders | W* | high | done | t3/locations-crud-folder-browser | `d54f35f` | `verify-task T-21 PASS + W* hardening (both-set resolve->400, denied->403, real-OS symlink & 0500/0000 adversarial tests); ok: check; ok: 0 lint findings; passed=50; check all OK` |
 | T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
-| T-23 | API: state, probes, downloads | W | high | pending | — | — | — |
-| T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
-| T-25 | API: events | W | max | pending | — | — | — |
-| T-26 | Push: VAPID | W* | high | in_progress | — | — | — |
-| T-27 | Push: encryption | W* | high | in_progress | — | — | — |
+| T-23 | API: state, probes, downloads | W | high | in_progress | — | — | — |
+| T-24 | API: locations, folders, push endpoints | W | high | in_progress | — | — | — |
+| T-25 | API: events | W | max | in_progress | — | — | — |
+| T-26 | Push: VAPID | W* | high | done | t3/web-push-vapid-keys-jwt | `a8462b0` | `verify-task T-26 PASS + W* full review; ok: check; ok: 0 lint findings; passed=62 (keygen/reload, corrupt/mismatch reject, ES256 JWT sign/verify, origin/auth header, DER<->raw); check all OK` |
+| T-27 | Push: encryption | W* | high | done | t3/0455e77b | `7b3ff5d` | `verify-task T-27 PASS + W* full review; ok: check; ok: 0 lint findings; passed=74 (RFC 8291 Appendix A exact 144B, padded/unpadded key validation, payload builders, 1000B UTF-8 truncation); check all OK` |
 | T-28 | Push: sender | W | max | pending | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
 | T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
-| T-43 | App shell | W | high | in_progress | — | — | — |
-| T-44 | Download card and progress bar | W | max | in_progress | — | — | — |
+| T-43 | App shell | W | high | done | t3/app-shell-router | `37d0e2b` | `verify-task T-43 PASS; Playwright 5 passed (360/768/1280 breakpoints, screenshots visually verified, banner/stale, themes); vitest 97 passed; bundle 53.5/300 KiB; added SVG favicon in 1866852; check all OK` |
+| T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
 | T-45 | Downloads list | W | high | pending | — | — | — |
 | T-46 | Detail and remove | W | high | pending | — | — | — |
 | T-47 | Add dialog and link input | W | max | pending | — | — | — |
