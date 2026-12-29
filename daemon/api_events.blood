@@ -1,0 +1,89 @@
+namespace sangria
+
+// Server-Sent Events hub layer and GET /api/events handler (api-contract §4).
+
+pub const SSE_TOPIC_EVENTS: str = "events"
+pub const SSE_HEARTBEAT_MS: u64 = 15_000u64
+
+// Encodes any SseEvent into its api-contract §4 http.SseFrame
+// (event name + JSON data, id = "").
+pub fn sse_frame_for_event(event: SseEvent) -> http.SseFrame {
+    match event {
+        SseEvent.State(snap) => http.SseFrame {
+            event: "state",
+            id: "",
+            data: std.json.encode(snap),
+        },
+        SseEvent.Download(dl) => http.SseFrame {
+            event: "download",
+            id: "",
+            data: std.json.encode(dl),
+        },
+        SseEvent.DownloadRemoved(id) => http.SseFrame {
+            event: "download_removed",
+            id: "",
+            data: std.json.encode(IdEvent { id }),
+        },
+        SseEvent.Probe(probe) => http.SseFrame {
+            event: "probe",
+            id: "",
+            data: std.json.encode(probe),
+        },
+        SseEvent.ProbeRemoved(id) => http.SseFrame {
+            event: "probe_removed",
+            id: "",
+            data: std.json.encode(IdEvent { id }),
+        },
+        SseEvent.Locations(locations) => http.SseFrame {
+            event: "locations",
+            id: "",
+            data: std.json.encode(LocationsResponse { locations: locations.clone() }),
+        },
+        SseEvent.Server(server) => http.SseFrame {
+            event: "server",
+            id: "",
+            data: std.json.encode(server),
+        },
+    }
+}
+
+// Live Events layer backed by http.SseHub.
+pub layer Events.Sse: Events needs { http.SseHub } {
+    fn publish(event: SseEvent) {
+        let frame: http.SseFrame = sse_frame_for_event(event)
+        let _ = http.SseHub.publish(SSE_TOPIC_EVENTS, frame)
+    }
+}
+
+// Handles GET /api/events: subscribe the connection, queue the state snapshot
+// for it only, then open the SSE stream with a 15 s heartbeat.
+pub fn handle_events_sse(meta: http.RequestMeta) -> http.Outcome
+    needs { http.SseHub, Engine, std.sys.Stdio } {
+    let snap: StateSnapshot = Engine.state() catch {
+        err => return http.Outcome.Reply(sangria_error_response(err)),
+    }
+    let _ = http.SseHub.subscribe(meta.conn_id, SSE_TOPIC_EVENTS)
+    let _ = http.SseHub.push_to(
+        meta.conn_id,
+        sse_frame_for_event(SseEvent.State(snap)),
+    )
+    let head: http.ResponseHead = http.ResponseHead {
+        status: 200u16,
+        headers: http.ClientHeaders.new(),
+    }
+    head.headers.set("Cache-Control", "no-cache") catch {
+        err => std.sys.Stdio.eprintln("events header error: $err"),
+    }
+    head.headers.set("X-Accel-Buffering", "no") catch {
+        err => std.sys.Stdio.eprintln("events header error: $err"),
+    }
+    http.Outcome.Sse {
+        head: head,
+        config: http.SseConfig { heartbeat_ms: SSE_HEARTBEAT_MS },
+    }
+}
+
+// Called from Exchange.on_close for closed connections.
+pub fn handle_events_close(meta: http.RequestMeta) needs { http.SseHub } {
+    http.SseHub.unsubscribe_all(meta.conn_id)
+}
