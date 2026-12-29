@@ -1,0 +1,1601 @@
+namespace sangria
+
+// Test layers for Engine unit tests: Locations and Probes stubs only.
+
+pub struct EngineLocationsStubState {
+    pub resolve_calls: u64,
+    pub fail_resolve: Option<SangriaError>,
+    pub resolved: ResolvedDir,
+    pub locations: Vec<Location>,
+}
+
+pub fn engine_test_locations_new(
+    resolved: ResolvedDir,
+) -> std.sync.Shared<std.sync.Mutex<EngineLocationsStubState>> {
+    std.sync.Shared.new_mutex<EngineLocationsStubState>(EngineLocationsStubState {
+        resolve_calls: 0u64,
+        fail_resolve: .None,
+        resolved: resolved.clone(),
+        locations: Vec.new<Location>(),
+    })
+}
+
+priv fn engine_test_unimplemented() -> SangriaError {
+    sangria_error(500u16, "internal", "Not implemented in engine test stub.")
+}
+
+pub layer Locations.EngineTestStub(
+    state: std.sync.Shared<std.sync.Mutex<EngineLocationsStubState>>,
+): Locations {
+    fn list() -> Vec<Location> fails { SangriaError } {
+        std.sync.Shared.with_mutex<EngineLocationsStubState, Vec<Location>>(
+            state,
+            |mut st: EngineLocationsStubState| -> Vec<Location> {
+                st.locations.clone()
+            },
+        )
+    }
+
+    fn create(_req: CreateLocationRequest) -> Location fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn update(_id: u64, _req: UpdateLocationRequest) -> Location fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn delete(_id: u64) fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn reorder(_ids: Vec<u64>) -> Vec<Location> fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn fs_list(
+        _path: Option<str>,
+        _show_hidden: bool,
+    ) -> FsListResponse fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn mkdir(_parent: str, _name: str) -> MkdirResponse fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn resolve(
+        _location_id: Option<u64>,
+        _dir: Option<str>,
+    ) -> ResolvedDir fails { SangriaError } {
+        let res: Result<ResolvedDir, SangriaError> =
+            std.sync.Shared.with_mutex<
+                EngineLocationsStubState,
+                Result<ResolvedDir, SangriaError>,
+            >(
+                state,
+                |mut st: EngineLocationsStubState| -> Result<ResolvedDir, SangriaError> {
+                    st.resolve_calls = std.u64.saturating_add(st.resolve_calls, 1u64)
+                    match st.fail_resolve {
+                        .Some(err) => .Err(err.clone()),
+                        .None => .Ok(st.resolved.clone()),
+                    }
+                },
+            )
+        res?
+    }
+}
+
+pub struct EngineProbesStubState {
+    pub entries: Vec<TakenProbe>,
+    pub take_calls: u64,
+    pub list_calls: u64,
+}
+
+pub fn engine_test_probes_new(
+    entries: Vec<TakenProbe>,
+) -> std.sync.Shared<std.sync.Mutex<EngineProbesStubState>> {
+    std.sync.Shared.new_mutex<EngineProbesStubState>(EngineProbesStubState {
+        entries: entries.clone(),
+        take_calls: 0u64,
+        list_calls: 0u64,
+    })
+}
+
+pub layer Probes.EngineTestStub(
+    state: std.sync.Shared<std.sync.Mutex<EngineProbesStubState>>,
+): Probes {
+    fn list() -> Vec<Probe> {
+        std.sync.Shared.with_mutex<EngineProbesStubState, Vec<Probe>>(
+            state,
+            |mut st: EngineProbesStubState| -> Vec<Probe> {
+                st.list_calls = std.u64.saturating_add(st.list_calls, 1u64)
+                let out: Vec<Probe> = Vec.new<Probe>()
+                for entry in st.entries {
+                    out.push(entry.probe.clone())
+                }
+                out
+            },
+        )
+    }
+
+    fn create(
+        _text: str,
+        _now_ms: u64,
+    ) -> CreateProbesResponse fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn get(_id: u64) -> Probe fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn retry(_id: u64, _now_ms: u64) -> Probe fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn cancel(_id: u64) {}
+
+    fn take(id: u64) -> TakenProbe fails { SangriaError } {
+        let res: Result<TakenProbe, SangriaError> =
+            std.sync.Shared.with_mutex<
+                EngineProbesStubState,
+                Result<TakenProbe, SangriaError>,
+            >(
+                state,
+                |mut st: EngineProbesStubState| -> Result<TakenProbe, SangriaError> {
+                    st.take_calls = std.u64.saturating_add(st.take_calls, 1u64)
+                    let n: u64 = st.entries.len()
+                    let i: u64 = 0u64
+                    while i < n {
+                        if st.entries.get_view(i) is .Some(entry) {
+                            if entry.probe.id == id {
+                                let removed: Result<TakenProbe, std.NotFound> =
+                                    try st.entries.remove(i)
+                                match removed {
+                                    .Ok(taken) => return .Ok(taken),
+                                    .Err(std.NotFound { .. }) => {
+                                        return .Err(sangria_error(
+                                            404u16,
+                                            "probe_not_found",
+                                            "Probe $id was not found.",
+                                        ))
+                                    },
+                                }
+                            }
+                        }
+                        i = i + 1u64
+                    }
+                    .Err(sangria_error(
+                        404u16,
+                        "probe_not_found",
+                        "Probe $id was not found.",
+                    ))
+                },
+            )
+        res?
+    }
+
+    fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
+}
+
+priv fn engine_test_locations_resolved() -> ResolvedDir {
+    ResolvedDir {
+        dir: "/downloads",
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+    }
+}
+
+priv fn engine_test_http_probe(
+    id: u64,
+    name: str,
+    total_bytes: Option<u64>,
+) -> Probe {
+    Probe {
+        id,
+        status: "ready",
+        kind: "http",
+        source: "https://example.test/files/$name",
+        host: .Some("example.test"),
+        name: name.clone(),
+        total_bytes,
+        file_count: 1u64,
+        files: Vec.new<ProbeFile>(),
+        peers: .None,
+        started_at_ms: 100u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+priv fn engine_test_taken(
+    probe: Probe,
+    gid: Option<str>,
+    followed_gid: Option<str>,
+    probe_dir: str,
+) -> TakenProbe {
+    TakenProbe {
+        probe: probe.clone(),
+        gid: gid.clone(),
+        followed_gid: followed_gid.clone(),
+        probe_dir: probe_dir.clone(),
+    }
+}
+
+priv fn engine_test_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+) -> Vec<SseEvent> {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, Vec<SseEvent>>(
+        log,
+        |mut items: Vec<SseEvent>| -> Vec<SseEvent> { items.clone() },
+    )
+}
+
+priv fn engine_test_clear_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+) {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, ()>(
+        log,
+        |mut items: Vec<SseEvent>| { items.clear() },
+    )
+}
+
+priv fn engine_test_notified(
+    log: std.sync.Shared<std.sync.Mutex<Vec<Download>>>,
+) -> Vec<Download> {
+    std.sync.Shared.with_mutex<Vec<Download>, Vec<Download>>(
+        log,
+        |mut items: Vec<Download>| -> Vec<Download> { items.clone() },
+    )
+}
+
+priv fn engine_test_stored(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<StoredDownload> {
+    std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            engine_find_stored(st.downloads_file.downloads, id)
+        },
+    )
+}
+
+priv fn engine_test_live(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<LiveMetrics> {
+    std.sync.Shared.with_mutex<EngineState, Option<LiveMetrics>>(
+        state,
+        |mut st: EngineState| -> Option<LiveMetrics> { st.live.lookup(id) },
+    )
+}
+
+priv fn engine_test_persist_meta(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+) -> (u64, bool) {
+    std.sync.Shared.with_mutex<EngineState, (u64, bool)>(
+        state,
+        |mut st: EngineState| -> (u64, bool) {
+            (st.last_persist_ms, st.dirty_progress)
+        },
+    )
+}
+
+priv fn engine_test_resolve_calls(
+    state: std.sync.Shared<std.sync.Mutex<EngineLocationsStubState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<EngineLocationsStubState, u64>(
+        state,
+        |mut st: EngineLocationsStubState| -> u64 { st.resolve_calls },
+    )
+}
+
+priv fn engine_test_take_calls(
+    state: std.sync.Shared<std.sync.Mutex<EngineProbesStubState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<EngineProbesStubState, u64>(
+        state,
+        |mut st: EngineProbesStubState| -> u64 { st.take_calls },
+    )
+}
+
+priv fn engine_test_set_resolve_fail(
+    state: std.sync.Shared<std.sync.Mutex<EngineLocationsStubState>>,
+    failure: Option<SangriaError>,
+) {
+    std.sync.Shared.with_mutex<EngineLocationsStubState, ()>(
+        state,
+        |mut st: EngineLocationsStubState| {
+            st.fail_resolve = failure.clone()
+        },
+    )
+}
+
+test "start_http_download_validates_dir_and_emits_events" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let entries: Vec<TakenProbe> = Vec.new<TakenProbe>()
+        entries.push(engine_test_taken(
+            engine_test_http_probe(7u64, "tool-1.0.tar.gz", .Some(1234u64)),
+            .None,
+            .None,
+            "",
+        ))
+        let probe_state = engine_test_probes_new(entries)
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            engine_test_set_resolve_fail(
+                loc_state,
+                .Some(sangria_error(
+                    422u16,
+                    "dir_unavailable",
+                    "The folder is not writable.",
+                )),
+            )
+            let req1: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 7u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let failed: Result<Download, SangriaError> = try {
+                engine_start(engine, req1, 1000u64)?
+            }
+            match failed {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 422u16
+                    assert err.code == "dir_unavailable"
+                },
+            }
+            assert engine_test_resolve_calls(loc_state) == 1u64
+            assert engine_test_take_calls(probe_state) == 0u64
+            assert fake_aria2_calls(aria_state).is_empty()
+            let stored_before = engine_test_stored(engine, 1u64)
+            assert stored_before.is_none()
+
+            engine_test_set_resolve_fail(loc_state, .None)
+            let req2: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 7u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let dl: Download = engine_start(engine, req2, 2000u64)?
+            assert dl.id == 1u64
+            assert dl.kind == "http"
+            assert dl.name == "tool-1.0.tar.gz"
+            assert dl.dir == "/downloads"
+            assert dl.status == "queued"
+            assert dl.started_at_ms.is_none()
+            assert dl.finished_at_ms.is_none()
+            assert dl.total_bytes == .Some(1234u64)
+            assert dl.completed_bytes == 0u64
+            assert engine_test_resolve_calls(loc_state) == 2u64
+            assert engine_test_take_calls(probe_state) == 1u64
+            let stored_opt: Option<StoredDownload> = engine_test_stored(engine, 1u64)
+            match stored_opt {
+                .Some(stored) => {
+                    assert stored.gid == .Some("gid-1")
+                    assert stored.status == "queued"
+                },
+                .None => assert false,
+            }
+
+            let loaded: DownloadsFile = Store.load_downloads()?
+            assert loaded.downloads.len() == 1u64
+            assert loaded.next_id == 2u64
+            let persisted = loaded.downloads.get_cloned(0u64)
+            match persisted {
+                .Some(saved_dl) => {
+                    assert saved_dl.id == 1u64
+                    assert saved_dl.status == "queued"
+                    assert saved_dl.gid == .Some("gid-1")
+                },
+                .None => assert false,
+            }
+
+            let calls: Vec<str> = fake_aria2_calls(aria_state)
+            assert calls.contains("add_uri")
+
+            let events: Vec<SseEvent> = engine_test_events(ev_log)
+            assert events.len() == 2u64
+            match events.get_cloned(0u64) {
+                .Some(SseEvent.Download(ev_dl)) => {
+                    assert ev_dl.id == 1u64
+                    assert ev_dl.status == "queued"
+                },
+                _ => assert false,
+            }
+            match events.get_cloned(1u64) {
+                .Some(SseEvent.Server(srv)) => {
+                    assert srv.host_name == "host"
+                    assert srv.home_dir == "/home/test"
+                    assert srv.engine.state == "running"
+                    assert srv.completed_total == 0u64
+                    assert srv.active_count == 0u64
+                },
+                _ => assert false,
+            }
+        }
+    }
+}
+
+priv fn engine_test_magnet_probe(
+    id: u64,
+    source: str,
+    name: str,
+    total_bytes: Option<u64>,
+) -> Probe {
+    Probe {
+        id,
+        status: "ready",
+        kind: "magnet",
+        source: source.clone(),
+        host: .None,
+        name: name.clone(),
+        total_bytes,
+        file_count: 1u64,
+        files: Vec.new<ProbeFile>(),
+        peers: .None,
+        started_at_ms: 100u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+priv fn engine_test_sample_download(
+    id: u64,
+    status: str,
+    added_at_ms: u64,
+    finished_at_ms: Option<u64>,
+) -> StoredDownload {
+    StoredDownload {
+        schema: SCHEMA_VERSION,
+        id,
+        kind: "http",
+        source: "https://example.test/file-$id.bin",
+        name: "file-$id.bin",
+        dir: "/downloads",
+        path: .Some("/downloads/file-$id.bin"),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(1024u64),
+        completed_bytes: 1024u64,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms,
+        started_at_ms: .Some(added_at_ms),
+        finished_at_ms,
+        gid: .Some("gid-$id"),
+        average_speed_bps: 128u64,
+    }
+}
+
+test "tick_progress_monotonic_completion_push_and_remove_result" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let entries: Vec<TakenProbe> = Vec.new<TakenProbe>()
+        entries.push(engine_test_taken(
+            engine_test_http_probe(1u64, "file.bin", .Some(1000u64)),
+            .None,
+            .None,
+            "",
+        ))
+        let probe_state = engine_test_probes_new(entries)
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            let req: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let dl: Download = engine_start(engine, req, 1000u64)?
+            assert dl.id == 1u64
+            assert dl.status == "queued"
+            engine_test_clear_events(ev_log)
+
+            fake_aria2_advance(
+                aria_state,
+                "gid-1",
+                2000u64,
+                400u64,
+                200u64,
+                4u64,
+            )
+            let jobs1: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs1, 2000u64)
+            let stored1 = engine_test_stored(engine, 1u64)
+            match stored1 {
+                .Some(item) => {
+                    assert item.status == "downloading"
+                    assert item.started_at_ms == .Some(2000u64)
+                    assert item.total_bytes == .Some(2000u64)
+                    assert item.completed_bytes == 400u64
+                    assert item.path == .Some("/downloads/file.bin")
+                    assert item.name == "file.bin"
+                },
+                .None => assert false,
+            }
+            let live1 = engine_test_live(engine, 1u64)
+            match live1 {
+                .Some(metrics) => {
+                    assert metrics.speed_bps == 200u64
+                    assert metrics.eta_seconds == .Some(8u64)
+                    assert metrics.connections == 4u64
+                    assert metrics.files.len() == 1u64
+                    let first = metrics.files.get_cloned(0u64)
+                    match first {
+                        .Some(f) => {
+                            assert f.path == "file.bin"
+                            assert f.total_bytes == 2000u64
+                            assert f.completed_bytes == 400u64
+                        },
+                        .None => assert false,
+                    }
+                },
+                .None => assert false,
+            }
+            let meta1 = engine_test_persist_meta(engine)
+            assert meta1.0 == 2000u64
+            assert !meta1.1
+            let loaded1: DownloadsFile = Store.load_downloads()?
+            match loaded1.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "downloading"
+                    assert saved.completed_bytes == 400u64
+                },
+                .None => assert false,
+            }
+            let detail: DownloadDetail = engine_detail(engine, 1u64)?
+            assert detail.status == "downloading"
+            assert detail.files.len() == 1u64
+            match detail.files.get_cloned(0u64) {
+                .Some(f) => {
+                    assert f.path == "file.bin"
+                    assert f.total_bytes == 2000u64
+                    assert f.completed_bytes == 400u64
+                },
+                .None => assert false,
+            }
+
+            fake_aria2_advance(
+                aria_state,
+                "gid-1",
+                2000u64,
+                800u64,
+                200u64,
+                4u64,
+            )
+            let jobs2: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs2, 3000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => assert item.completed_bytes == 800u64,
+                .None => assert false,
+            }
+            match engine_test_live(engine, 1u64) {
+                .Some(metrics) => {
+                    assert metrics.speed_bps == 200u64
+                    assert metrics.eta_seconds == .Some(6u64)
+                },
+                .None => assert false,
+            }
+            let meta2 = engine_test_persist_meta(engine)
+            assert meta2.0 == 2000u64
+            assert meta2.1
+            let loaded2: DownloadsFile = Store.load_downloads()?
+            match loaded2.downloads.get_cloned(0u64) {
+                .Some(saved) => assert saved.completed_bytes == 400u64,
+                .None => assert false,
+            }
+
+            fake_aria2_advance(
+                aria_state,
+                "gid-1",
+                2000u64,
+                600u64,
+                200u64,
+                4u64,
+            )
+            let jobs3: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs3, 4000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => assert item.completed_bytes == 800u64,
+                .None => assert false,
+            }
+            let loaded3: DownloadsFile = Store.load_downloads()?
+            match loaded3.downloads.get_cloned(0u64) {
+                .Some(saved) => assert saved.completed_bytes == 400u64,
+                .None => assert false,
+            }
+
+            fake_aria2_advance(
+                aria_state,
+                "gid-1",
+                2000u64,
+                900u64,
+                200u64,
+                5u64,
+            )
+            let jobs4: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs4, 12000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => assert item.completed_bytes == 900u64,
+                .None => assert false,
+            }
+            match engine_test_live(engine, 1u64) {
+                .Some(metrics) => {
+                    assert metrics.speed_bps == 200u64
+                    assert metrics.eta_seconds == .Some(6u64)
+                    assert metrics.connections == 5u64
+                },
+                .None => assert false,
+            }
+            let meta4 = engine_test_persist_meta(engine)
+            assert meta4.0 == 12000u64
+            assert !meta4.1
+            let loaded4: DownloadsFile = Store.load_downloads()?
+            match loaded4.downloads.get_cloned(0u64) {
+                .Some(saved) => assert saved.completed_bytes == 900u64,
+                .None => assert false,
+            }
+
+            let notified_before = engine_test_notified(push_log)
+            assert notified_before.is_empty()
+
+            engine_test_clear_events(ev_log)
+            fake_aria2_complete(
+                aria_state,
+                "gid-1",
+                2000u64,
+                "/downloads/file.bin",
+            )
+            let jobs5: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs5, 22000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => {
+                    assert item.status == "completed"
+                    assert item.finished_at_ms == .Some(22000u64)
+                    assert item.completed_bytes == 2000u64
+                    assert item.average_speed_bps == 100u64
+                    assert item.gid.is_none()
+                },
+                .None => assert false,
+            }
+            match engine_test_live(engine, 1u64) {
+                .Some(metrics) => {
+                    assert metrics.speed_bps == 0u64
+                    assert metrics.eta_seconds.is_none()
+                    assert metrics.connections == 0u64
+                },
+                .None => assert false,
+            }
+            let calls: Vec<str> = fake_aria2_calls(aria_state)
+            assert calls.contains("remove_result")
+            assert fake_aria2_get_job(aria_state, "gid-1").is_none()
+
+            let notified = engine_test_notified(push_log)
+            assert notified.len() == 1u64
+            match notified.get_cloned(0u64) {
+                .Some(pushed) => {
+                    assert pushed.id == 1u64
+                    assert pushed.status == "completed"
+                    assert pushed.finished_at_ms == .Some(22000u64)
+                },
+                .None => assert false,
+            }
+            let events: Vec<SseEvent> = engine_test_events(ev_log)
+            assert events.len() == 2u64
+            match events.get_cloned(0u64) {
+                .Some(SseEvent.Download(ev_dl)) => {
+                    assert ev_dl.status == "completed"
+                    assert ev_dl.finished_at_ms == .Some(22000u64)
+                },
+                _ => assert false,
+            }
+            match events.get_cloned(1u64) {
+                .Some(SseEvent.Server(srv)) => {
+                    assert srv.completed_total == 1u64
+                    assert srv.active_count == 0u64
+                    assert srv.speed_bps == 0u64
+                },
+                _ => assert false,
+            }
+            let loaded5: DownloadsFile = Store.load_downloads()?
+            match loaded5.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "completed"
+                    assert saved.finished_at_ms == .Some(22000u64)
+                    assert saved.gid.is_none()
+                    assert saved.average_speed_bps == 100u64
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "tick_failure_maps_aria2_error_and_notifies" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let entries: Vec<TakenProbe> = Vec.new<TakenProbe>()
+        entries.push(engine_test_taken(
+            engine_test_http_probe(1u64, "missing.bin", .Some(1000u64)),
+            .None,
+            .None,
+            "",
+        ))
+        let probe_state = engine_test_probes_new(entries)
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            let req: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let dl: Download = engine_start(engine, req, 1000u64)?
+            assert dl.id == 1u64
+            engine_test_clear_events(ev_log)
+
+            fake_aria2_fail(aria_state, "gid-1", 3i64, "")
+            let jobs: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs, 2000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => {
+                    assert item.status == "failed"
+                    assert item.finished_at_ms == .Some(2000u64)
+                    assert item.gid.is_none()
+                    match item.error {
+                        .Some(err) => {
+                            assert err.code == "not_found"
+                            assert err.aria2_code == .Some(3i64)
+                            assert err.message == "The server says this file does not exist."
+                        },
+                        .None => assert false,
+                    }
+                },
+                .None => assert false,
+            }
+            let calls: Vec<str> = fake_aria2_calls(aria_state)
+            assert calls.contains("remove_result")
+            assert fake_aria2_get_job(aria_state, "gid-1").is_none()
+
+            let notified = engine_test_notified(push_log)
+            assert notified.len() == 1u64
+            match notified.get_cloned(0u64) {
+                .Some(pushed) => {
+                    assert pushed.status == "failed"
+                    assert pushed.name == "missing.bin"
+                    match pushed.error {
+                        .Some(err) => assert err.code == "not_found",
+                        .None => assert false,
+                    }
+                },
+                .None => assert false,
+            }
+            let events: Vec<SseEvent> = engine_test_events(ev_log)
+            assert events.len() == 2u64
+            match events.get_cloned(1u64) {
+                .Some(SseEvent.Server(srv)) => {
+                    assert srv.failed_total == 1u64
+                    assert srv.completed_total == 0u64
+                },
+                _ => assert false,
+            }
+            let loaded: DownloadsFile = Store.load_downloads()?
+            match loaded.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "failed"
+                    assert saved.error.is_some()
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "magnet_start_fallback_b_and_metadata_follow" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let resolved: ResolvedDir = ResolvedDir {
+            dir: "/downloads/target",
+            location_id: .Some(1u64),
+            location_name: "Target",
+        }
+        let loc_state = engine_test_locations_new(resolved)
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let probe_state = engine_test_probes_new(Vec.new<TakenProbe>())
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            let magnet: str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu.iso"
+            let meta_gid: str = Aria2.add_uri(
+                [magnet.clone()],
+                [Aria2Option { key: "dir", value: "/probe" }],
+            )?
+            let probe_files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+            probe_files.push(Aria2FileEntry {
+                index: 0u64,
+                path: "/probe/Ubuntu.iso",
+                length: 1000u64,
+                completed_length: 0u64,
+            })
+            let r_gid: str = fake_aria2_complete_magnet_metadata(
+                aria_state,
+                meta_gid,
+                "Ubuntu.iso",
+                probe_files,
+                true,
+            )
+            let probe_entry: TakenProbe = engine_test_taken(
+                engine_test_magnet_probe(5u64, magnet, "Ubuntu.iso", .Some(1000u64)),
+                .Some(meta_gid.clone()),
+                .Some(r_gid.clone()),
+                "/probe",
+            )
+            std.sync.Shared.with_mutex<EngineProbesStubState, ()>(
+                probe_state,
+                |mut st: EngineProbesStubState| { st.entries.push(probe_entry.clone()) },
+            )
+
+            let req: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 5u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let dl: Download = engine_start(engine, req, 1000u64)?
+            assert dl.id == 1u64
+            assert dl.kind == "magnet"
+            assert dl.status == "preparing"
+            assert dl.dir == "/downloads/target"
+            assert dl.name == "Ubuntu.iso"
+            let stored_new = engine_test_stored(engine, 1u64)
+            let new_gid: str = match stored_new {
+                .Some(item) => {
+                    assert item.status == "preparing"
+                    match item.gid {
+                        .Some(g) => g.clone(),
+                        .None => {
+                            assert false
+                            ""
+                        },
+                    }
+                },
+                .None => {
+                    assert false
+                    ""
+                },
+            }
+            assert new_gid != meta_gid
+            assert new_gid != r_gid
+            assert fake_aria2_get_job(aria_state, meta_gid).is_none()
+            assert fake_aria2_get_job(aria_state, r_gid).is_none()
+            let calls: Vec<str> = fake_aria2_calls(aria_state)
+            let remove_count: u64 = 0u64
+            let remove_result_count: u64 = 0u64
+            for call in calls {
+                if call == "remove" {
+                    remove_count = remove_count + 1u64
+                } else if call == "remove_result" {
+                    remove_result_count = remove_result_count + 1u64
+                }
+            }
+            assert remove_count == 2u64
+            assert remove_result_count == 2u64
+            match fake_aria2_get_job(aria_state, new_gid) {
+                .Some(job) => {
+                    assert job.dir == "/downloads/target"
+                    assert job.is_bittorrent
+                    assert job.status == "active"
+                },
+                .None => assert false,
+            }
+            let loaded0: DownloadsFile = Store.load_downloads()?
+            match loaded0.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "preparing"
+                    assert saved.gid == .Some(new_gid.clone())
+                },
+                .None => assert false,
+            }
+            engine_test_clear_events(ev_log)
+            assert engine_test_notified(push_log).is_empty()
+
+            let target_files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+            target_files.push(Aria2FileEntry {
+                index: 0u64,
+                path: "/downloads/target/Ubuntu.iso",
+                length: 1000u64,
+                completed_length: 0u64,
+            })
+            let r2_gid: str = fake_aria2_complete_magnet_metadata(
+                aria_state,
+                new_gid,
+                "Ubuntu.iso",
+                target_files,
+                true,
+            )
+            let jobs1: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs1, 2000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => {
+                    assert item.status == "downloading"
+                    assert item.gid == .Some(r2_gid.clone())
+                    assert item.name == "Ubuntu.iso"
+                    assert item.path == .Some("/downloads/target/Ubuntu.iso")
+                    assert item.total_bytes == .Some(1000u64)
+                    assert item.started_at_ms == .Some(2000u64)
+                },
+                .None => assert false,
+            }
+            assert fake_aria2_get_job(aria_state, new_gid).is_none()
+            match fake_aria2_get_job(aria_state, r2_gid) {
+                .Some(job) => {
+                    assert job.status == "active"
+                    assert job.dir == "/downloads/target"
+                },
+                .None => assert false,
+            }
+            let calls1: Vec<str> = fake_aria2_calls(aria_state)
+            assert calls1.contains("unpause")
+            let loaded1: DownloadsFile = Store.load_downloads()?
+            match loaded1.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "downloading"
+                    assert saved.gid == .Some(r2_gid.clone())
+                },
+                .None => assert false,
+            }
+
+            fake_aria2_advance(
+                aria_state,
+                r2_gid,
+                1000u64,
+                500u64,
+                100u64,
+                2u64,
+            )
+            let jobs2: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs2, 3000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => assert item.completed_bytes == 500u64,
+                .None => assert false,
+            }
+            match engine_test_live(engine, 1u64) {
+                .Some(metrics) => {
+                    assert metrics.speed_bps == 100u64
+                    assert metrics.eta_seconds == .Some(5u64)
+                    assert metrics.connections == 2u64
+                },
+                .None => assert false,
+            }
+
+            engine_test_clear_events(ev_log)
+            fake_aria2_complete(
+                aria_state,
+                r2_gid,
+                1000u64,
+                "/downloads/target/Ubuntu.iso",
+            )
+            let jobs3: Aria2AllJobs = Aria2.tell_all()?
+            engine_tick(engine, jobs3, 4000u64)
+            match engine_test_stored(engine, 1u64) {
+                .Some(item) => {
+                    assert item.status == "completed"
+                    assert item.finished_at_ms == .Some(4000u64)
+                    assert item.average_speed_bps == 500u64
+                    assert item.gid.is_none()
+                },
+                .None => assert false,
+            }
+            assert fake_aria2_get_job(aria_state, r2_gid).is_none()
+            let notified = engine_test_notified(push_log)
+            assert notified.len() == 1u64
+            match notified.get_cloned(0u64) {
+                .Some(pushed) => {
+                    assert pushed.status == "completed"
+                    assert pushed.name == "Ubuntu.iso"
+                    assert pushed.finished_at_ms == .Some(4000u64)
+                },
+                .None => assert false,
+            }
+            let events: Vec<SseEvent> = engine_test_events(ev_log)
+            assert events.len() == 2u64
+            match events.get_cloned(0u64) {
+                .Some(SseEvent.Download(ev_dl)) => {
+                    assert ev_dl.status == "completed"
+                    assert ev_dl.path == .Some("/downloads/target/Ubuntu.iso")
+                },
+                _ => assert false,
+            }
+            match events.get_cloned(1u64) {
+                .Some(SseEvent.Server(srv)) => {
+                    assert srv.completed_total == 1u64
+                    assert srv.active_count == 0u64
+                },
+                _ => assert false,
+            }
+            let loaded2: DownloadsFile = Store.load_downloads()?
+            match loaded2.downloads.get_cloned(0u64) {
+                .Some(saved) => {
+                    assert saved.status == "completed"
+                    assert saved.gid.is_none()
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "snapshot_ordering_200_cap_totals_and_history_paging" {
+    let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+    loop (i: u64 = 0u64) {
+        if i >= 205u64 {
+            break
+        }
+        let finish: u64 = 10_000u64 + i * 1000u64
+        downloads.push(engine_test_sample_download(
+            100u64 + i,
+            "completed",
+            1000u64 + i,
+            .Some(finish),
+        ))
+        continue(i + 1u64)
+    }
+    downloads.push(engine_test_sample_download(1u64, "paused", 5000u64, .None))
+    downloads.push(engine_test_sample_download(2u64, "queued", 7000u64, .None))
+    downloads.push(engine_test_sample_download(3u64, "downloading", 7000u64, .None))
+    let downloads_file: DownloadsFile = DownloadsFile {
+        schema: SCHEMA_VERSION,
+        next_id: 400u64,
+        downloads,
+    }
+    let engine = engine_state_new(downloads_file, "host", "/home/test")
+    defer engine.release_mutex()
+
+    let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+    let loc_handle = loc_state.share()
+    defer loc_state.release_mutex()
+    defer loc_handle.release_mutex()
+    std.sync.Shared.with_mutex<EngineLocationsStubState, ()>(
+        loc_state,
+        |mut st: EngineLocationsStubState| {
+            st.locations.push(Location {
+                id: 1u64,
+                name: "Downloads",
+                path: "/downloads",
+                icon: "download",
+                is_default: true,
+                position: 0u64,
+                available: true,
+            })
+        },
+    )
+    let probe_state = engine_test_probes_new(Vec.new<TakenProbe>())
+    let probe_handle = probe_state.share()
+    defer probe_state.release_mutex()
+    defer probe_handle.release_mutex()
+    let eng_info: EngineInfo = EngineInfo {
+        state: "running",
+        version: .Some("1.37.0"),
+    }
+    provide {
+        Supervisor.Fixed(eng_info),
+        Locations.EngineTestStub(loc_handle),
+        Probes.EngineTestStub(probe_handle),
+        Push.Off,
+    } {
+        let snapshot: StateSnapshot = engine_snapshot(engine)?
+        assert snapshot.downloads.len() == 203u64
+        assert snapshot.server.completed_total == 205u64
+        assert snapshot.server.failed_total == 0u64
+        assert snapshot.server.active_count == 1u64
+        assert snapshot.server.speed_bps == 0u64
+        assert snapshot.server.host_name == "host"
+        assert snapshot.server.home_dir == "/home/test"
+        assert snapshot.locations.len() == 1u64
+        assert snapshot.probes.is_empty()
+
+        match snapshot.downloads.get_cloned(0u64) {
+            .Some(item) => assert item.id == 3u64,
+            .None => assert false,
+        }
+        match snapshot.downloads.get_cloned(1u64) {
+            .Some(item) => assert item.id == 2u64,
+            .None => assert false,
+        }
+        match snapshot.downloads.get_cloned(2u64) {
+            .Some(item) => assert item.id == 1u64,
+            .None => assert false,
+        }
+        match snapshot.downloads.get_cloned(3u64) {
+            .Some(item) => assert item.id == 304u64,
+            .None => assert false,
+        }
+        match snapshot.downloads.get_cloned(202u64) {
+            .Some(item) => assert item.id == 105u64,
+            .None => assert false,
+        }
+
+        let page_all: DownloadPageResponse =
+            engine_list_history(engine, .None, 1000u64)
+        assert page_all.downloads.len() == 200u64
+        assert page_all.has_more
+        match page_all.downloads.get_cloned(0u64) {
+            .Some(item) => assert item.id == 304u64,
+            .None => assert false,
+        }
+        match page_all.downloads.get_cloned(199u64) {
+            .Some(item) => assert item.id == 105u64,
+            .None => assert false,
+        }
+
+        let page_old: DownloadPageResponse =
+            engine_list_history(engine, .Some(105u64), 10u64)
+        assert page_old.downloads.len() == 5u64
+        assert !page_old.has_more
+        let expected: u64 = 104u64
+        for item in page_old.downloads {
+            assert item.id == expected
+            expected = expected - 1u64
+        }
+
+        let page_two: DownloadPageResponse =
+            engine_list_history(engine, .None, 2u64)
+        assert page_two.downloads.len() == 2u64
+        assert page_two.has_more
+        match page_two.downloads.get_cloned(0u64) {
+            .Some(item) => assert item.id == 304u64,
+            .None => assert false,
+        }
+        match page_two.downloads.get_cloned(1u64) {
+            .Some(item) => assert item.id == 303u64,
+            .None => assert false,
+        }
+
+        let page_default: DownloadPageResponse =
+            engine_list_history(engine, .None, 0u64)
+        assert page_default.downloads.len() == 100u64
+        assert page_default.has_more
+    }
+}
+
+test "override_name_validation_and_start_options" {
+    assert engine_validate_override_name("file.iso")
+    assert engine_validate_override_name("  spaced.txt  ")
+    assert !engine_validate_override_name("")
+    assert !engine_validate_override_name("   ")
+    assert !engine_validate_override_name(".")
+    assert !engine_validate_override_name("..")
+    assert !engine_validate_override_name("bad/name")
+    assert !engine_validate_override_name("bad\\name")
+    let n255: str = ""
+    loop (i: u64 = 0u64) {
+        if i >= 255u64 {
+            break
+        }
+        n255.push("a")
+        continue(i + 1u64)
+    }
+    assert engine_validate_override_name(n255)
+    n255.push("b")
+    assert !engine_validate_override_name(n255)
+    let nul_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    nul_buf.push_str("bad")
+    nul_buf.push_byte(0u8)
+    nul_buf.push_str("name")
+    let nul_name: str = nul_buf.to_str()?
+    assert !engine_validate_override_name(nul_name)
+
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let entries: Vec<TakenProbe> = Vec.new<TakenProbe>()
+        entries.push(engine_test_taken(
+            engine_test_http_probe(1u64, "original.bin", .Some(1000u64)),
+            .None,
+            .None,
+            "",
+        ))
+        let probe_state = engine_test_probes_new(entries)
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            let both: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .Some("/tmp"),
+                name: .None,
+            }
+            let both_res: Result<Download, SangriaError> = try {
+                engine_start(engine, both, 1000u64)?
+            }
+            match both_res {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 400u16
+                    assert err.code == "bad_request"
+                },
+            }
+            let neither: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .None,
+                dir: .None,
+                name: .None,
+            }
+            let neither_res: Result<Download, SangriaError> = try {
+                engine_start(engine, neither, 1000u64)?
+            }
+            match neither_res {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 400u16
+                    assert err.code == "bad_request"
+                },
+            }
+            assert engine_test_resolve_calls(loc_state) == 0u64
+            assert engine_test_take_calls(probe_state) == 0u64
+
+            let bad_name: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .Some("bad/name"),
+            }
+            let bad_res: Result<Download, SangriaError> = try {
+                engine_start(engine, bad_name, 1000u64)?
+            }
+            match bad_res {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 422u16
+                    assert err.code == "bad_name"
+                },
+            }
+            assert engine_test_take_calls(probe_state) == 0u64
+            assert engine_test_resolve_calls(loc_state) == 1u64
+
+            let good_name: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .Some("  custom-name.bin  "),
+            }
+            let dl: Download = engine_start(engine, good_name, 2000u64)?
+            assert dl.name == "custom-name.bin"
+            assert dl.status == "queued"
+            assert engine_test_take_calls(probe_state) == 1u64
+            let has_out: bool = std.sync.Shared.with_mutex<FakeAria2State, bool>(
+                aria_state,
+                |mut st: FakeAria2State| -> bool {
+                    let found: bool = false
+                    for opt in st.last_options {
+                        if opt.key == "out" && opt.value == "custom-name.bin" {
+                            found = true
+                        }
+                    }
+                    found
+                },
+            )
+            assert has_out
+
+            let missing_probe: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 99u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let missing_res: Result<Download, SangriaError> = try {
+                engine_start(engine, missing_probe, 3000u64)?
+            }
+            match missing_res {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 404u16
+                    assert err.code == "probe_not_found"
+                },
+            }
+            assert engine_test_resolve_calls(loc_state) == 3u64
+            let stored_after = engine_test_stored(engine, 1u64)
+            assert stored_after.is_some()
+            let stored_second = engine_test_stored(engine, 2u64)
+            assert stored_second.is_none()
+        }
+    }
+}
+
+test "start_rejects_when_engine_not_running" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria_state = fake_aria2_new()
+        let aria_handle = aria_state.share()
+        defer aria_state.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let loc_state = engine_test_locations_new(engine_test_locations_resolved())
+        let loc_handle = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_handle.release_mutex()
+
+        let entries: Vec<TakenProbe> = Vec.new<TakenProbe>()
+        entries.push(engine_test_taken(
+            engine_test_http_probe(1u64, "file.bin", .Some(1000u64)),
+            .None,
+            .None,
+            "",
+        ))
+        let probe_state = engine_test_probes_new(entries)
+        let probe_handle = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_handle = push_log.share()
+        defer push_log.release_mutex()
+        defer push_handle.release_mutex()
+
+        let downloads_file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 1u64,
+            downloads: Vec.new<StoredDownload>(),
+        }
+        let engine = engine_state_new(downloads_file, "host", "/home/test")
+        defer engine.release_mutex()
+
+        let eng_info: EngineInfo = EngineInfo {
+            state: "starting",
+            version: .None,
+        }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_handle),
+            Supervisor.Fixed(eng_info),
+            Locations.EngineTestStub(loc_handle),
+            Probes.EngineTestStub(probe_handle),
+            Events.Recorder(ev_handle),
+            Push.Recorder(push_handle),
+        } {
+            let req: StartDownloadRequest = StartDownloadRequest {
+                probe_id: 1u64,
+                location_id: .Some(1u64),
+                dir: .None,
+                name: .None,
+            }
+            let res: Result<Download, SangriaError> = try {
+                engine_start(engine, req, 1000u64)?
+            }
+            match res {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                },
+            }
+            assert engine_test_resolve_calls(loc_state) == 0u64
+            assert engine_test_take_calls(probe_state) == 0u64
+            assert fake_aria2_calls(aria_state).is_empty()
+            let stored = engine_test_stored(engine, 1u64)
+            assert stored.is_none()
+        }
+    }
+}
