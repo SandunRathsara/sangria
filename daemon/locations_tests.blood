@@ -1,0 +1,437 @@
+namespace sangria
+
+priv fn expect_error<T: ?Discard>(
+    res: Result<T, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == status
+            assert err.code == code
+        },
+    }
+}
+
+priv fn make_req(
+    name: str,
+    path: str,
+    icon: str,
+    is_default: bool,
+) -> CreateLocationRequest {
+    CreateLocationRequest {
+        name: name.clone(),
+        path: path.clone(),
+        icon: icon.clone(),
+        is_default,
+    }
+}
+
+test "first_run_creates_default_downloads_location" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let locs: Vec<Location> = Locations.list()?
+                    assert locs.len() == 1u64
+                    let first: Location = locs.get(0u64)?
+                    assert first.id == 1u64
+                    assert first.name == "Downloads"
+                    assert first.path == "/home/sam/Downloads"
+                    assert first.icon == "download"
+                    assert first.is_default
+                    assert first.position == 0u64
+                    assert first.available
+
+                    let exists: bool = std.sys.Fs.exists("/home/sam/Downloads")?
+                    assert exists
+
+                    let stored: LocationsFile = Store.load_locations()?
+                    assert stored.next_id == 2u64
+                    assert stored.locations.len() == 1u64
+                    let only: StoredLocation = stored.locations.get(0u64)?
+                    assert only.id == 1u64
+                    assert only.path == "/home/sam/Downloads"
+                    assert only.icon == "download"
+                    assert only.is_default
+                }
+            }
+        }
+    }
+}
+
+test "crud_reorder_default_promotion_and_last_location_guard" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        std.sys.Fs.make_dir_all("/mnt/media/movies")?
+        std.sys.Fs.make_dir_all("/mnt/media/shows")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let initial: Vec<Location> = Locations.list()?
+                    assert initial.len() == 1u64
+
+                    let movies: Location = Locations.create(
+                        make_req("Movies", "/mnt/media/movies", "film", false),
+                    )?
+                    assert movies.id == 2u64
+                    assert movies.name == "Movies"
+                    assert movies.path == "/mnt/media/movies"
+                    assert movies.icon == "film"
+                    assert !movies.is_default
+                    assert movies.position == 1u64
+                    assert movies.available
+
+                    let shows: Location = Locations.create(
+                        make_req("Shows", "/mnt/media/shows", "tv", false),
+                    )?
+                    assert shows.id == 3u64
+                    assert shows.position == 2u64
+
+                    let dup: Result<Location, SangriaError> = try Locations.create(
+                        make_req("movies", "/home/sam/Downloads", "folder", false),
+                    )
+                    expect_error(dup, 409u16, "name_taken")
+
+                    let bad_icon: Result<Location, SangriaError> = try Locations.create(
+                        make_req("Bad", "/home/sam/Downloads", "nope", false),
+                    )
+                    expect_error(bad_icon, 422u16, "bad_icon")
+
+                    let blank_name: Result<Location, SangriaError> = try Locations.create(
+                        make_req("   ", "/home/sam/Downloads", "folder", false),
+                    )
+                    expect_error(blank_name, 422u16, "bad_name")
+
+                    let long_name: str = "abcdefghijklmnopqrstuvwxyz0123456789abcd"
+                    assert long_name.len() == 40u64
+                    let too_long: str = long_name.clone()
+                    too_long.push("e")
+                    let bad_name: Result<Location, SangriaError> = try Locations.create(
+                        make_req(too_long, "/home/sam/Downloads", "folder", false),
+                    )
+                    expect_error(bad_name, 422u16, "bad_name")
+
+                    let renamed: Location = Locations.update(
+                        2u64,
+                        UpdateLocationRequest { name: .Some("Films") },
+                    )?
+                    assert renamed.name == "Films"
+
+                    let missing_update: Result<Location, SangriaError> = try Locations.update(
+                        99u64,
+                        UpdateLocationRequest { name: .Some("Nope") },
+                    )
+                    expect_error(missing_update, 404u16, "location_not_found")
+
+                    let promoted: Location = Locations.update(
+                        3u64,
+                        UpdateLocationRequest { is_default: .Some(true) },
+                    )?
+                    assert promoted.is_default
+
+                    let reject_false: Result<Location, SangriaError> = try Locations.update(
+                        3u64,
+                        UpdateLocationRequest { is_default: .Some(false) },
+                    )
+                    expect_error(reject_false, 400u16, "bad_request")
+
+                    let promoted_one: Location = Locations.update(
+                        1u64,
+                        UpdateLocationRequest { is_default: .Some(true) },
+                    )?
+                    assert promoted_one.is_default
+                    let mid: Vec<Location> = Locations.list()?
+                    for item in mid {
+                        if item.id == 1u64 {
+                            assert item.is_default
+                        } else {
+                            assert !item.is_default
+                        }
+                    }
+
+                    let ordered: Vec<Location> = Locations.reorder([3u64, 1u64, 2u64])?
+                    assert ordered.len() == 3u64
+                    assert ordered.get(0u64)?.id == 3u64
+                    assert ordered.get(0u64)?.position == 0u64
+                    assert ordered.get(1u64)?.id == 1u64
+                    assert ordered.get(1u64)?.position == 1u64
+                    assert ordered.get(2u64)?.id == 2u64
+                    assert ordered.get(2u64)?.position == 2u64
+
+                    let dup_order: Result<Vec<Location>, SangriaError> =
+                        try Locations.reorder([3u64, 1u64, 1u64])
+                    expect_error(dup_order, 422u16, "bad_order")
+                    let missing_order: Result<Vec<Location>, SangriaError> =
+                        try Locations.reorder([3u64, 1u64, 99u64])
+                    expect_error(missing_order, 422u16, "bad_order")
+                    let short_order: Result<Vec<Location>, SangriaError> =
+                        try Locations.reorder([3u64, 1u64])
+                    expect_error(short_order, 422u16, "bad_order")
+
+                    let missing_delete: Result<(), SangriaError> = try Locations.delete(99u64)
+                    expect_error(missing_delete, 404u16, "location_not_found")
+
+                    Locations.delete(1u64)?
+                    let after_default_delete: Vec<Location> = Locations.list()?
+                    assert after_default_delete.len() == 2u64
+                    let first_remaining: Location = after_default_delete.get(0u64)?
+                    let second_remaining: Location = after_default_delete.get(1u64)?
+                    assert first_remaining.id == 3u64
+                    assert first_remaining.position == 0u64
+                    assert first_remaining.is_default
+                    assert second_remaining.id == 2u64
+                    assert second_remaining.position == 1u64
+                    assert !second_remaining.is_default
+                    assert std.sys.Fs.exists("/home/sam/Downloads")?
+
+                    Locations.delete(3u64)?
+                    let last_one: Vec<Location> = Locations.list()?
+                    assert last_one.len() == 1u64
+                    let only: Location = last_one.get(0u64)?
+                    assert only.id == 2u64
+                    assert only.name == "Films"
+                    assert only.is_default
+                    assert only.position == 0u64
+
+                    let last_delete: Result<(), SangriaError> = try Locations.delete(2u64)
+                    expect_error(last_delete, 409u16, "last_location")
+
+                    let events: Vec<SseEvent> = std.sync.Shared.with_mutex<
+                        Vec<SseEvent>,
+                        Vec<SseEvent>,
+                    >(ev_log, |mut items: Vec<SseEvent>| { items.clone() })
+                    assert events.len() == 8u64
+                    for ev in events {
+                        match ev {
+                            SseEvent.Locations(_) => (),
+                            _ => assert false,
+                        }
+                    }
+                    match events.get_cloned(7u64) {
+                        .Some(last_ev) => {
+                            match last_ev {
+                                SseEvent.Locations(locs) => {
+                                    assert locs.len() == 1u64
+                                    assert locs.get(0u64)?.id == 2u64
+                                    assert locs.get(0u64)?.is_default
+                                },
+                                _ => assert false,
+                            }
+                        },
+                        .None => assert false,
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "fs_list_dirs_only_hidden_toggle_sorting_and_shortcuts" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        std.sys.Fs.make_dir_all("/home/sam/Videos")?
+        std.sys.Fs.make_dir_all("/home/sam/alpha")?
+        std.sys.Fs.make_dir_all("/home/sam/Beta")?
+        std.sys.Fs.make_dir_all("/home/sam/.hidden")?
+        std.sys.Fs.make_dir_all("/mnt/media")?
+        std.sys.Fs.make_dir_all("/media/sam/usb")?
+        std.sys.write_text("/home/sam/file.txt", "not a directory")?
+        std.sys.write_text("/home/sam/notes.md", "also a file")?
+        std.sys.write_text("/mnt/readme.txt", "not a volume")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let _initial: Vec<Location> = Locations.list()?
+                    let _videos: Location = Locations.create(
+                        make_req("Videos", "/home/sam/Videos", "film", false),
+                    )?
+
+                    let listing: FsListResponse = Locations.fs_list(.None, false)?
+                    assert listing.path == "/home/sam"
+                    assert listing.parent == .Some("/home")
+                    assert listing.writable
+                    assert listing.entries.len() == 4u64
+                    assert listing.entries.get(0u64)?.name == "alpha"
+                    assert listing.entries.get(1u64)?.name == "Beta"
+                    assert listing.entries.get(2u64)?.name == "Downloads"
+                    assert listing.entries.get(3u64)?.name == "Videos"
+                    assert listing.entries.get(0u64)?.path == "/home/sam/alpha"
+                    for entry in listing.entries {
+                        assert entry.name != "file.txt"
+                        assert entry.name != "notes.md"
+                        assert entry.name != ".hidden"
+                    }
+
+                    let hidden: FsListResponse = Locations.fs_list(.Some("/home/sam"), true)?
+                    assert hidden.entries.len() == 5u64
+                    assert hidden.entries.get(0u64)?.name == ".hidden"
+                    assert hidden.entries.get(1u64)?.name == "alpha"
+                    assert hidden.entries.get(2u64)?.name == "Beta"
+                    assert hidden.entries.get(3u64)?.name == "Downloads"
+                    assert hidden.entries.get(4u64)?.name == "Videos"
+
+                    let empty_path: FsListResponse = Locations.fs_list(.Some(""), false)?
+                    assert empty_path.path == "/home/sam"
+
+                    let trailing_slash: FsListResponse =
+                        Locations.fs_list(.Some("/home/sam/"), false)?
+                    assert trailing_slash.path == "/home/sam"
+
+                    let root: FsListResponse = Locations.fs_list(.Some("/"), false)?
+                    assert root.path == "/"
+                    assert root.parent.is_none()
+
+                    assert listing.shortcuts.len() == 5u64
+                    let s0: FsShortcut = listing.shortcuts.get(0u64)?
+                    assert s0.name == "Home"
+                    assert s0.path == "/home/sam"
+                    assert s0.kind == "home"
+                    let s1: FsShortcut = listing.shortcuts.get(1u64)?
+                    assert s1.name == "Downloads"
+                    assert s1.path == "/home/sam/Downloads"
+                    assert s1.kind == "location"
+                    let s2: FsShortcut = listing.shortcuts.get(2u64)?
+                    assert s2.name == "Videos"
+                    assert s2.path == "/home/sam/Videos"
+                    assert s2.kind == "location"
+                    let s3: FsShortcut = listing.shortcuts.get(3u64)?
+                    assert s3.name == "media"
+                    assert s3.path == "/mnt/media"
+                    assert s3.kind == "volume"
+                    let s4: FsShortcut = listing.shortcuts.get(4u64)?
+                    assert s4.name == "usb"
+                    assert s4.path == "/media/sam/usb"
+                    assert s4.kind == "volume"
+                    for shortcut in listing.shortcuts {
+                        assert shortcut.name != "readme.txt"
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "fs_mkdir_creates_single_dir_and_rejects_bad_names_and_existing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let created: MkdirResponse = Locations.mkdir("/home/sam", "Movies")?
+                    assert created.path == "/home/sam/Movies"
+                    let st: std.sys.Stat = std.sys.Fs.stat("/home/sam/Movies")?
+                    assert st.kind == std.sys.FileKind.Dir
+
+                    let nested: MkdirResponse =
+                        Locations.mkdir("/home/sam/Movies", "Sub")?
+                    assert nested.path == "/home/sam/Movies/Sub"
+                    assert std.sys.Fs.exists("/home/sam/Movies/Sub")?
+
+                    let bad_names: Vec<str> = ["", ".", "..", "a/b", "a\0b"]
+                    for bad in bad_names {
+                        let res: Result<MkdirResponse, SangriaError> =
+                            try Locations.mkdir("/home/sam", bad)
+                        expect_error(res, 422u16, "bad_name")
+                    }
+
+                    let duplicate: Result<MkdirResponse, SangriaError> =
+                        try Locations.mkdir("/home/sam", "Movies")
+                    expect_error(duplicate, 409u16, "already_exists")
+                }
+            }
+        }
+    }
+}
+
+test "security_path_traversal_relative_and_nul_byte_rejected" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let _initial: Vec<Location> = Locations.list()?
+                    let bad_paths: Vec<str> =
+                        ["relative/path", "../etc", "/home/sam\0/evil"]
+                    for bad in move bad_paths {
+                        let list_res: Result<FsListResponse, SangriaError> =
+                            try Locations.fs_list(.Some(bad.clone()), false)
+                        expect_error(list_res, 422u16, "bad_path")
+
+                        let resolve_res: Result<ResolvedDir, SangriaError> =
+                            try Locations.resolve(.None, .Some(bad.clone()))
+                        expect_error(resolve_res, 422u16, "dir_unavailable")
+
+                        let mkdir_res: Result<MkdirResponse, SangriaError> =
+                            try Locations.mkdir(bad, "new")
+                        expect_error(mkdir_res, 422u16, "bad_path")
+                    }
+
+                    let missing_create: Result<Location, SangriaError> =
+                        try Locations.create(
+                            make_req("Missing", "/home/sam/missing", "folder", false),
+                        )
+                    expect_error(missing_create, 422u16, "dir_unavailable")
+
+                    let relative_create: Result<Location, SangriaError> =
+                        try Locations.create(
+                            make_req("Relative", "relative/path", "folder", false),
+                        )
+                    expect_error(relative_create, 422u16, "dir_unavailable")
+
+                    let missing_resolve: Result<ResolvedDir, SangriaError> =
+                        try Locations.resolve(.None, .Some("/home/sam/missing"))
+                    expect_error(missing_resolve, 422u16, "dir_unavailable")
+
+                    let missing_list: Result<FsListResponse, SangriaError> =
+                        try Locations.fs_list(.Some("/home/sam/missing"), false)
+                    expect_error(missing_list, 404u16, "dir_not_found")
+
+                    let missing_mkdir: Result<MkdirResponse, SangriaError> =
+                        try Locations.mkdir("/home/sam/missing", "New")
+                    expect_error(missing_mkdir, 404u16, "dir_not_found")
+
+                    let missing_location: Result<ResolvedDir, SangriaError> =
+                        try Locations.resolve(.Some(99u64), .None)
+                    expect_error(missing_location, 404u16, "location_not_found")
+
+                    let no_target: Result<ResolvedDir, SangriaError> =
+                        try Locations.resolve(.None, .None)
+                    expect_error(no_target, 400u16, "bad_request")
+
+                    let by_loc: ResolvedDir = Locations.resolve(.Some(1u64), .None)?
+                    assert by_loc.dir == "/home/sam/Downloads"
+                    assert by_loc.location_id == .Some(1u64)
+                    assert by_loc.location_name == "Downloads"
+
+                    let by_dir: ResolvedDir =
+                        Locations.resolve(.None, .Some("/home/sam/Downloads"))?
+                    assert by_dir.dir == "/home/sam/Downloads"
+                    assert by_dir.location_id.is_none()
+                    assert by_dir.location_name == "Downloads"
+
+                    let at_root: ResolvedDir = Locations.resolve(.None, .Some("/"))?
+                    assert at_root.dir == "/"
+                    assert at_root.location_id.is_none()
+                    assert at_root.location_name == "/"
+                }
+            }
+        }
+    }
+}

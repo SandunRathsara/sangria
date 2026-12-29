@@ -1,0 +1,397 @@
+namespace sangria
+
+// Folder browser primitives and filesystem safety rules (SEC-5, LOC-3, LOC-4,
+// api-contract §3.4). Every path coming from a request is validated here before
+// it reaches the filesystem; listings contain directories only.
+
+priv const MAX_LIST_ENTRIES: u64 = 2000u64
+priv const PROBE_BASE_NAME: str = ".sangria-write-test"
+priv const PROBE_ATTEMPTS: u64 = 8u64
+
+priv fn bad_name_error() -> SangriaError {
+    sangria_error(422u16, "bad_name", "The name is not valid.")
+}
+
+priv fn bad_path_error() -> SangriaError {
+    sangria_error(422u16, "bad_path", "Path must be absolute and valid.")
+}
+
+priv fn dir_not_found_error() -> SangriaError {
+    sangria_error(404u16, "dir_not_found", "Folder does not exist.")
+}
+
+priv fn dir_not_readable_error() -> SangriaError {
+    sangria_error(403u16, "dir_not_readable", "The folder cannot be read.")
+}
+
+priv fn dir_not_writable_error() -> SangriaError {
+    sangria_error(403u16, "dir_not_writable", "The folder is not writable.")
+}
+
+priv fn already_exists_error() -> SangriaError {
+    sangria_error(409u16, "already_exists", "A folder with that name already exists.")
+}
+
+priv fn has_nul_byte(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        if s.byte(i) == 0u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn is_valid_dir_name(name: str) -> bool {
+    let n: u64 = name.len()
+    if n < 1u64 || n > 255u64 {
+        return false
+    }
+    if name == "." || name == ".." {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = name.byte(i)
+        if b == 0u8 || b == 47u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+pub fn is_valid_abs_path(path: str) -> bool {
+    if path.is_empty() {
+        return false
+    }
+    if !path.starts_with("/") {
+        return false
+    }
+    !has_nul_byte(path)
+}
+
+priv fn stat_dir_exists(path: str) -> bool needs { std.sys.Fs } {
+    let res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+    match res {
+        .Ok(st) => st.kind == std.sys.FileKind.Dir,
+        .Err(_) => false,
+    }
+}
+
+pub fn canonicalize_existing_dir(path: str) -> str needs { std.sys.Fs } fails { SangriaError } {
+    if !is_valid_abs_path(path) {
+        fail bad_path_error()
+    }
+    let resolved_res: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(path)
+    let resolved: str = match resolved_res {
+        .Ok(v) => v,
+        .Err(_) => {
+            // Some virtual filesystems do not implement resolve. Fall back to a
+            // lexical normalization only when the target itself is a directory.
+            if !stat_dir_exists(path) {
+                fail dir_not_found_error()
+            }
+            std.path.normalize(path)
+        },
+    }
+    if !stat_dir_exists(resolved) {
+        fail dir_not_found_error()
+    }
+    resolved
+}
+
+pub fn is_dir_writable(path: str) -> bool needs { std.sys.Fs } {
+    if !is_valid_abs_path(path) {
+        return false
+    }
+    let base: str = std.path.join(path, PROBE_BASE_NAME)
+    let probe_capacity: u64 = base.len() + 24u64
+    let attempt: u64 = 0u64
+    while attempt < PROBE_ATTEMPTS {
+        let probe: str = std.text.with_capacity(probe_capacity)
+        probe.push(base)
+        if attempt > 0u64 {
+            probe.push("-$attempt")
+        }
+        let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(probe),
+            std.sys.OpenHow.ReadWriteCreateNew,
+            0o600u32,
+        )
+        match opened {
+            .Ok(fd) => {
+                let closed: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+                let close_ok: bool = match closed {
+                    .Ok(()) => true,
+                    .Err(_) => false,
+                }
+                let removed: Result<(), std.sys.IoError> = try std.sys.Fs.remove(probe)
+                match removed {
+                    .Ok(()) => return close_ok,
+                    .Err(_) => return false,
+                }
+            },
+            .Err(err) => {
+                if err.kind == std.sys.IoKind.Exists {
+                    attempt = attempt + 1u64
+                } else {
+                    return false
+                }
+            },
+        }
+    }
+    false
+}
+
+priv fn cmp_name_ci(a: FsEntry, b: FsEntry) -> Ordering {
+    let an: u64 = a.name.len()
+    let bn: u64 = b.name.len()
+    let min_len: u64 = if an < bn { an } else { bn }
+    let i: u64 = 0u64
+    while i < min_len {
+        let ab: u8 = std.text.ascii_lower(a.name.byte(i))
+        let bb: u8 = std.text.ascii_lower(b.name.byte(i))
+        if ab < bb {
+            return .Less
+        }
+        if ab > bb {
+            return .Greater
+        }
+        i = i + 1u64
+    }
+    if an < bn {
+        return .Less
+    }
+    if an > bn {
+        return .Greater
+    }
+    std.Ord.cmp(a.name, b.name)
+}
+
+priv fn cmp_stored_position(a: StoredLocation, b: StoredLocation) -> Ordering {
+    match std.Ord.cmp(a.position, b.position) {
+        .Equal => std.Ord.cmp(a.id, b.id),
+        other => other,
+    }
+}
+
+priv fn has_shortcut_path(items: Vec<FsShortcut>, path: str) -> bool {
+    for item in items {
+        if item.path == path {
+            return true
+        }
+    }
+    false
+}
+
+priv fn push_shortcut(
+    mut items: Vec<FsShortcut>,
+    name: str,
+    path: str,
+    kind: str,
+) {
+    items.push(FsShortcut {
+        name: name.clone(),
+        path: path.clone(),
+        kind: kind.clone(),
+    })
+}
+
+priv fn add_shortcut(
+    mut items: Vec<FsShortcut>,
+    name: str,
+    path: str,
+    kind: str,
+) {
+    if has_shortcut_path(items, path) {
+        return
+    }
+    push_shortcut(mut items, name, path, kind)
+}
+
+priv fn add_volume_root(
+    mut items: Vec<FsShortcut>,
+    root: str,
+) needs { std.sys.Fs } {
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(root)
+    let entries: Vec<std.sys.DirEntry> = match listed {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    let names: Vec<str> = Vec.new<str>()
+    for entry in entries {
+        if entry.kind != std.sys.FileKind.Dir {
+            continue
+        }
+        if entry.name.starts_with(".") {
+            continue
+        }
+        names.push(entry.name.clone())
+    }
+    names.sort_by(|a: str, b: str| -> Ordering {
+        let an: u64 = a.len()
+        let bn: u64 = b.len()
+        let min_len: u64 = if an < bn { an } else { bn }
+        let i: u64 = 0u64
+        while i < min_len {
+            let ab: u8 = std.text.ascii_lower(a.byte(i))
+            let bb: u8 = std.text.ascii_lower(b.byte(i))
+            if ab < bb {
+                return .Less
+            }
+            if ab > bb {
+                return .Greater
+            }
+            i = i + 1u64
+        }
+        if an < bn {
+            return .Less
+        }
+        if an > bn {
+            return .Greater
+        }
+        std.Ord.cmp(a, b)
+    })
+    for name in names {
+        let full: str = std.path.join(root, name)
+        let readable: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(full)
+        match readable {
+            .Ok(_) => add_shortcut(mut items, name, full, "volume"),
+            .Err(_) => (),
+        }
+    }
+}
+
+pub fn fs_list_dir(
+    requested_path: Option<str>,
+    show_hidden: bool,
+    home_dir: str,
+    saved_locations: Vec<StoredLocation>,
+    user_name: str,
+) -> FsListResponse needs { std.sys.Fs } fails { SangriaError } {
+    let target: str = match requested_path {
+        .Some(p) => {
+            if p.is_empty() {
+                home_dir.clone()
+            } else {
+                p
+            }
+        },
+        .None => home_dir.clone(),
+    }
+    let canonical: str = canonicalize_existing_dir(target)?
+    let listed: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(canonical)
+    let raw_entries: Vec<std.sys.DirEntry> = match listed {
+        .Ok(v) => v,
+        .Err(err) => {
+            match err.kind {
+                std.sys.IoKind.Denied => fail dir_not_readable_error(),
+                std.sys.IoKind.NotPermitted => fail dir_not_readable_error(),
+                std.sys.IoKind.NotFound => fail dir_not_found_error(),
+                std.sys.IoKind.NotDir => fail dir_not_found_error(),
+                _ => fail dir_not_readable_error(),
+            }
+        },
+    }
+
+    let all_entries: Vec<FsEntry> = Vec.new<FsEntry>()
+    for entry in raw_entries {
+        if entry.kind != std.sys.FileKind.Dir {
+            continue
+        }
+        if entry.name.starts_with(".") && !show_hidden {
+            continue
+        }
+        all_entries.push(FsEntry {
+            name: entry.name.clone(),
+            path: std.path.join(canonical, entry.name),
+        })
+    }
+    all_entries.sort_by(|a: FsEntry, b: FsEntry| -> Ordering { cmp_name_ci(a, b) })
+
+    let entries: Vec<FsEntry> = Vec.new<FsEntry>()
+    for item in move all_entries {
+        if entries.len() >= MAX_LIST_ENTRIES {
+            break
+        }
+        entries.push(item)
+    }
+
+    let parent: Option<str> = if canonical == "/" {
+        .None
+    } else {
+        match std.path.parent_view(canonical) {
+            .Some(p) => .Some(p.to_owned()),
+            .None => .None,
+        }
+    }
+    let writable: bool = is_dir_writable(canonical)
+
+    let shortcuts: Vec<FsShortcut> = Vec.new<FsShortcut>()
+    if is_valid_abs_path(home_dir) {
+        let home_res: Result<str, SangriaError> = try canonicalize_existing_dir(home_dir)
+        match home_res {
+            .Ok(_) => push_shortcut(mut shortcuts, "Home", home_dir, "home"),
+            .Err(_) => (),
+        }
+    }
+
+    let ordered_locations: Vec<StoredLocation> = saved_locations.clone()
+    ordered_locations.sort_by(|a: StoredLocation, b: StoredLocation| -> Ordering {
+        cmp_stored_position(a, b)
+    })
+    for loc in ordered_locations {
+        push_shortcut(mut shortcuts, loc.name, loc.path, "location")
+    }
+
+    add_volume_root(mut shortcuts, "/mnt")
+    if is_valid_dir_name(user_name) {
+        add_volume_root(mut shortcuts, std.path.join("/media", user_name))
+    }
+    add_volume_root(mut shortcuts, "/Volumes")
+
+    FsListResponse {
+        path: canonical,
+        parent,
+        writable,
+        entries,
+        shortcuts,
+    }
+}
+
+pub fn fs_mkdir_single(parent: str, name: str) -> MkdirResponse needs { std.sys.Fs } fails { SangriaError } {
+    if !is_valid_dir_name(name) {
+        fail bad_name_error()
+    }
+    let canonical_parent: str = canonicalize_existing_dir(parent)?
+    let target: str = std.path.join(canonical_parent, name)
+    let existing: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(target)
+    match existing {
+        .Ok(true) => fail already_exists_error(),
+        .Ok(false) => (),
+        .Err(err) => {
+            match err.kind {
+                std.sys.IoKind.Denied => fail dir_not_writable_error(),
+                std.sys.IoKind.NotPermitted => fail dir_not_writable_error(),
+                _ => fail dir_not_writable_error(),
+            }
+        },
+    }
+    let created: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir(target)
+    match created {
+        .Ok(()) => MkdirResponse { path: target },
+        .Err(err) => {
+            match err.kind {
+                std.sys.IoKind.Exists => fail already_exists_error(),
+                std.sys.IoKind.Denied => fail dir_not_writable_error(),
+                std.sys.IoKind.NotPermitted => fail dir_not_writable_error(),
+                std.sys.IoKind.NotFound => fail dir_not_found_error(),
+                std.sys.IoKind.NotDir => fail dir_not_found_error(),
+                _ => fail dir_not_writable_error(),
+            }
+        },
+    }
+}
