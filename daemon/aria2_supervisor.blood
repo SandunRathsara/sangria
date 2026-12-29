@@ -1,0 +1,706 @@
+namespace sangria
+
+// aria2 process supervisor and configuration generation
+// (api-contract §9.1; DMN-2, DMN-3, DMN-4, DMN-5, SEC-1, SEC-7, SEC-8, C-4, AT-10).
+
+pub service Aria2Proc {
+    fn spawn(aria2_path: str, conf_path: str, parent_pid: u32) -> u64 fails { SangriaError };
+    fn is_alive(handle: u64) -> bool;
+    fn kill(handle: u64);
+    fn wait_exit(handle: u64, timeout_ms: u64) -> bool;
+}
+
+priv struct LiveProc {
+    handle: u64,
+    child: Option<std.sys.IoChild>,
+}
+
+priv struct LiveState {
+    next_handle: u64,
+    procs: Vec<LiveProc>,
+}
+
+priv fn cleanup_live(
+    move live: std.sync.Shared<std.sync.Mutex<LiveState>>,
+) needs { std.sys.Process } {
+    std.sync.Shared.release_mutex_with<LiveState>(move live, |move st: LiveState| {
+        for entry in move st.procs {
+            let LiveProc { handle: _, child } = move entry
+            match child {
+                .Some(child) => child.abort(),
+                .None => (),
+            }
+        }
+    })
+}
+
+priv fn live_spawn_locked(
+    mut st: LiveState,
+    aria2_path: str,
+    conf_path: str,
+    parent_pid: u32,
+) -> Result<u64, SangriaError> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(aria2_path)
+    std.sys.arg(mut cmd, "--conf-path=$conf_path")
+    std.sys.arg(mut cmd, "--stop-with-process=$parent_pid")
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+    let child: std.sys.IoChild = match child_res {
+        .Ok(c) => c,
+        .Err(err) => {
+            match err {
+                std.sys.IoError { kind: .NotFound, .. } => {
+                    return .Err(sangria_error(
+                        503u16,
+                        "not_found",
+                        "aria2 executable was not found.",
+                    ))
+                },
+                std.sys.IoError { kind: .Denied, .. } => {
+                    return .Err(sangria_error(
+                        503u16,
+                        "not_found",
+                        "aria2 executable cannot be run.",
+                    ))
+                },
+                std.sys.IoError { .. } => {
+                    return .Err(sangria_error(
+                        503u16,
+                        "engine_unavailable",
+                        "Could not start the download engine.",
+                    ))
+                },
+            }
+        },
+    }
+    let handle: u64 = st.next_handle
+    st.next_handle = std.u64.saturating_add(handle, 1u64)
+    st.procs.push_linear(LiveProc { handle, child: .Some(child) })
+    .Ok(handle)
+}
+
+priv fn live_is_alive_locked(mut st: LiveState, handle: u64) -> bool needs { std.sys.Process } {
+    for entry in mut st.procs {
+        if entry.handle == handle {
+            let taken: Option<std.sys.IoChild> = std.mem.take(mut entry.child)
+            let alive: bool = match taken {
+                .Some(child) => {
+                    let wait_res: Result<Option<std.sys.Exit>, std.sys.IoError> =
+                        try child.try_wait()
+                    let now_alive: bool = match wait_res {
+                        .Ok(.None) => true,
+                        .Ok(.Some(_)) => false,
+                        .Err(_) => false,
+                    }
+                    let old: Option<std.sys.IoChild> =
+                        std.mem.replace(mut entry.child, .Some(child))
+                    match old {
+                        .Some(old_child) => old_child.abort(),
+                        .None => (),
+                    }
+                    now_alive
+                },
+                .None => false,
+            }
+            return alive
+        }
+    }
+    false
+}
+
+priv fn live_kill_locked(mut st: LiveState, handle: u64) needs { std.sys.Process } {
+    for entry in mut st.procs {
+        if entry.handle == handle {
+            let taken: Option<std.sys.IoChild> = std.mem.take(mut entry.child)
+            match taken {
+                .Some(child) => {
+                    let pid: u32 = child.pid()
+                    if pid != 0u32 {
+                        let kill_res: Result<(), std.os.Errno> =
+                            try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)
+                        match kill_res {
+                            .Ok(()) => (),
+                            .Err(_) => (),
+                        }
+                    }
+                    child.abort()
+                },
+                .None => (),
+            }
+            return
+        }
+    }
+}
+
+priv fn live_wait_exit_locked(mut st: LiveState, handle: u64, timeout_ms: u64) -> bool needs { std.sys.Process } {
+    let timeout_ns: u64 = std.u64.saturating_mul(timeout_ms, 1_000_000u64)
+    for entry in mut st.procs {
+        if entry.handle == handle {
+            let taken: Option<std.sys.IoChild> = std.mem.take(mut entry.child)
+            let exited: bool = match taken {
+                .Some(child) => {
+                    let wait_res: Result<Option<std.sys.Exit>, std.sys.IoError> =
+                        try child.wait_within(timeout_ns)
+                    let done: bool = match wait_res {
+                        .Ok(.Some(_)) => true,
+                        .Ok(.None) => false,
+                        .Err(_) => false,
+                    }
+                    let old: Option<std.sys.IoChild> =
+                        std.mem.replace(mut entry.child, .Some(child))
+                    match old {
+                        .Some(old_child) => old_child.abort(),
+                        .None => (),
+                    }
+                    done
+                },
+                .None => true,
+            }
+            return exited
+        }
+    }
+    false
+}
+
+pub layer Aria2Proc.Live: Aria2Proc needs { std.sys.Process } {
+    let live: std.sync.Shared<std.sync.Mutex<LiveState>> =
+        std.sync.Shared.new_mutex<LiveState>(LiveState {
+            next_handle: 1u64,
+            procs: Vec.new_linear<LiveProc>(),
+        })
+    defer cleanup_live(move live)
+
+    fn spawn(aria2_path: str, conf_path: str, parent_pid: u32) -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<LiveState, Result<u64, SangriaError>>(
+                live,
+                |mut st: LiveState| -> Result<u64, SangriaError> {
+                    live_spawn_locked(mut st, aria2_path, conf_path, parent_pid)
+                },
+            )
+        res?
+    }
+
+    fn is_alive(handle: u64) -> bool {
+        std.sync.Shared.with_mutex<LiveState, bool>(
+            live,
+            |mut st: LiveState| -> bool { live_is_alive_locked(mut st, handle) },
+        )
+    }
+
+    fn kill(handle: u64) {
+        std.sync.Shared.with_mutex<LiveState, ()>(
+            live,
+            |mut st: LiveState| { live_kill_locked(mut st, handle) },
+        )
+    }
+
+    fn wait_exit(handle: u64, timeout_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<LiveState, bool>(
+            live,
+            |mut st: LiveState| -> bool {
+                live_wait_exit_locked(mut st, handle, timeout_ms)
+            },
+        )
+    }
+}
+
+pub fn render_aria2_config(
+    cfg: Config,
+    default_dir: str,
+    secret: str,
+    has_session: bool,
+) -> str {
+    let out: str = "enable-rpc=true\n"
+    out.push("rpc-listen-all=false\n")
+    out.push("rpc-listen-port=${cfg.aria2_rpc_port}\n")
+    out.push("rpc-secret=$secret\n")
+    out.push("rpc-allow-origin-all=false\n")
+    out.push("dir=$default_dir\n")
+    let session_path: str = std.path.join(cfg.data_dir, "aria2.session")
+    out.push("save-session=$session_path\n")
+    out.push("save-session-interval=30\n")
+    if has_session {
+        out.push("input-file=$session_path\n")
+    }
+    out.push("continue=true\n")
+    out.push("max-concurrent-downloads=${cfg.aria2_max_concurrent_downloads}\n")
+    out.push("max-connection-per-server=${cfg.aria2_connections_per_download}\n")
+    out.push("split=${cfg.aria2_connections_per_download}\n")
+    out.push("min-split-size=8M\n")
+    out.push("auto-file-renaming=true\n")
+    out.push("allow-overwrite=false\n")
+    out.push("file-allocation=none\n")
+    out.push("follow-torrent=false\n")
+    out.push("follow-metalink=false\n")
+    out.push("seed-time=${cfg.torrent_seed_minutes}\n")
+    out.push("enable-dht=true\n")
+    let dht_path: str = std.path.join(cfg.data_dir, "dht.dat")
+    out.push("dht-file-path=$dht_path\n")
+    out.push("max-download-result=200\n")
+    out.push("console-log-level=warn\n")
+    out.push("summary-interval=0\n")
+    for line in cfg.aria2_extra_options {
+        let trimmed: str = line.trim()
+        if !trimmed.is_empty() {
+            out.push(trimmed)
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn parse_version_number(raw: str) -> Option<u64> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+pub fn aria2_version_supported(version: str) -> bool {
+    let trimmed: str = version.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let parts: Vec<str> = trimmed.split(".")
+    let count: u64 = parts.len()
+    if count < 2u64 || count > 3u64 {
+        return false
+    }
+    let major: u64 = match parts.get_view(0u64) {
+        .Some(raw) => match parse_version_number(raw) {
+            .Some(n) => n,
+            .None => return false,
+        },
+        .None => return false,
+    }
+    let minor: u64 = match parts.get_view(1u64) {
+        .Some(raw) => match parse_version_number(raw) {
+            .Some(n) => n,
+            .None => return false,
+        },
+        .None => return false,
+    }
+    if count == 3u64 {
+        match parts.get_view(2u64) {
+            .Some(raw) => {
+                if parse_version_number(raw).is_none() {
+                    return false
+                }
+            },
+            .None => return false,
+        }
+    }
+    major > 1u64 || (major == 1u64 && minor >= 36u64)
+}
+
+priv fn generate_secret() -> Result<str, SangriaError> needs { std.sys.Random } {
+    let generated: Result<Vec<u8>, std.os.Errno> = try std.sys.Random.bytes(32u64)
+    let bytes: Vec<u8> = match generated {
+        .Ok(v) => v,
+        .Err(_) => {
+            return .Err(sangria_error(
+                500u16,
+                "internal",
+                "Cannot generate the engine secret.",
+            ))
+        },
+    }
+    let out: str = ""
+    for b in bytes.view_of() {
+        std.text.push_hex_u64(mut out, b.to_u64(), 2u64)
+    }
+    if out.len() != 64u64 {
+        return .Err(sangria_error(
+            500u16,
+            "internal",
+            "Engine secret has the wrong length.",
+        ))
+    }
+    .Ok(out)
+}
+
+priv fn remove_tmp(path: str) needs { std.sys.Fs } {
+    let res: Result<(), std.sys.IoError> = try std.sys.Fs.remove(path)
+    match res {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+priv fn write_aria2_conf(
+    path: str,
+    content: str,
+) -> Result<(), SangriaError> needs { std.sys.Fs } {
+    let tmp: str = "$path.tmp"
+    remove_tmp(tmp)
+    let opened: Result<std.os.Fd, std.sys.IoError> = try std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(tmp),
+        std.sys.OpenHow.ReadWriteCreateNew,
+        0o600u32,
+    )
+    let fd: std.os.Fd = match opened {
+        .Ok(v) => v,
+        .Err(err) => {
+            return .Err(sangria_error(
+                500u16,
+                "internal",
+                "Cannot open aria2 configuration temp file: $err",
+            ))
+        },
+    }
+    let bytes: Vec<u8> = std.bytes.of_str(content)
+    let written: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.write_all(fd, bytes.view_of())?
+        std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+    }
+    let closed: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+    match written {
+        .Ok(()) => (),
+        .Err(err) => {
+            remove_tmp(tmp)
+            return .Err(sangria_error(
+                500u16,
+                "internal",
+                "Cannot write aria2 configuration: $err",
+            ))
+        },
+    }
+    match closed {
+        .Ok(()) => (),
+        .Err(err) => {
+            remove_tmp(tmp)
+            return .Err(sangria_error(
+                500u16,
+                "internal",
+                "Cannot close aria2 configuration: $err",
+            ))
+        },
+    }
+    let renamed: Result<(), std.sys.IoError> = try std.sys.Fs.rename(tmp, path)
+    match renamed {
+        .Ok(()) => .Ok(()),
+        .Err(err) => {
+            remove_tmp(tmp)
+            .Err(sangria_error(
+                500u16,
+                "internal",
+                "Cannot replace aria2 configuration: $err",
+            ))
+        },
+    }
+}
+
+priv struct SupState {
+    info: EngineInfo,
+    handle: Option<u64>,
+    next_start_ms: u64,
+    probe_started_ms: u64,
+    backoff_attempt: u64,
+    had_restart: bool,
+    unavailable_logged: bool,
+    permanent: bool,
+    stopped: bool,
+}
+
+priv fn backoff_ms(attempt: u64) -> u64 {
+    let steps: u64 = if attempt > 5u64 { 5u64 } else { attempt }
+    let delay: u64 = 1000u64
+    loop (i: u64 = 0u64) {
+        if i >= steps {
+            break
+        }
+        delay = std.u64.saturating_mul(delay, 2u64)
+        if delay > 30_000u64 {
+            delay = 30_000u64
+        }
+        continue(i + 1u64)
+    }
+    if delay > 30_000u64 { 30_000u64 } else { delay }
+}
+
+priv fn schedule_backoff(mut st: SupState, now_ms: u64) {
+    let delay: u64 = backoff_ms(st.backoff_attempt)
+    st.backoff_attempt = std.u64.saturating_add(st.backoff_attempt, 1u64)
+    st.next_start_ms = std.u64.saturating_add(now_ms, delay)
+}
+
+priv fn enter_restart(mut st: SupState, now_ms: u64) {
+    st.handle = .None
+    st.had_restart = true
+    st.info = EngineInfo { state: "restarting", version: .None }
+    schedule_backoff(mut st, now_ms)
+}
+
+priv fn ignore_unit(res: Result<(), SangriaError>) {
+    match res {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+priv fn log_version_too_old(version: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(
+        "sangria: aria2 $version is not supported; version 1.36.0 or newer is required.",
+    )
+}
+
+priv fn try_start_engine(
+    cfg: Config,
+    default_dir: str,
+    secret_box: std.sync.Shared<std.sync.Mutex<str>>,
+    mut st: SupState,
+    now_ms: u64,
+) needs { Aria2Proc, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Stdio } {
+    let secret_res: Result<str, SangriaError> = generate_secret()
+    let secret: str = match secret_res {
+        .Ok(v) => v,
+        .Err(err) => {
+            std.sys.Stdio.eprintln(
+                "sangria: cannot generate engine secret: ${err.message}",
+            )
+            schedule_backoff(mut st, now_ms)
+            return
+        },
+    }
+    std.sync.Shared.with_mutex<str, ()>(secret_box, |mut current: str| {
+        current = secret.clone()
+    })
+    let conf_path: str = std.path.join(cfg.data_dir, "aria2.conf")
+    let session_path: str = std.path.join(cfg.data_dir, "aria2.session")
+    let has_session: bool = std.sys.Fs.exists(session_path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    let content: str = render_aria2_config(cfg, default_dir, secret, has_session)
+    let write_res: Result<(), SangriaError> = write_aria2_conf(conf_path, content)
+    match write_res {
+        .Ok(()) => (),
+        .Err(err) => {
+            std.sys.Stdio.eprintln(
+                "sangria: cannot write aria2 configuration: ${err.message}",
+            )
+            schedule_backoff(mut st, now_ms)
+            return
+        },
+    }
+    let parent_pid: u32 = std.sys.Process.pid()
+    let spawn_res: Result<u64, SangriaError> =
+        try Aria2Proc.spawn(cfg.aria2_path, conf_path, parent_pid)
+    match spawn_res {
+        .Ok(handle) => {
+            st.handle = .Some(handle)
+            st.probe_started_ms = now_ms
+            st.unavailable_logged = false
+            st.info = EngineInfo {
+                state: if st.had_restart { "restarting" } else { "starting" },
+                version: .None,
+            }
+        },
+        .Err(err) => {
+            if err.code == "not_found" {
+                st.handle = .None
+                st.permanent = false
+                st.info = EngineInfo { state: "unavailable", version: .None }
+                st.next_start_ms = std.u64.saturating_add(now_ms, 30_000u64)
+                if !st.unavailable_logged {
+                    st.unavailable_logged = true
+                    std.sys.Stdio.eprintln(
+                        "sangria: aria2c was not found; download engine unavailable.",
+                    )
+                }
+            } else {
+                std.sys.Stdio.eprintln(
+                    "sangria: cannot start download engine: ${err.message}",
+                )
+                st.handle = .None
+                st.info = EngineInfo {
+                    state: if st.had_restart { "restarting" } else { "starting" },
+                    version: .None,
+                }
+                schedule_backoff(mut st, now_ms)
+            }
+        },
+    }
+}
+
+priv fn proc_is_alive(handle: u64) -> bool needs { Aria2Proc } {
+    Aria2Proc.is_alive(handle)
+}
+
+priv fn proc_kill(handle: u64) needs { Aria2Proc } {
+    Aria2Proc.kill(handle)
+}
+
+priv fn proc_wait_exit(handle: u64, timeout_ms: u64) -> bool needs { Aria2Proc } {
+    Aria2Proc.wait_exit(handle, timeout_ms)
+}
+
+priv fn aria2_get_version() -> Result<str, SangriaError> needs { Aria2 } {
+    try Aria2.version()
+}
+
+priv fn aria2_save_session() -> Result<(), SangriaError> needs { Aria2 } {
+    try Aria2.save_session()
+}
+
+priv fn aria2_shutdown() -> Result<(), SangriaError> needs { Aria2 } {
+    try Aria2.shutdown()
+}
+
+pub layer Supervisor.Process(
+    cfg: Config,
+    default_dir: str,
+    secret_box: std.sync.Shared<std.sync.Mutex<str>>,
+): Supervisor needs {
+    Aria2,
+    Aria2Proc,
+    std.sys.Fs,
+    std.sys.Random,
+    std.sys.Process,
+    std.sys.Stdio,
+} {
+    let sup: std.sync.Shared<std.sync.Mutex<SupState>> =
+        std.sync.Shared.new_mutex<SupState>(SupState {
+            info: EngineInfo { state: "starting", version: .None },
+            handle: .None,
+            next_start_ms: 0u64,
+            probe_started_ms: 0u64,
+            backoff_attempt: 0u64,
+            had_restart: false,
+            unavailable_logged: false,
+            permanent: false,
+            stopped: false,
+        })
+
+    fn state() -> EngineInfo {
+        std.sync.Shared.with_mutex<SupState, EngineInfo>(
+            sup,
+            |mut st: SupState| -> EngineInfo { st.info.clone() },
+        )
+    }
+
+    fn tick(now_ms: u64) -> EngineInfo {
+        std.sync.Shared.with_mutex<SupState, EngineInfo>(
+            sup,
+            |mut st: SupState| -> EngineInfo {
+                if st.stopped {
+                    return st.info.clone()
+                }
+                let cur: str = st.info.state.clone()
+                if cur == "running" {
+                    match st.handle {
+                        .Some(handle) => {
+                            if !proc_is_alive(handle) {
+                                proc_kill(handle)
+                                enter_restart(mut st, now_ms)
+                            }
+                        },
+                        .None => enter_restart(mut st, now_ms),
+                    }
+                    return st.info.clone()
+                }
+                if cur == "unavailable" {
+                    if st.permanent {
+                        return st.info.clone()
+                    }
+                    if st.handle.is_none() && now_ms >= st.next_start_ms {
+                        try_start_engine(
+                            cfg,
+                            default_dir,
+                            secret_box,
+                            mut st,
+                            now_ms,
+                        )
+                    }
+                    return st.info.clone()
+                }
+                if st.handle.is_none() {
+                    if now_ms >= st.next_start_ms {
+                        try_start_engine(
+                            cfg,
+                            default_dir,
+                            secret_box,
+                            mut st,
+                            now_ms,
+                        )
+                    }
+                    return st.info.clone()
+                }
+                let handle: u64 = match st.handle {
+                    .Some(h) => h,
+                    .None => return st.info.clone(),
+                }
+                if !proc_is_alive(handle) {
+                    proc_kill(handle)
+                    enter_restart(mut st, now_ms)
+                    return st.info.clone()
+                }
+                let version_res: Result<str, SangriaError> = aria2_get_version()
+                match version_res {
+                    .Ok(version) => {
+                        if aria2_version_supported(version) {
+                            st.info = EngineInfo {
+                                state: "running",
+                                version: .Some(version),
+                            }
+                            st.backoff_attempt = 0u64
+                            st.unavailable_logged = false
+                        } else {
+                            proc_kill(handle)
+                            st.handle = .None
+                            st.permanent = true
+                            st.info = EngineInfo {
+                                state: "unavailable",
+                                version: .Some(version.clone()),
+                            }
+                            log_version_too_old(version)
+                        }
+                    },
+                    .Err(_) => {
+                        let deadline: u64 =
+                            std.u64.saturating_add(st.probe_started_ms, 10_000u64)
+                        if now_ms >= deadline {
+                            proc_kill(handle)
+                            enter_restart(mut st, now_ms)
+                        }
+                    },
+                }
+                st.info.clone()
+            },
+        )
+    }
+
+    fn stop() {
+        std.sync.Shared.with_mutex<SupState, ()>(sup, |mut st: SupState| {
+            st.stopped = true
+            match st.handle {
+                .Some(handle) => {
+                    if proc_is_alive(handle) {
+                        ignore_unit(aria2_save_session())
+                        ignore_unit(aria2_shutdown())
+                        let exited: bool = proc_wait_exit(handle, 5000u64)
+                        if !exited {
+                            proc_kill(handle)
+                        }
+                    }
+                    st.handle = .None
+                },
+                .None => (),
+            }
+        })
+    }
+}

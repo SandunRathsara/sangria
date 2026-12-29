@@ -482,3 +482,9 @@ disk after fallback: dir_a empty; dir_b has iso + iso.aria2
 - **Lint findings fail the gate (T-04, T-07):** `blood lint` exits non-zero on `lint[unwired_export]` when a public helper is only called by tests, and on `lint[unmarked_copy]` for a plain value struct without `@derive(Copy)`. `daemon/blood-lint.json` temporarily sets `{"allow": ["unwired_export"]}` during Phase 1 (before T-29 wires all modules into `main.blood`, when it will be re-enabled); still keep test-only helpers `priv` and derive `Copy` on value-only structs.
 - **`http.serve_exchange_on` requires `WorkerLane` and `PipeLane` (T-01):** Even when not using worker/pipe outcomes, provide `http.WorkerLane.None, http.PipeLane.None` around `serve_exchange_on`.
 - **Reading `Shared<Mutex<T>>` (T-01):** Use `std.sync.Shared.with_mutex<T, R>(s, |mut st: T| { ... })` (two explicit type arguments), not `s.with<R>`.
+- **Service calls inside a `Shared.with_mutex` closure in a layer operation (T-15):**
+  Blood `0.0.26` rejects the layer with `unsupported construct: unsigned_dep`
+  when a layer operation's `with_mutex` closure calls another service directly
+  (e.g. `Aria2.version()`, `Aria2Proc.kill()`). Cause: the closure does not
+  inherit the enclosing layer's `needs` services. Fix: wrap each call in a
+  top-level `priv fn ... needs { Service }` helper and call that helper from the closure.
