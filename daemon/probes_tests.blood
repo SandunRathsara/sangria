@@ -1,0 +1,576 @@
+namespace sangria
+
+priv fn probe_test_count_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+    id: u64,
+    status: str,
+) -> u64 {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, u64>(
+        log,
+        |mut items: Vec<SseEvent>| -> u64 {
+            let count: u64 = 0u64
+            for item in items {
+                let event: SseEvent = item.clone()
+                match event {
+                    SseEvent.Probe(probe) => {
+                        if probe.id == id && probe.status == status {
+                            count = count + 1u64
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            count
+        },
+    )
+}
+
+priv fn probe_test_count_removed(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+    id: u64,
+) -> u64 {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, u64>(
+        log,
+        |mut items: Vec<SseEvent>| -> u64 {
+            let count: u64 = 0u64
+            for item in items {
+                let event: SseEvent = item.clone()
+                match event {
+                    SseEvent.ProbeRemoved(removed_id) => {
+                        if removed_id == id {
+                            count = count + 1u64
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            count
+        },
+    )
+}
+
+priv fn probe_test_last_options(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+) -> Vec<Aria2Option> {
+    std.sync.Shared.with_mutex<FakeAria2State, Vec<Aria2Option>>(
+        state,
+        |mut st: FakeAria2State| -> Vec<Aria2Option> {
+            st.last_options.clone()
+        },
+    )
+}
+
+priv fn probe_test_option(
+    options: Vec<Aria2Option>,
+    key: str,
+    value: str,
+) -> bool {
+    for option in options {
+        if option.key == key && option.value == value {
+            return true
+        }
+    }
+    false
+}
+
+test "create_http_probe_completes_with_size_and_filename" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let response: CreateProbesResponse = Probes.create(
+                    "https://example.test/release.tar.gz\n",
+                    1000u64,
+                )?
+                assert response.rejected.is_empty()
+                assert response.probes.len() == 1u64
+                let created: Probe = response.probes.get(0u64)?
+                assert created.id == 1u64
+                assert created.status == "probing"
+                assert created.kind == "http"
+                assert created.source == "https://example.test/release.tar.gz"
+                assert created.host == .Some("example.test")
+                assert created.name == "release.tar.gz"
+                assert created.total_bytes == .None
+                assert created.file_count == 1u64
+                assert created.files.is_empty()
+                assert created.peers == .None
+                assert created.started_at_ms == 1000u64
+                assert created.error == .None
+                assert created.duplicate_of == .None
+
+                let options: Vec<Aria2Option> = probe_test_last_options(fake_state)
+                assert probe_test_option(options, "dry-run", "true")
+                assert probe_test_option(options, "dir", "/data/probe")
+                assert probe_test_option(options, "max-tries", "2")
+                assert probe_test_option(options, "timeout", "10")
+                assert probe_test_option(
+                    options,
+                    "connect-timeout",
+                    "10",
+                )
+
+                fake_aria2_complete(
+                    fake_state,
+                    "gid-1",
+                    4096u64,
+                    "/data/probe/release.tar.gz",
+                )
+                let jobs: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs, 2000u64)
+
+                let ready: Probe = Probes.get(1u64)?
+                assert ready.status == "ready"
+                assert ready.total_bytes == .Some(4096u64)
+                assert ready.name == "release.tar.gz"
+                assert ready.error == .None
+                assert ready.file_count == 1u64
+                assert ready.files.is_empty()
+
+                let calls: Vec<str> = fake_aria2_calls(fake_state)
+                assert calls.contains("remove_result")
+                assert fake_aria2_get_job(fake_state, "gid-1").is_none()
+                assert probe_test_count_events(ev_log, 1u64, "ready") == 1u64
+                assert probe_test_count_events(ev_log, 1u64, "probing") == 1u64
+            }
+        }
+    }
+}
+
+test "http_probe_zero_length_maps_to_unknown_size" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let response: CreateProbesResponse = Probes.create(
+                    "https://example.test/files/archive.zip\n",
+                    500u64,
+                )?
+                assert response.probes.len() == 1u64
+                let created: Probe = response.probes.get(0u64)?
+                assert created.name == "archive.zip"
+                assert created.total_bytes == .None
+
+                fake_aria2_complete(fake_state, "gid-1", 0u64, "")
+                let jobs: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs, 1000u64)
+
+                let ready: Probe = Probes.get(1u64)?
+                assert ready.status == "ready"
+                assert ready.total_bytes == .None
+                assert ready.name == "archive.zip"
+                assert ready.error == .None
+            }
+        }
+    }
+}
+
+test "http_probe_20s_timeout_fails_with_probe_timeout" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let response: CreateProbesResponse = Probes.create(
+                    "https://example.test/slow.iso\n",
+                    1000u64,
+                )?
+                assert response.probes.len() == 1u64
+
+                let jobs1: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs1, 20999u64)
+                let still_probing: Probe = Probes.get(1u64)?
+                assert still_probing.status == "probing"
+                assert still_probing.error == .None
+                assert fake_aria2_get_job(fake_state, "gid-1").is_some()
+
+                let jobs2: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs2, 21000u64)
+                let failed: Probe = Probes.get(1u64)?
+                assert failed.status == "failed"
+                match failed.error {
+                    .Some(err) => {
+                        assert err.code == "probe_timeout"
+                        assert err.message ==
+                            "The preview took longer than 20 seconds."
+                        assert err.aria2_code == .None
+                    },
+                    .None => assert false,
+                }
+                assert fake_aria2_get_job(fake_state, "gid-1").is_none()
+                let calls: Vec<str> = fake_aria2_calls(fake_state)
+                assert calls.contains("remove")
+                assert calls.contains("remove_result")
+                assert probe_test_count_events(ev_log, 1u64, "failed") == 1u64
+            }
+        }
+    }
+}
+
+test "http_probe_aria2_error_and_retry" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let response: CreateProbesResponse = Probes.create(
+                    "https://example.test/missing.zip\n",
+                    1000u64,
+                )?
+                assert response.probes.len() == 1u64
+
+                fake_aria2_fail(
+                    fake_state,
+                    "gid-1",
+                    3i64,
+                    "Resource not found.",
+                )
+                let jobs1: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs1, 2000u64)
+                let failed: Probe = Probes.get(1u64)?
+                assert failed.status == "failed"
+                assert failed.name == "missing.zip"
+                match failed.error {
+                    .Some(err) => {
+                        assert err.code == "not_found"
+                        assert err.aria2_code == .Some(3i64)
+                    },
+                    .None => assert false,
+                }
+                assert fake_aria2_get_job(fake_state, "gid-1").is_none()
+
+                let retried: Probe = Probes.retry(1u64, 3000u64)?
+                assert retried.status == "probing"
+                assert retried.error == .None
+                assert retried.started_at_ms == 3000u64
+                assert fake_aria2_get_job(fake_state, "gid-2").is_some()
+                assert probe_test_count_events(ev_log, 1u64, "failed") == 1u64
+                assert probe_test_count_events(ev_log, 1u64, "probing") == 2u64
+
+                fake_aria2_complete(
+                    fake_state,
+                    "gid-2",
+                    2048u64,
+                    "/data/probe/missing.zip",
+                )
+                let jobs2: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs2, 4000u64)
+                let ready: Probe = Probes.get(1u64)?
+                assert ready.status == "ready"
+                assert ready.total_bytes == .Some(2048u64)
+                assert ready.name == "missing.zip"
+
+                let retry_ready: Result<Probe, SangriaError> =
+                    try Probes.retry(1u64, 5000u64)
+                match retry_ready {
+                    .Ok(_) => assert false,
+                    .Err(err) => {
+                        assert err.status == 409u16
+                        assert err.code == "probe_not_failed"
+                    },
+                }
+            }
+        }
+    }
+}
+
+test "duplicate_detection_batch_rejections_cancel_take_and_30m_expiry" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active_list: Vec<ActiveSource> = [
+        ActiveSource {
+            download_id: 42u64,
+            source: "https://example.test/a.zip",
+        },
+    ]
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>(active_list)
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let text: str =
+                    "https://example.test/a.zip\n\nnot a link\nhttps://example.test/a.zip\nfile:///etc/passwd\nftp://example.test/b.bin\n"
+                let response: CreateProbesResponse = Probes.create(text, 1000u64)?
+                assert response.probes.len() == 2u64
+                assert response.rejected.len() == 2u64
+
+                let rejected0: RejectedLink = response.rejected.get(0u64)?
+                assert rejected0.line == 3u64
+                assert rejected0.text == "not a link"
+                assert rejected0.reason == "not_a_link"
+                let rejected1: RejectedLink = response.rejected.get(1u64)?
+                assert rejected1.line == 5u64
+                assert rejected1.text == "file:///etc/passwd"
+                assert rejected1.reason == "unsupported_scheme"
+
+                let a_probe: Probe = response.probes.get(0u64)?
+                assert a_probe.id == 1u64
+                assert a_probe.kind == "http"
+                assert a_probe.duplicate_of == .Some(42u64)
+                let b_probe: Probe = response.probes.get(1u64)?
+                assert b_probe.id == 2u64
+                assert b_probe.kind == "ftp"
+                assert b_probe.duplicate_of == .None
+                assert Probes.list().len() == 2u64
+
+                // Cancel is idempotent for unknown IDs and removes a known one.
+                Probes.cancel(999u64)
+                assert probe_test_count_removed(ev_log, 999u64) == 0u64
+                assert Probes.list().len() == 2u64
+
+                Probes.cancel(2u64)
+                assert Probes.list().len() == 1u64
+                assert probe_test_count_removed(ev_log, 2u64) == 1u64
+                assert fake_aria2_get_job(fake_state, "gid-2").is_none()
+                Probes.cancel(2u64)
+                assert probe_test_count_removed(ev_log, 2u64) == 1u64
+                let missing: Result<Probe, SangriaError> = try Probes.get(2u64)
+                match missing {
+                    .Ok(_) => assert false,
+                    .Err(err) => {
+                        assert err.status == 404u16
+                        assert err.code == "probe_not_found"
+                    },
+                }
+
+                // Take consumes the probe, cleans the HTTP job and returns no gid.
+                let taken: TakenProbe = Probes.take(1u64)?
+                assert taken.probe.id == 1u64
+                assert taken.probe.duplicate_of == .Some(42u64)
+                assert taken.gid == .None
+                assert taken.followed_gid == .None
+                assert taken.probe_dir == "/data/probe"
+                assert Probes.list().is_empty()
+                assert probe_test_count_removed(ev_log, 1u64) == 1u64
+                assert fake_aria2_get_job(fake_state, "gid-1").is_none()
+                let taken_missing: Result<TakenProbe, SangriaError> =
+                    try Probes.take(1u64)
+                match taken_missing {
+                    .Ok(_) => assert false,
+                    .Err(err) => {
+                        assert err.status == 404u16
+                        assert err.code == "probe_not_found"
+                    },
+                }
+
+                // Automatic expiry after 30 minutes (magnet has no 20 s limit).
+                let expiring: CreateProbesResponse = Probes.create(
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Expire+Me\n",
+                    10000u64,
+                )?
+                assert expiring.probes.len() == 1u64
+                let expiring_probe: Probe = expiring.probes.get(0u64)?
+                assert expiring_probe.id == 3u64
+                assert expiring_probe.kind == "magnet"
+                assert expiring_probe.duplicate_of == .None
+                assert Probes.list().len() == 1u64
+
+                let jobs_before: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_before, 1809999u64)
+                assert Probes.list().len() == 1u64
+                assert fake_aria2_get_job(fake_state, "gid-3").is_some()
+
+                let jobs_after: Aria2AllJobs = Aria2.tell_all()?
+                Probes.tick(jobs_after, 1810000u64)
+                assert Probes.list().is_empty()
+                assert fake_aria2_get_job(fake_state, "gid-3").is_none()
+                assert probe_test_count_removed(ev_log, 3u64) == 1u64
+            }
+        }
+    }
+}
+
+test "create_magnet_probe_placeholder_uses_pause_metadata" {
+    let fake_state = fake_aria2_new()
+    let fake_layer = fake_state.share()
+    defer fake_state.release_mutex()
+    defer fake_layer.release_mutex()
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+
+    provide { Aria2.Fake(fake_layer) } {
+        provide { Events.Recorder(ev_layer) } {
+            provide {
+                Probes.Live(
+                    probes_layer,
+                    "/data/probe",
+                    "/data/Downloads",
+                    active_layer,
+                )
+            } {
+                let text: str =
+                    "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Test+Name&xl=1234\n"
+                let response: CreateProbesResponse = Probes.create(text, 700u64)?
+                assert response.probes.len() == 1u64
+                let probe: Probe = response.probes.get(0u64)?
+                assert probe.status == "probing"
+                assert probe.kind == "magnet"
+                assert probe.host == .None
+                assert probe.name == "Test Name"
+                assert probe.total_bytes == .Some(1234u64)
+                assert probe.file_count == 0u64
+                assert probe.files.is_empty()
+                assert probe.peers == .Some(0u64)
+
+                let options: Vec<Aria2Option> = probe_test_last_options(fake_state)
+                assert probe_test_option(
+                    options,
+                    "pause-metadata",
+                    "true",
+                )
+                assert probe_test_option(options, "dir", "/data/Downloads")
+                assert fake_aria2_get_job(fake_state, "gid-1").is_some()
+            }
+        }
+    }
+}
