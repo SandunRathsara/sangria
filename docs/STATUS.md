@@ -82,8 +82,8 @@
 | T-52 | Web polish gate | O | — | done | main | `bb66d8d` | `Playwright 19 passed (shell+downloads+add+previews+polish); 20 states (5 routes x mobile/desktop x dark/light) 0 a11y/overflow/CSP/console errors; Dialog scroll-lock moved to CSS class; screenshots visually verified; bundle 93.0/300 KiB; check all OK` |
 | T-60 | End-to-end harness | W | high | done | t3/e2e-test-harness | `2fafaa6` | `verify-task T-60 PASS; shellcheck scripts/e2e.sh ok; ./scripts/e2e.sh ran twice cleanly (65536B byte-verified download + delete + SIGTERM exit 0 + 0 orphan aria2c); check all OK` |
 | T-61 | End-to-end tests | W | max | in_progress | — | — | — |
-| T-62 | Packaging | W | high | in_progress | — | — | — |
-| T-63 | Installer: install and update | W* | max | pending | — | — | — |
+| T-62 | Packaging | W | high | done | t3/release-packaging-service-units | `83f48ec` | `verify-task T-62 PASS; build-release.sh + SHA256SUMS.txt OK; unpacked binary served adjacent web/ with SANGRIA_WEB_DIR unset & SIGTERM exit 0; plistlib + shellcheck OK` |
+| T-63 | Installer: install and update | W* | max | in_progress | — | — | — |
 | T-64 | Installer: uninstall and smoke test | W* | high | pending | — | — | — |
 | T-65 | CI workflow | W | high | pending | — | — | — |
 | T-66 | Release workflow | W* | high | pending | — | — | — |
