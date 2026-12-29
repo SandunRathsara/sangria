@@ -1,0 +1,58 @@
+namespace sangria
+
+// Static file serving with SPA fallback and api-contract §3.6 cache headers.
+
+priv fn static_last_segment_has_dot(raw_path: str) -> bool {
+    let b: [u8] = raw_path
+    let n: u64 = b.len
+    if n == 0u64 {
+        return false
+    }
+    let slash: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < n {
+        if b[i] == 47u8 {
+            slash = .Some(i)
+        }
+        i = i + 1u64
+    }
+    let start: u64 = match slash {
+        .Some(p) => p + 1u64,
+        .None => 0u64,
+    }
+    let j: u64 = start
+    while j < n {
+        if b[j] == 46u8 {
+            return true
+        }
+        j = j + 1u64
+    }
+    false
+}
+
+pub fn serve_static_or_spa(web_dir: str, raw_path: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    if raw_path.starts_with("/api/") {
+        return api_error_response(404u16, "not_found", "API route not found.")
+    }
+    let root: std.path.OsPath = std.path.OsPath.from_str(web_dir)
+    let cache: str = if raw_path.starts_with("/assets/") {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    }
+    let opts: http.FileOptions = http.FileOptions {
+        index: .Some("index.html"),
+        cache_control: .Some(cache),
+        symlinks: .Forbid,
+    }
+    let resp: http.Response = http.serve_file(root, raw_path, req, opts)
+    if resp.status == 404u16 && !static_last_segment_has_dot(raw_path) {
+        let fallback_opts: http.FileOptions = http.FileOptions {
+            index: .Some("index.html"),
+            cache_control: .Some("no-cache"),
+            symlinks: .Forbid,
+        }
+        return http.serve_file(root, "/index.html", req, fallback_opts)
+    }
+    resp
+}
