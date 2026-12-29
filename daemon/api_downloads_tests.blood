@@ -1,0 +1,1410 @@
+namespace sangria
+
+// T-23 HTTP handler tests: mounts §3.1–§3.3 routes through http.TestServer
+// with the request guard and security headers, backed by fake services.
+
+priv const T23_NOW_MS: u64 = 5_000u64
+
+priv const T23_ROUTE_HEALTH: u32 = 1u32
+priv const T23_ROUTE_STATE: u32 = 2u32
+priv const T23_ROUTE_PROBES_CREATE: u32 = 3u32
+priv const T23_ROUTE_PROBE_GET: u32 = 4u32
+priv const T23_ROUTE_PROBE_RETRY: u32 = 5u32
+priv const T23_ROUTE_PROBE_DELETE: u32 = 6u32
+priv const T23_ROUTE_DOWNLOADS_CREATE: u32 = 7u32
+priv const T23_ROUTE_DOWNLOADS_LIST: u32 = 8u32
+priv const T23_ROUTE_DOWNLOAD_DETAIL: u32 = 9u32
+priv const T23_ROUTE_DOWNLOAD_PAUSE: u32 = 10u32
+priv const T23_ROUTE_DOWNLOAD_RESUME: u32 = 11u32
+priv const T23_ROUTE_DOWNLOAD_RETRY: u32 = 12u32
+priv const T23_ROUTE_DOWNLOAD_DELETE: u32 = 13u32
+priv const T23_ROUTE_PAUSE_ALL: u32 = 14u32
+priv const T23_ROUTE_RESUME_ALL: u32 = 15u32
+priv const T23_ROUTE_CLEAR_FINISHED: u32 = 16u32
+
+priv fn t23_server_info() -> ServerInfo {
+    ServerInfo {
+        version: VERSION.clone(),
+        host_name: "homeserver",
+        engine: EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        },
+        push: PushInfo { enabled: false, public_key: .None },
+        home_dir: "/home/sam",
+        speed_bps: 0u64,
+        active_count: 0u64,
+        completed_total: 0u64,
+        failed_total: 0u64,
+    }
+}
+
+priv fn t23_download(id: u64, status: str, name: str) -> Download {
+    Download {
+        id,
+        kind: "http",
+        source: "https://example.test/file.bin",
+        name: name.clone(),
+        dir: "/downloads",
+        path: .Some("/downloads/file.bin"),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(4096u64),
+        completed_bytes: 1024u64,
+        speed_bps: 512u64,
+        eta_seconds: .Some(6u64),
+        connections: 4u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1001u64),
+        finished_at_ms: .None,
+    }
+}
+
+priv fn t23_detail(id: u64, status: str, name: str) -> DownloadDetail {
+    DownloadDetail {
+        id,
+        kind: "http",
+        source: "https://example.test/file.bin",
+        name: name.clone(),
+        dir: "/downloads",
+        path: .Some("/downloads/file.bin"),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(4096u64),
+        completed_bytes: 1024u64,
+        speed_bps: 512u64,
+        eta_seconds: .Some(6u64),
+        connections: 4u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1001u64),
+        finished_at_ms: .None,
+        average_speed_bps: 256u64,
+        files: [
+            DownloadFile {
+                path: "file.bin",
+                total_bytes: 4096u64,
+                completed_bytes: 1024u64,
+            },
+        ],
+    }
+}
+
+priv fn t23_probe(id: u64, status: str) -> Probe {
+    Probe {
+        id,
+        status: status.clone(),
+        kind: "http",
+        source: "https://example.test/file.bin",
+        host: .Some("example.test"),
+        name: "file.bin",
+        total_bytes: .Some(4096u64),
+        file_count: 1u64,
+        files: Vec.new<ProbeFile>(),
+        peers: .None,
+        started_at_ms: 1000u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+priv fn t23_bad_status() -> SangriaError {
+    sangria_error(
+        409u16,
+        "bad_status",
+        "Action is not allowed in the current download status.",
+    )
+}
+
+priv fn t23_probe_not_found() -> SangriaError {
+    sangria_error(404u16, "probe_not_found", "Preview not found.")
+}
+
+pub struct T23EngineState {
+    pub snapshot: StateSnapshot,
+    pub state_error: Option<SangriaError>,
+    pub history: DownloadPageResponse,
+    pub history_error: Option<SangriaError>,
+    pub downloads: Vec<Download>,
+    pub details: Vec<DownloadDetail>,
+    pub start_download: Download,
+    pub start_error: Option<SangriaError>,
+    pub pause_all_affected: u64,
+    pub resume_all_affected: u64,
+    pub clear_finished_affected: u64,
+    pub last_create: Option<StartDownloadRequest>,
+    pub last_create_now_ms: u64,
+    pub last_before_id: Option<u64>,
+    pub last_limit: u64,
+    pub history_calls: u64,
+    pub last_action_id: u64,
+    pub last_action_now_ms: u64,
+    pub last_remove_id: u64,
+    pub last_remove_delete_files: bool,
+    pub remove_calls: u64,
+    pub pause_all_now_ms: u64,
+    pub resume_all_now_ms: u64,
+}
+
+pub fn t23_engine_state_new() -> std.sync.Shared<std.sync.Mutex<T23EngineState>> {
+    std.sync.Shared.new_mutex<T23EngineState>(T23EngineState {
+        snapshot: StateSnapshot {
+            server: t23_server_info(),
+            downloads: Vec.new<Download>(),
+            locations: Vec.new<Location>(),
+            probes: Vec.new<Probe>(),
+        },
+        state_error: .None,
+        history: DownloadPageResponse {
+            downloads: Vec.new<Download>(),
+            has_more: false,
+        },
+        history_error: .None,
+        downloads: Vec.new<Download>(),
+        details: Vec.new<DownloadDetail>(),
+        start_download: t23_download(42u64, "queued", "started.bin"),
+        start_error: .None,
+        pause_all_affected: 0u64,
+        resume_all_affected: 0u64,
+        clear_finished_affected: 0u64,
+        last_create: .None,
+        last_create_now_ms: 0u64,
+        last_before_id: .None,
+        last_limit: 0u64,
+        history_calls: 0u64,
+        last_action_id: 0u64,
+        last_action_now_ms: 0u64,
+        last_remove_id: 0u64,
+        last_remove_delete_files: false,
+        remove_calls: 0u64,
+        pause_all_now_ms: 0u64,
+        resume_all_now_ms: 0u64,
+    })
+}
+
+priv fn t23_set_start_error(
+    state: std.sync.Shared<std.sync.Mutex<T23EngineState>>,
+    err: SangriaError,
+) {
+    std.sync.Shared.with_mutex<T23EngineState, ()>(
+        state,
+        |mut st: T23EngineState| {
+            st.start_error = .Some(err.clone())
+        },
+    )
+}
+
+priv fn t23_apply_action_locked(
+    mut st: T23EngineState,
+    id: u64,
+    now_ms: u64,
+    action: str,
+) -> Result<Download, SangriaError> {
+    st.last_action_id = id
+    st.last_action_now_ms = now_ms
+    let outcome: Option<Result<Download, SangriaError>> = .None
+    for dl in mut st.downloads {
+        if dl.id == id {
+            if action == "pause" {
+                if dl.status == "queued"
+                    || dl.status == "preparing"
+                    || dl.status == "downloading"
+                {
+                    dl.status = "paused"
+                    dl.speed_bps = 0u64
+                    outcome = .Some(.Ok(dl.clone()))
+                } else {
+                    outcome = .Some(.Err(t23_bad_status()))
+                }
+            } else if action == "resume" {
+                if dl.status == "paused" {
+                    dl.status = "queued"
+                    outcome = .Some(.Ok(dl.clone()))
+                } else {
+                    outcome = .Some(.Err(t23_bad_status()))
+                }
+            } else {
+                if dl.status == "failed" {
+                    dl.status = "queued"
+                    dl.error = .None
+                    dl.finished_at_ms = .None
+                    dl.speed_bps = 0u64
+                    outcome = .Some(.Ok(dl.clone()))
+                } else {
+                    outcome = .Some(.Err(t23_bad_status()))
+                }
+            }
+        }
+    }
+    match outcome {
+        .Some(result) => result,
+        .None => .Err(sangria_error(
+            404u16,
+            "download_not_found",
+            "Download $id was not found.",
+        )),
+    }
+}
+
+priv fn t23_remove_locked(
+    mut st: T23EngineState,
+    id: u64,
+    delete_files: bool,
+) -> Result<(), SangriaError> {
+    let idx: u64 = 0u64
+    let found: bool = false
+    while idx < st.downloads.len() && !found {
+        match st.downloads.get_view(idx) {
+            .Some(dl) => {
+                if dl.id == id {
+                    found = true
+                } else {
+                    idx = idx + 1u64
+                }
+            },
+            .None => idx = idx + 1u64,
+        }
+    }
+    if !found {
+        return .Err(sangria_error(
+            404u16,
+            "download_not_found",
+            "Download $id was not found.",
+        ))
+    }
+    let _ = st.downloads.try_remove(idx)
+    st.last_remove_id = id
+    st.last_remove_delete_files = delete_files
+    st.remove_calls = std.u64.saturating_add(st.remove_calls, 1u64)
+    .Ok(())
+}
+
+priv layer Engine.T23Fake(
+    state: std.sync.Shared<std.sync.Mutex<T23EngineState>>,
+): Engine {
+    fn state() -> StateSnapshot fails { SangriaError } {
+        let res: Result<StateSnapshot, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<StateSnapshot, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<StateSnapshot, SangriaError> {
+                    match st.state_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => .Ok(st.snapshot.clone()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn list_history(
+        before_id: Option<u64>,
+        limit: u64,
+    ) -> DownloadPageResponse fails { SangriaError } {
+        let res: Result<DownloadPageResponse, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<DownloadPageResponse, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<DownloadPageResponse, SangriaError> {
+                    st.last_before_id = before_id
+                    st.last_limit = limit
+                    st.history_calls = std.u64.saturating_add(st.history_calls, 1u64)
+                    match st.history_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => .Ok(st.history.clone()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn detail(id: u64) -> DownloadDetail fails { SangriaError } {
+        let res: Result<DownloadDetail, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<DownloadDetail, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<DownloadDetail, SangriaError> {
+                    let found: Option<DownloadDetail> = .None
+                    for item in st.details {
+                        if item.id == id {
+                            found = .Some(item.clone())
+                        }
+                    }
+                    match found {
+                        .Some(detail) => .Ok(detail),
+                        .None => .Err(sangria_error(
+                            404u16,
+                            "download_not_found",
+                            "Download $id was not found.",
+                        )),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn start(req: StartDownloadRequest, now_ms: u64) -> Download fails { SangriaError } {
+        let res: Result<Download, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<Download, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<Download, SangriaError> {
+                    st.last_create = .Some(req.clone())
+                    st.last_create_now_ms = now_ms
+                    match st.start_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => .Ok(st.start_download.clone()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn pause(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        let res: Result<Download, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<Download, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<Download, SangriaError> {
+                    t23_apply_action_locked(mut st, id, now_ms, "pause")
+                },
+            )
+        res?
+    }
+
+    fn resume(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        let res: Result<Download, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<Download, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<Download, SangriaError> {
+                    t23_apply_action_locked(mut st, id, now_ms, "resume")
+                },
+            )
+        res?
+    }
+
+    fn retry(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        let res: Result<Download, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<Download, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<Download, SangriaError> {
+                    t23_apply_action_locked(mut st, id, now_ms, "retry")
+                },
+            )
+        res?
+    }
+
+    fn remove(id: u64, delete_files: bool) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<(), SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<(), SangriaError> {
+                    t23_remove_locked(mut st, id, delete_files)
+                },
+            )
+        res?
+    }
+
+    fn pause_all(now_ms: u64) -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<u64, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<u64, SangriaError> {
+                    st.pause_all_now_ms = now_ms
+                    .Ok(st.pause_all_affected)
+                },
+            )
+        res?
+    }
+
+    fn resume_all(now_ms: u64) -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<u64, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<u64, SangriaError> {
+                    st.resume_all_now_ms = now_ms
+                    .Ok(st.resume_all_affected)
+                },
+            )
+        res?
+    }
+
+    fn clear_finished() -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23EngineState,
+                Result<u64, SangriaError>,
+            >(
+                state,
+                |mut st: T23EngineState| -> Result<u64, SangriaError> {
+                    .Ok(st.clear_finished_affected)
+                },
+            )
+        res?
+    }
+
+    fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
+
+    fn recover(_now_ms: u64) fails { SangriaError } {}
+}
+
+pub struct T23ProbesState {
+    pub probes: Vec<Probe>,
+    pub create_response: CreateProbesResponse,
+    pub create_error: Option<SangriaError>,
+    pub last_create_text: str,
+    pub last_create_now_ms: u64,
+    pub last_retry_now_ms: u64,
+    pub cancelled: Vec<u64>,
+}
+
+pub fn t23_probes_state_new() -> std.sync.Shared<std.sync.Mutex<T23ProbesState>> {
+    std.sync.Shared.new_mutex<T23ProbesState>(T23ProbesState {
+        probes: Vec.new<Probe>(),
+        create_response: CreateProbesResponse {
+            probes: Vec.new<Probe>(),
+            rejected: Vec.new<RejectedLink>(),
+        },
+        create_error: .None,
+        last_create_text: "",
+        last_create_now_ms: 0u64,
+        last_retry_now_ms: 0u64,
+        cancelled: Vec.new<u64>(),
+    })
+}
+
+priv layer Probes.T23Fake(
+    state: std.sync.Shared<std.sync.Mutex<T23ProbesState>>,
+): Probes {
+    fn list() -> Vec<Probe> {
+        std.sync.Shared.with_mutex<T23ProbesState, Vec<Probe>>(
+            state,
+            |mut st: T23ProbesState| -> Vec<Probe> {
+                let out: Vec<Probe> = Vec.new<Probe>()
+                for item in st.probes {
+                    out.push(item.clone())
+                }
+                out
+            },
+        )
+    }
+
+    fn create(text: str, now_ms: u64) -> CreateProbesResponse fails { SangriaError } {
+        let res: Result<CreateProbesResponse, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23ProbesState,
+                Result<CreateProbesResponse, SangriaError>,
+            >(
+                state,
+                |mut st: T23ProbesState| -> Result<CreateProbesResponse, SangriaError> {
+                    st.last_create_text = text.clone()
+                    st.last_create_now_ms = now_ms
+                    match st.create_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => .Ok(st.create_response.clone()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn get(id: u64) -> Probe fails { SangriaError } {
+        let res: Result<Probe, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23ProbesState,
+                Result<Probe, SangriaError>,
+            >(
+                state,
+                |mut st: T23ProbesState| -> Result<Probe, SangriaError> {
+                    let found: Option<Probe> = .None
+                    for item in st.probes {
+                        if item.id == id {
+                            found = .Some(item.clone())
+                        }
+                    }
+                    match found {
+                        .Some(probe) => .Ok(probe),
+                        .None => .Err(t23_probe_not_found()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn retry(id: u64, now_ms: u64) -> Probe fails { SangriaError } {
+        let res: Result<Probe, SangriaError> =
+            std.sync.Shared.with_mutex<
+                T23ProbesState,
+                Result<Probe, SangriaError>,
+            >(
+                state,
+                |mut st: T23ProbesState| -> Result<Probe, SangriaError> {
+                    st.last_retry_now_ms = now_ms
+                    let outcome: Option<Result<Probe, SangriaError>> = .None
+                    for probe in mut st.probes {
+                        if probe.id == id {
+                            if probe.status != "failed" {
+                                outcome = .Some(.Err(sangria_error(
+                                    409u16,
+                                    "probe_not_failed",
+                                    "Only failed previews can be retried.",
+                                )))
+                            } else {
+                                probe.status = "probing"
+                                probe.error = .None
+                                probe.started_at_ms = now_ms
+                                outcome = .Some(.Ok(probe.clone()))
+                            }
+                        }
+                    }
+                    match outcome {
+                        .Some(result) => result,
+                        .None => .Err(t23_probe_not_found()),
+                    }
+                },
+            )
+        res?
+    }
+
+    fn cancel(id: u64) {
+        std.sync.Shared.with_mutex<T23ProbesState, ()>(
+            state,
+            |mut st: T23ProbesState| {
+                st.cancelled.push(id)
+                let idx: u64 = 0u64
+                let found: bool = false
+                while idx < st.probes.len() && !found {
+                    match st.probes.get_view(idx) {
+                        .Some(probe) => {
+                            if probe.id == id {
+                                found = true
+                            } else {
+                                idx = idx + 1u64
+                            }
+                        },
+                        .None => idx = idx + 1u64,
+                    }
+                }
+                if found {
+                    let _ = st.probes.try_remove(idx)
+                }
+            },
+        )
+    }
+
+    fn take(_id: u64) -> TakenProbe fails { SangriaError } {
+        fail sangria_error(
+            500u16,
+            "internal",
+            "Not implemented in T-23 test stub.",
+        )
+    }
+
+    fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
+}
+
+priv layer T23Exchange: http.Exchange needs {
+    Engine,
+    Probes,
+    Supervisor,
+    http.SseHub,
+    std.sys.Stdio,
+} {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/health", T23_ROUTE_HEALTH)?
+        b.add(http.Method.Get, "/api/state", T23_ROUTE_STATE)?
+        b.add(http.Method.Post, "/api/probes", T23_ROUTE_PROBES_CREATE)?
+        b.add(http.Method.Get, "/api/probes/{id}", T23_ROUTE_PROBE_GET)?
+        b.add(http.Method.Post, "/api/probes/{id}/retry", T23_ROUTE_PROBE_RETRY)?
+        b.add(http.Method.Delete, "/api/probes/{id}", T23_ROUTE_PROBE_DELETE)?
+        b.add(http.Method.Post, "/api/downloads", T23_ROUTE_DOWNLOADS_CREATE)?
+        b.add(http.Method.Get, "/api/downloads", T23_ROUTE_DOWNLOADS_LIST)?
+        b.add(http.Method.Get, "/api/downloads/{id}", T23_ROUTE_DOWNLOAD_DETAIL)?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/{id}/pause",
+            T23_ROUTE_DOWNLOAD_PAUSE,
+        )?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/{id}/resume",
+            T23_ROUTE_DOWNLOAD_RESUME,
+        )?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/{id}/retry",
+            T23_ROUTE_DOWNLOAD_RETRY,
+        )?
+        b.add(
+            http.Method.Delete,
+            "/api/downloads/{id}",
+            T23_ROUTE_DOWNLOAD_DELETE,
+        )?
+        b.add(http.Method.Post, "/api/downloads/pause-all", T23_ROUTE_PAUSE_ALL)?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/resume-all",
+            T23_ROUTE_RESUME_ALL,
+        )?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/clear-finished",
+            T23_ROUTE_CLEAR_FINISHED,
+        )?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let extra_allowed_hosts: Vec<str> = []
+        check_request_guard(req, extra_allowed_hosts)
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        apply_security_headers(mut head)
+    }
+
+    fn handle(
+        _meta: http.RequestMeta,
+        mut req: http.Request,
+        _body: http.CompletedBody,
+    ) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            return http.Outcome.Reply(resp)
+        }
+        if req.route_id == T23_ROUTE_HEALTH {
+            return http.Outcome.Reply(handle_health())
+        }
+        if req.route_id == T23_ROUTE_STATE {
+            return http.Outcome.Reply(handle_state())
+        }
+        if req.route_id == T23_ROUTE_PROBES_CREATE {
+            return http.Outcome.Reply(handle_probes_create(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_PROBE_GET {
+            return http.Outcome.Reply(handle_probe_get(req))
+        }
+        if req.route_id == T23_ROUTE_PROBE_RETRY {
+            return http.Outcome.Reply(handle_probe_retry(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_PROBE_DELETE {
+            return http.Outcome.Reply(handle_probe_delete(req))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOADS_CREATE {
+            return http.Outcome.Reply(handle_downloads_create(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOADS_LIST {
+            return http.Outcome.Reply(handle_downloads_list(req))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_DETAIL {
+            return http.Outcome.Reply(handle_download_detail(req))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_PAUSE {
+            return http.Outcome.Reply(handle_download_pause(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_RESUME {
+            return http.Outcome.Reply(handle_download_resume(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_RETRY {
+            return http.Outcome.Reply(handle_download_retry(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_DELETE {
+            return http.Outcome.Reply(handle_download_delete(req))
+        }
+        if req.route_id == T23_ROUTE_PAUSE_ALL {
+            return http.Outcome.Reply(handle_downloads_pause_all(T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_RESUME_ALL {
+            return http.Outcome.Reply(handle_downloads_resume_all(T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_CLEAR_FINISHED {
+            return http.Outcome.Reply(handle_downloads_clear_finished())
+        }
+        http.Outcome.Reply(http.Response.no_content())
+    }
+}
+
+priv fn t23_get(target: str) -> http.TestReq {
+    http.TestReq.get(target).host("localhost")
+}
+
+priv fn t23_post(target: str, body: str) -> http.TestReq {
+    http.TestReq.post(target)
+        .host("localhost")
+        .header("Content-Type", "application/json")
+        .body_text(body)
+}
+
+priv fn t23_delete(target: str) -> http.TestReq {
+    http.TestReq.delete(target)
+        .host("localhost")
+        .header("Content-Type", "application/json")
+}
+
+priv fn t23_expect_error(
+    res: http.TestRes,
+    status: u16,
+    code: str,
+) fails { std.Malformed, std.json.Bad } {
+    assert res.status == status
+    let env: ApiErrorEnvelope = res.json<ApiErrorEnvelope>()?
+    assert env.error.code == code
+}
+
+test "api_health_and_state_match_contract_and_fixtures" {
+    provide { std.sys.Host } {
+        let health_raw: str = std.sys.Fs.read_text("../fixtures/health.json")?
+        let health_expected: HealthResponse =
+            std.json.decode<HealthResponse>(health_raw)?
+        let state_raw: str = std.sys.Fs.read_text("../fixtures/state.json")?
+        let state_expected: StateSnapshot =
+            std.json.decode<StateSnapshot>(state_raw)?
+
+        let eng_state = t23_engine_state_new()
+        let eng_layer = eng_state.share()
+        defer eng_state.release_mutex()
+        defer eng_layer.release_mutex()
+        std.sync.Shared.with_mutex<T23EngineState, ()>(
+            eng_state,
+            |mut st: T23EngineState| {
+                st.snapshot = state_expected.clone()
+            },
+        )
+
+        let probes_state = t23_probes_state_new()
+        let probes_layer = probes_state.share()
+        defer probes_state.release_mutex()
+        defer probes_layer.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        provide { Supervisor.Fixed(sup_info) } {
+            provide { Engine.T23Fake(eng_layer) } {
+                provide { Probes.T23Fake(probes_layer) } {
+                    provide { http.SseHub.None } {
+                        provide { T23Exchange } {
+                            let srv: http.TestServer = http.TestServer.new()?
+
+                            let health_res: http.TestRes =
+                                srv.call(t23_get("/api/health"))
+                            assert health_res.status == 200u16
+                            assert health_res.header("X-Content-Type-Options") == .Some("nosniff")
+                            assert health_res.header("Referrer-Policy") == .Some("no-referrer")
+                            assert health_res.header("X-Frame-Options") == .Some("DENY")
+                            let health_got: HealthResponse =
+                                health_res.json<HealthResponse>()?
+                            assert health_got == health_expected
+                            assert health_got.ok
+                            assert health_got.version == VERSION
+                            assert health_got.engine_state == "running"
+
+                            let state_res: http.TestRes =
+                                srv.call(t23_get("/api/state"))
+                            assert state_res.status == 200u16
+                            let state_got: StateSnapshot =
+                                state_res.json<StateSnapshot>()?
+                            assert state_got == state_expected
+                            assert state_got.server.completed_total == 131u64
+                            assert state_got.server.failed_total == 6u64
+                            assert state_got.server.active_count == 1u64
+                            assert state_got.downloads.len() == 1u64
+                            assert state_got.locations.len() == 1u64
+                            assert state_got.probes.len() == 1u64
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "api_probes_endpoints_and_errors" {
+    let eng_state = t23_engine_state_new()
+    let eng_layer = eng_state.share()
+    defer eng_state.release_mutex()
+    defer eng_layer.release_mutex()
+
+    let probes_state = t23_probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+    std.sync.Shared.with_mutex<T23ProbesState, ()>(
+        probes_state,
+        |mut st: T23ProbesState| {
+            st.probes.push(t23_probe(7u64, "ready"))
+            let failed: Probe = t23_probe(8u64, "failed")
+            failed.error = .Some(DownloadError {
+                code: "network",
+                message: "Could not reach the host.",
+                aria2_code: .Some(19i64),
+            })
+            st.probes.push(failed)
+            let created: Probe = t23_probe(9u64, "probing")
+            st.create_response = CreateProbesResponse {
+                probes: [created],
+                rejected: [
+                    RejectedLink {
+                        line: 2u64,
+                        text: "hello",
+                        reason: "not_a_link",
+                    },
+                ],
+            }
+        },
+    )
+
+    let sup_info: EngineInfo = EngineInfo {
+        state: "running",
+        version: .Some("1.37.0"),
+    }
+    provide { Supervisor.Fixed(sup_info) } {
+        provide { Engine.T23Fake(eng_layer) } {
+            provide { Probes.T23Fake(probes_layer) } {
+                provide { http.SseHub.None, std.sys.Stdio.Null } {
+                    provide { T23Exchange } {
+                        let srv: http.TestServer = http.TestServer.new()?
+
+                        let create_req: http.TestReq = t23_post(
+                            "/api/probes",
+                            "{\"text\":\"https://example.test/file.bin\"}",
+                        )
+                        let create_res: http.TestRes = srv.call(create_req)
+                        assert create_res.status == 200u16
+                        let created: CreateProbesResponse =
+                            create_res.json<CreateProbesResponse>()?
+                        assert created.probes.len() == 1u64
+                        assert created.rejected.len() == 1u64
+                        assert created.rejected.get(0u64)?.reason == "not_a_link"
+                        let created_probe: Probe = created.probes.get(0u64)?
+                        assert created_probe.id == 9u64
+                        assert created_probe.status == "probing"
+                        std.sync.Shared.with_mutex<T23ProbesState, ()>(
+                            probes_state,
+                            |mut st: T23ProbesState| {
+                                assert st.last_create_text == "https://example.test/file.bin"
+                                assert st.last_create_now_ms == T23_NOW_MS
+                            },
+                        )
+
+                        let bad_json = srv.call(t23_post("/api/probes", "{\"text\":"))
+                        t23_expect_error(bad_json, 400u16, "bad_json")?
+
+                        std.sync.Shared.with_mutex<T23ProbesState, ()>(
+                            probes_state,
+                            |mut st: T23ProbesState| {
+                                st.create_error = .Some(sangria_error(
+                                    422u16,
+                                    "too_many_links",
+                                    "Only 50 links can be added at once.",
+                                ))
+                            },
+                        )
+                        let too_many = srv.call(t23_post(
+                            "/api/probes",
+                            "{\"text\":\"https://example.test/file.bin\"}",
+                        ))
+                        t23_expect_error(too_many, 422u16, "too_many_links")?
+
+                        let get_res: http.TestRes = srv.call(t23_get("/api/probes/7"))
+                        assert get_res.status == 200u16
+                        let probe_got: Probe = get_res.json<Probe>()?
+                        assert probe_got.id == 7u64
+                        assert probe_got.status == "ready"
+                        assert probe_got.source == "https://example.test/file.bin"
+
+                        let missing = srv.call(t23_get("/api/probes/999"))
+                        t23_expect_error(missing, 404u16, "probe_not_found")?
+                        let non_numeric = srv.call(t23_get("/api/probes/abc"))
+                        t23_expect_error(non_numeric, 404u16, "probe_not_found")?
+                        let zero_id = srv.call(t23_get("/api/probes/0"))
+                        t23_expect_error(zero_id, 404u16, "probe_not_found")?
+
+                        let retry_res: http.TestRes =
+                            srv.call(t23_post("/api/probes/8/retry", "{}"))
+                        assert retry_res.status == 200u16
+                        let retried: Probe = retry_res.json<Probe>()?
+                        assert retried.id == 8u64
+                        assert retried.status == "probing"
+                        assert retried.error.is_none()
+                        assert retried.started_at_ms == T23_NOW_MS
+
+                        let not_failed =
+                            srv.call(t23_post("/api/probes/7/retry", "{}"))
+                        t23_expect_error(not_failed, 409u16, "probe_not_failed")?
+                        let retry_missing =
+                            srv.call(t23_post("/api/probes/999/retry", "{}"))
+                        t23_expect_error(retry_missing, 404u16, "probe_not_found")?
+                        let retry_bad =
+                            srv.call(t23_post("/api/probes/abc/retry", "{}"))
+                        t23_expect_error(retry_bad, 404u16, "probe_not_found")?
+
+                        let del_known: http.TestRes =
+                            srv.call(t23_delete("/api/probes/7"))
+                        assert del_known.status == 204u16
+                        assert del_known.body.is_empty()
+                        let del_unknown: http.TestRes =
+                            srv.call(t23_delete("/api/probes/999"))
+                        assert del_unknown.status == 204u16
+                        assert del_unknown.body.is_empty()
+                        let del_bad: http.TestRes =
+                            srv.call(t23_delete("/api/probes/abc"))
+                        assert del_bad.status == 204u16
+                        assert del_bad.body.is_empty()
+
+                        std.sync.Shared.with_mutex<T23ProbesState, ()>(
+                            probes_state,
+                            |mut st: T23ProbesState| {
+                                assert st.cancelled.len() == 2u64
+                                assert st.cancelled.get_cloned(0u64) == .Some(7u64)
+                                assert st.cancelled.get_cloned(1u64) == .Some(999u64)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "api_downloads_create_list_detail_and_actions" {
+    let eng_state = t23_engine_state_new()
+    let eng_layer = eng_state.share()
+    defer eng_state.release_mutex()
+    defer eng_layer.release_mutex()
+    std.sync.Shared.with_mutex<T23EngineState, ()>(
+        eng_state,
+        |mut st: T23EngineState| {
+            st.downloads.push(t23_download(42u64, "downloading", "file-a.bin"))
+            st.downloads.push(t23_download(43u64, "paused", "file-b.bin"))
+            let failed: Download = t23_download(44u64, "failed", "file-c.bin")
+            failed.error = .Some(DownloadError {
+                code: "network",
+                message: "Could not reach the host.",
+                aria2_code: .Some(19i64),
+            })
+            st.downloads.push(failed)
+            st.details.push(t23_detail(42u64, "downloading", "file-a.bin"))
+            let completed: Download = t23_download(50u64, "completed", "file-50.bin")
+            st.history = DownloadPageResponse {
+                downloads: [completed],
+                has_more: true,
+            }
+            st.pause_all_affected = 3u64
+            st.resume_all_affected = 2u64
+            st.clear_finished_affected = 120u64
+        },
+    )
+
+    let probes_state = t23_probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let sup_info: EngineInfo = EngineInfo {
+        state: "running",
+        version: .Some("1.37.0"),
+    }
+    provide { Supervisor.Fixed(sup_info) } {
+        provide { Engine.T23Fake(eng_layer) } {
+            provide { Probes.T23Fake(probes_layer) } {
+                provide { http.SseHub.None, std.sys.Stdio.Null } {
+                    provide { T23Exchange } {
+                        let srv: http.TestServer = http.TestServer.new()?
+
+                        let create_body: str =
+                            "{\"probe_id\":7,\"location_id\":1,\"dir\":null,\"name\":null}"
+                        let create_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads", create_body))
+                        assert create_res.status == 201u16
+                        let started: Download = create_res.json<Download>()?
+                        assert started.id == 42u64
+                        assert started.status == "queued"
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                match st.last_create {
+                                    .Some(req) => {
+                                        assert req.probe_id == 7u64
+                                        assert req.location_id == .Some(1u64)
+                                        assert req.dir.is_none()
+                                        assert req.name.is_none()
+                                    },
+                                    .None => assert false,
+                                }
+                                assert st.last_create_now_ms == T23_NOW_MS
+                            },
+                        )
+
+                        let bad_json =
+                            srv.call(t23_post("/api/downloads", "{\"probe_id\":"))
+                        t23_expect_error(bad_json, 400u16, "bad_json")?
+
+                        t23_set_start_error(
+                            eng_state,
+                            sangria_error(404u16, "probe_not_found", "Preview not found."),
+                        )
+                        t23_expect_error(
+                            srv.call(t23_post(
+                                "/api/downloads",
+                                "{\"probe_id\":7,\"location_id\":1}",
+                            )),
+                            404u16,
+                            "probe_not_found",
+                        )?
+                        t23_set_start_error(
+                            eng_state,
+                            sangria_error(
+                                422u16,
+                                "dir_unavailable",
+                                "The folder /mnt/media is not writable.",
+                            ),
+                        )
+                        t23_expect_error(
+                            srv.call(t23_post(
+                                "/api/downloads",
+                                "{\"probe_id\":7,\"dir\":\"/mnt/media\"}",
+                            )),
+                            422u16,
+                            "dir_unavailable",
+                        )?
+                        t23_set_start_error(
+                            eng_state,
+                            sangria_error(
+                                503u16,
+                                "engine_unavailable",
+                                "The download engine is unavailable.",
+                            ),
+                        )
+                        t23_expect_error(
+                            srv.call(t23_post(
+                                "/api/downloads",
+                                "{\"probe_id\":7,\"location_id\":1}",
+                            )),
+                            503u16,
+                            "engine_unavailable",
+                        )?
+
+                        let list_res: http.TestRes = srv.call(t23_get(
+                            "/api/downloads?before_id=10&limit=50",
+                        ))
+                        assert list_res.status == 200u16
+                        let page: DownloadPageResponse =
+                            list_res.json<DownloadPageResponse>()?
+                        assert page.has_more
+                        assert page.downloads.len() == 1u64
+                        assert page.downloads.get(0u64)?.id == 50u64
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.history_calls == 1u64
+                                assert st.last_before_id == .Some(10u64)
+                                assert st.last_limit == 50u64
+                            },
+                        )
+
+                        let default_list: http.TestRes =
+                            srv.call(t23_get("/api/downloads"))
+                        assert default_list.status == 200u16
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.history_calls == 2u64
+                                assert st.last_before_id == .None
+                                assert st.last_limit == 100u64
+                            },
+                        )
+
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads?limit=0")),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads?limit=201")),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads?limit=abc")),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads?before_id=abc")),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads?before_id=0")),
+                            400u16,
+                            "bad_request",
+                        )?
+
+                        let detail_res: http.TestRes =
+                            srv.call(t23_get("/api/downloads/42"))
+                        assert detail_res.status == 200u16
+                        let detail_got: DownloadDetail =
+                            detail_res.json<DownloadDetail>()?
+                        assert detail_got.id == 42u64
+                        assert detail_got.status == "downloading"
+                        assert detail_got.files.len() == 1u64
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads/999")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_get("/api/downloads/abc")),
+                            404u16,
+                            "download_not_found",
+                        )?
+
+                        let pause_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads/42/pause", "{}"))
+                        assert pause_res.status == 200u16
+                        let paused: Download = pause_res.json<Download>()?
+                        assert paused.id == 42u64
+                        assert paused.status == "paused"
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/42/pause", "{}")),
+                            409u16,
+                            "bad_status",
+                        )?
+
+                        let resume_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads/42/resume", "{}"))
+                        assert resume_res.status == 200u16
+                        let resumed: Download = resume_res.json<Download>()?
+                        assert resumed.status == "queued"
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/42/resume", "{}")),
+                            409u16,
+                            "bad_status",
+                        )?
+
+                        let retry_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads/44/retry", "{}"))
+                        assert retry_res.status == 200u16
+                        let retried: Download = retry_res.json<Download>()?
+                        assert retried.status == "queued"
+                        assert retried.error.is_none()
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/42/retry", "{}")),
+                            409u16,
+                            "bad_status",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/999/pause", "{}")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/abc/pause", "{}")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/999/resume", "{}")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_post("/api/downloads/999/retry", "{}")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.last_action_now_ms == T23_NOW_MS
+                            },
+                        )
+
+                        let pause_all_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads/pause-all", "{}"))
+                        assert pause_all_res.status == 200u16
+                        let pause_all: AffectedResponse =
+                            pause_all_res.json<AffectedResponse>()?
+                        assert pause_all.affected == 3u64
+
+                        let resume_all_res: http.TestRes =
+                            srv.call(t23_post("/api/downloads/resume-all", "{}"))
+                        assert resume_all_res.status == 200u16
+                        let resume_all: AffectedResponse =
+                            resume_all_res.json<AffectedResponse>()?
+                        assert resume_all.affected == 2u64
+
+                        let clear_res: http.TestRes = srv.call(t23_post(
+                            "/api/downloads/clear-finished",
+                            "{}",
+                        ))
+                        assert clear_res.status == 200u16
+                        let cleared: AffectedResponse =
+                            clear_res.json<AffectedResponse>()?
+                        assert cleared.affected == 120u64
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.pause_all_now_ms == T23_NOW_MS
+                                assert st.resume_all_now_ms == T23_NOW_MS
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "api_download_delete_query_validation" {
+    let eng_state = t23_engine_state_new()
+    let eng_layer = eng_state.share()
+    defer eng_state.release_mutex()
+    defer eng_layer.release_mutex()
+    std.sync.Shared.with_mutex<T23EngineState, ()>(
+        eng_state,
+        |mut st: T23EngineState| {
+            st.downloads.push(t23_download(42u64, "completed", "file-42.bin"))
+            st.downloads.push(t23_download(43u64, "failed", "file-43.bin"))
+            st.downloads.push(t23_download(44u64, "completed", "file-44.bin"))
+        },
+    )
+
+    let probes_state = t23_probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+
+    let sup_info: EngineInfo = EngineInfo {
+        state: "running",
+        version: .Some("1.37.0"),
+    }
+    provide { Supervisor.Fixed(sup_info) } {
+        provide { Engine.T23Fake(eng_layer) } {
+            provide { Probes.T23Fake(probes_layer) } {
+                provide { http.SseHub.None, std.sys.Stdio.Null } {
+                    provide { T23Exchange } {
+                        let srv: http.TestServer = http.TestServer.new()?
+
+                        let del_true: http.TestRes = srv.call(t23_delete(
+                            "/api/downloads/42?delete_files=true",
+                        ))
+                        assert del_true.status == 204u16
+                        assert del_true.body.is_empty()
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.remove_calls == 1u64
+                                assert st.last_remove_id == 42u64
+                                assert st.last_remove_delete_files
+                            },
+                        )
+
+                        let del_false: http.TestRes = srv.call(t23_delete(
+                            "/api/downloads/43?delete_files=false",
+                        ))
+                        assert del_false.status == 204u16
+                        assert del_false.body.is_empty()
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.remove_calls == 2u64
+                                assert st.last_remove_id == 43u64
+                                assert !st.last_remove_delete_files
+                            },
+                        )
+
+                        t23_expect_error(
+                            srv.call(t23_delete("/api/downloads/44")),
+                            422u16,
+                            "missing_parameter",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_delete(
+                                "/api/downloads/44?delete_files=maybe",
+                            )),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_delete("/api/downloads/44?delete_files=")),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_delete(
+                                "/api/downloads/44?delete_files=TRUE",
+                            )),
+                            400u16,
+                            "bad_request",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_delete(
+                                "/api/downloads/999?delete_files=true",
+                            )),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        t23_expect_error(
+                            srv.call(t23_delete("/api/downloads/abc")),
+                            404u16,
+                            "download_not_found",
+                        )?
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.remove_calls == 2u64
+                            },
+                        )
+
+                        let del_encoded: http.TestRes = srv.call(t23_delete(
+                            "/api/downloads/44?foo=1&delete_files=%74rue",
+                        ))
+                        assert del_encoded.status == 204u16
+                        assert del_encoded.body.is_empty()
+                        std.sync.Shared.with_mutex<T23EngineState, ()>(
+                            eng_state,
+                            |mut st: T23EngineState| {
+                                assert st.remove_calls == 3u64
+                                assert st.last_remove_id == 44u64
+                                assert st.last_remove_delete_files
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

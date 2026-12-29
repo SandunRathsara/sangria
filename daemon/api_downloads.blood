@@ -1,0 +1,428 @@
+namespace sangria
+
+// Thin HTTP handlers for api-contract §3.1 (health/state), §3.2 (probes),
+// and §3.3 (downloads), plus shared query/path/JSON decode helpers.
+// All parsing is fallible; no operation traps on request data.
+
+priv fn api_dl_is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+/// Strict positive decimal ID: ASCII digits only, no sign/whitespace, >= 1.
+pub fn api_parse_u64_id(raw: str) -> Option<u64> {
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return .None
+    }
+    let bytes: [u8] = raw
+    let i: u64 = 0u64
+    while i < n {
+        if !api_dl_is_digit(bytes[i]) {
+            return .None
+        }
+        i = i + 1u64
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(raw)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    match parsed {
+        .Some(value) => {
+            if value >= 1u64 {
+                .Some(value)
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+priv fn api_dl_slice_str(s: str, start: u64, end: u64) -> Option<str> {
+    if start > end || end > s.len() {
+        return .None
+    }
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return .None
+    }
+    .Some(s[start..end].clone())
+}
+
+priv fn api_dl_find_byte(s: str, start: u64, end: u64, needle: u8) -> Option<u64> {
+    let n: u64 = s.len()
+    let limit: u64 = if end > n { n } else { end }
+    if start >= limit {
+        return .None
+    }
+    let i: u64 = start
+    while i < limit {
+        if s.byte(i) == needle {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+/// First occurrence of query parameter `key`, percent-decoded (`+` as space).
+pub fn api_query_param(req: http.Request, key: str) -> Option<str> {
+    let raw_opt: Option<str> = try {
+        .Some(std.text.from_utf8_slice(req.query())?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    let raw: str = match raw_opt {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    let n: u64 = raw.len()
+    if n == 0u64 {
+        return .None
+    }
+    let start: u64 = 0u64
+    while start < n {
+        let amp_opt: Option<u64> = api_dl_find_byte(raw, start, n, 38u8)
+        let part_end: u64 = match amp_opt {
+            .Some(pos) => pos,
+            .None => n,
+        }
+        if part_end > start {
+            let eq_opt: Option<u64> = api_dl_find_byte(raw, start, part_end, 61u8)
+            let key_end: u64 = match eq_opt {
+                .Some(pos) => pos,
+                .None => part_end,
+            }
+            let key_opt: Option<str> = api_dl_slice_str(raw, start, key_end)
+            if key_opt is .Some(key_raw) {
+                let decoded_key: str = percent_decode(key_raw, true)
+                if decoded_key == key {
+                    let value: str = if eq_opt is .Some(eq_pos) {
+                        match api_dl_slice_str(raw, eq_pos + 1u64, part_end) {
+                            .Some(v) => percent_decode(v, true),
+                            .None => "",
+                        }
+                    } else {
+                        ""
+                    }
+                    return .Some(value)
+                }
+            }
+        }
+        if amp_opt is .Some(amp) {
+            start = amp + 1u64
+        } else {
+            break
+        }
+    }
+    .None
+}
+
+/// Decodes the request body as JSON; malformed UTF-8 or JSON is `400 bad_json`.
+pub fn api_decode_json<T: std.Json>(req: http.Request) -> T fails { SangriaError } {
+    let raw: str = std.text.from_utf8_slice(req.body_bytes()) catch {
+        std.Malformed { .. } => {
+            fail sangria_error(
+                400u16,
+                "bad_json",
+                "Request body is not valid UTF-8.",
+            )
+        },
+    }
+    let parsed: T = std.json.decode<T>(raw) catch {
+        std.json.Bad { .. } => {
+            fail sangria_error(
+                400u16,
+                "bad_json",
+                "Request body is not valid JSON.",
+            )
+        },
+    }
+    parsed
+}
+
+pub fn api_no_content() -> http.Response {
+    http.Response.no_content()
+}
+
+priv fn api_dl_probe_not_found() -> http.Response {
+    api_error_response(404u16, "probe_not_found", "Preview not found.")
+}
+
+priv fn api_dl_download_not_found() -> http.Response {
+    api_error_response(404u16, "download_not_found", "Download not found.")
+}
+
+// §3.1 Health and initial state
+
+pub fn handle_health() -> http.Response needs { Supervisor } {
+    let info: EngineInfo = Supervisor.state()
+    http.Response.json(
+        200u16,
+        HealthResponse {
+            ok: true,
+            version: VERSION.clone(),
+            engine_state: info.state,
+        },
+    )
+}
+
+pub fn handle_state() -> http.Response needs { Engine } {
+    let result: Result<StateSnapshot, SangriaError> = try Engine.state()
+    let resp: http.Response = match result {
+        .Ok(snapshot) => http.Response.json(200u16, snapshot),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+// §3.2 Probes
+
+pub fn handle_probes_create(req: http.Request, now_ms: u64) -> http.Response needs { Probes } {
+    let decoded: Result<CreateProbesRequest, SangriaError> =
+        try api_decode_json<CreateProbesRequest>(req)
+    let body: CreateProbesRequest = match decoded {
+        .Ok(value) => value,
+        .Err(err) => return sangria_error_response(err),
+    }
+    let result: Result<CreateProbesResponse, SangriaError> =
+        try Probes.create(body.text, now_ms)
+    let resp: http.Response = match result {
+        .Ok(created) => http.Response.json(200u16, created),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_probe_get(req: http.Request) -> http.Response needs { Probes } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_probe_not_found(),
+    }
+    let result: Result<Probe, SangriaError> = try Probes.get(id)
+    let resp: http.Response = match result {
+        .Ok(probe) => http.Response.json(200u16, probe),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_probe_retry(req: http.Request, now_ms: u64) -> http.Response needs { Probes } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_probe_not_found(),
+    }
+    let result: Result<Probe, SangriaError> = try Probes.retry(id, now_ms)
+    let resp: http.Response = match result {
+        .Ok(probe) => http.Response.json(200u16, probe),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_probe_delete(req: http.Request) -> http.Response needs { Probes } {
+    let raw: str = req.param(0u64) ?? ""
+    if api_parse_u64_id(raw) is .Some(id) {
+        Probes.cancel(id)
+    }
+    api_no_content()
+}
+
+// §3.3 Downloads
+
+pub fn handle_downloads_create(
+    req: http.Request,
+    now_ms: u64,
+) -> http.Response needs { Engine } {
+    let decoded: Result<StartDownloadRequest, SangriaError> =
+        try api_decode_json<StartDownloadRequest>(req)
+    let body: StartDownloadRequest = match decoded {
+        .Ok(value) => value,
+        .Err(err) => return sangria_error_response(err),
+    }
+    let result: Result<Download, SangriaError> = try Engine.start(body, now_ms)
+    let resp: http.Response = match result {
+        .Ok(download) => http.Response.json(201u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_downloads_list(req: http.Request) -> http.Response needs { Engine } {
+    let before_id: Option<u64> = .None
+    if api_query_param(req, "before_id") is .Some(raw_before) {
+        match api_parse_u64_id(raw_before) {
+            .Some(value) => before_id = .Some(value),
+            .None => {
+                return api_error_response(
+                    400u16,
+                    "bad_request",
+                    "Invalid request.",
+                )
+            },
+        }
+    }
+    let limit: u64 = 100u64
+    if api_query_param(req, "limit") is .Some(raw_limit) {
+        let parsed: u64 = match api_parse_u64_id(raw_limit) {
+            .Some(value) => value,
+            .None => {
+                return api_error_response(
+                    400u16,
+                    "bad_request",
+                    "Invalid request.",
+                )
+            },
+        }
+        if parsed > 200u64 {
+            return api_error_response(
+                400u16,
+                "bad_request",
+                "Invalid request.",
+            )
+        }
+        limit = parsed
+    }
+    let result: Result<DownloadPageResponse, SangriaError> =
+        try Engine.list_history(before_id, limit)
+    let resp: http.Response = match result {
+        .Ok(page) => http.Response.json(200u16, page),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_detail(req: http.Request) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let result: Result<DownloadDetail, SangriaError> = try Engine.detail(id)
+    let resp: http.Response = match result {
+        .Ok(detail) => http.Response.json(200u16, detail),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_pause(
+    req: http.Request,
+    now_ms: u64,
+) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let result: Result<Download, SangriaError> = try Engine.pause(id, now_ms)
+    let resp: http.Response = match result {
+        .Ok(download) => http.Response.json(200u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_resume(
+    req: http.Request,
+    now_ms: u64,
+) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let result: Result<Download, SangriaError> = try Engine.resume(id, now_ms)
+    let resp: http.Response = match result {
+        .Ok(download) => http.Response.json(200u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_retry(
+    req: http.Request,
+    now_ms: u64,
+) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let result: Result<Download, SangriaError> = try Engine.retry(id, now_ms)
+    let resp: http.Response = match result {
+        .Ok(download) => http.Response.json(200u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_delete(req: http.Request) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let raw_delete: str = match api_query_param(req, "delete_files") {
+        .Some(value) => value,
+        .None => {
+            return api_error_response(
+                422u16,
+                "missing_parameter",
+                "Required query parameter is missing.",
+            )
+        },
+    }
+    let delete_files: bool = if raw_delete == "true" {
+        true
+    } else if raw_delete == "false" {
+        false
+    } else {
+        return api_error_response(400u16, "bad_request", "Invalid request.")
+    }
+    let result: Result<(), SangriaError> = try Engine.remove(id, delete_files)
+    let resp: http.Response = match result {
+        .Ok(()) => api_no_content(),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_downloads_pause_all(now_ms: u64) -> http.Response needs { Engine } {
+    let result: Result<u64, SangriaError> = try Engine.pause_all(now_ms)
+    let resp: http.Response = match result {
+        .Ok(affected) => http.Response.json(
+            200u16,
+            AffectedResponse { affected },
+        ),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_downloads_resume_all(now_ms: u64) -> http.Response needs { Engine } {
+    let result: Result<u64, SangriaError> = try Engine.resume_all(now_ms)
+    let resp: http.Response = match result {
+        .Ok(affected) => http.Response.json(
+            200u16,
+            AffectedResponse { affected },
+        ),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_downloads_clear_finished() -> http.Response needs { Engine } {
+    let result: Result<u64, SangriaError> = try Engine.clear_finished()
+    let resp: http.Response = match result {
+        .Ok(affected) => http.Response.json(
+            200u16,
+            AffectedResponse { affected },
+        ),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
