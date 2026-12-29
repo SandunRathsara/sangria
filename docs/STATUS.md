@@ -55,7 +55,7 @@
 | T-16 | Engine: start and tick | W | max | in_progress | — | — | — |
 | T-17 | Engine: actions | W* | high | pending | — | — | — |
 | T-18 | Engine: recovery | W | max | pending | — | — | — |
-| T-19 | Probes: HTTP/FTP | W | high | in_progress | — | — | — |
+| T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
 | T-20 | Probes: magnet | W | max | pending | — | — | — |
 | T-21 | Locations and folders | W* | high | in_progress | — | — | — |
 | T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
@@ -70,7 +70,7 @@
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
 | T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
 | T-43 | App shell | W | high | in_progress | — | — | — |
-| T-44 | Download card and progress bar | W | max | pending | — | — | — |
+| T-44 | Download card and progress bar | W | max | in_progress | — | — | — |
 | T-45 | Downloads list | W | high | pending | — | — | — |
 | T-46 | Detail and remove | W | high | pending | — | — | — |
 | T-47 | Add dialog and link input | W | max | pending | — | — | — |
