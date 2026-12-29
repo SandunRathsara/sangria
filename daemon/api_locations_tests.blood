@@ -1,0 +1,627 @@
+namespace sangria
+
+// T-24 tests: locations, folder browser and push HTTP handlers (§3.4–§3.5)
+// through http.TestServer with the request guard and security headers.
+
+priv const T24_ROUTE_LOCATIONS_LIST: u32 = 1u32
+priv const T24_ROUTE_LOCATIONS_CREATE: u32 = 2u32
+priv const T24_ROUTE_LOCATION_PATCH: u32 = 3u32
+priv const T24_ROUTE_LOCATION_DELETE: u32 = 4u32
+priv const T24_ROUTE_LOCATIONS_ORDER: u32 = 5u32
+priv const T24_ROUTE_FS_LIST: u32 = 6u32
+priv const T24_ROUTE_FS_MKDIR: u32 = 7u32
+priv const T24_ROUTE_PUSH_SUBSCRIBE: u32 = 8u32
+priv const T24_ROUTE_PUSH_UNSUBSCRIBE: u32 = 9u32
+priv const T24_ROUTE_PUSH_TEST: u32 = 10u32
+
+priv const T24_NOW_MS: u64 = 1_000_000u64
+
+priv layer T24FakePush(
+    subs: std.sync.Shared<std.sync.Mutex<Vec<PushSubscribeRequest>>>,
+): Push {
+    fn config() -> PushInfo {
+        PushInfo { enabled: true, public_key: .Some("TEST_PUB_KEY") }
+    }
+
+    fn subscribe(req: PushSubscribeRequest, _now_ms: u64) fails { SangriaError } {
+        if !req.endpoint.starts_with("https://") || req.endpoint.len() <= 8u64 {
+            fail sangria_error(422u16, "bad_subscription", "Endpoint must be an https URL.")
+        }
+        if req.keys.p256dh.is_empty() || req.keys.auth.is_empty() {
+            fail sangria_error(422u16, "bad_subscription", "Push keys are required.")
+        }
+        std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, ()>(
+            subs,
+            |mut items: Vec<PushSubscribeRequest>| {
+                let exists: bool = false
+                for item in items {
+                    if item.endpoint == req.endpoint {
+                        exists = true
+                    }
+                }
+                if !exists {
+                    items.push(PushSubscribeRequest {
+                        endpoint: req.endpoint.clone(),
+                        keys: PushKeys {
+                            p256dh: req.keys.p256dh.clone(),
+                            auth: req.keys.auth.clone(),
+                        },
+                    })
+                }
+            },
+        )
+    }
+
+    fn unsubscribe(_endpoint: str) fails { SangriaError } {}
+
+    fn test_push(endpoint: str) fails { SangriaError } {
+        let found: bool = std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, bool>(
+            subs,
+            |mut items: Vec<PushSubscribeRequest>| {
+                let exists: bool = false
+                for item in items {
+                    if item.endpoint == endpoint {
+                        exists = true
+                    }
+                }
+                exists
+            },
+        )
+        if !found {
+            fail sangria_error(404u16, "subscription_not_found", "Subscription not found.")
+        }
+    }
+
+    fn notify(_download: Download) {}
+}
+
+priv layer T24ApiExchange: http.Exchange needs { http.SseHub, std.sys.Stdio, Locations, Push } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/locations", T24_ROUTE_LOCATIONS_LIST)?
+        b.add(http.Method.Post, "/api/locations", T24_ROUTE_LOCATIONS_CREATE)?
+        b.add(http.Method.Patch, "/api/locations/{id}", T24_ROUTE_LOCATION_PATCH)?
+        b.add(http.Method.Delete, "/api/locations/{id}", T24_ROUTE_LOCATION_DELETE)?
+        b.add(http.Method.Put, "/api/locations/order", T24_ROUTE_LOCATIONS_ORDER)?
+        b.add(http.Method.Get, "/api/fs/list", T24_ROUTE_FS_LIST)?
+        b.add(http.Method.Post, "/api/fs/mkdir", T24_ROUTE_FS_MKDIR)?
+        b.add(http.Method.Post, "/api/push/subscribe", T24_ROUTE_PUSH_SUBSCRIBE)?
+        b.add(http.Method.Post, "/api/push/unsubscribe", T24_ROUTE_PUSH_UNSUBSCRIBE)?
+        b.add(http.Method.Post, "/api/push/test", T24_ROUTE_PUSH_TEST)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        let extra: Vec<str> = []
+        check_request_guard(req, extra)
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        apply_security_headers(mut head)
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            return http.Outcome.Reply(resp)
+        }
+        if req.route_id == T24_ROUTE_LOCATIONS_LIST {
+            return http.Outcome.Reply(handle_locations_list())
+        }
+        if req.route_id == T24_ROUTE_LOCATIONS_CREATE {
+            return http.Outcome.Reply(handle_locations_create(req))
+        }
+        if req.route_id == T24_ROUTE_LOCATION_PATCH {
+            return http.Outcome.Reply(handle_location_patch(req))
+        }
+        if req.route_id == T24_ROUTE_LOCATION_DELETE {
+            return http.Outcome.Reply(handle_location_delete(req))
+        }
+        if req.route_id == T24_ROUTE_LOCATIONS_ORDER {
+            return http.Outcome.Reply(handle_locations_order(req))
+        }
+        if req.route_id == T24_ROUTE_FS_LIST {
+            return http.Outcome.Reply(handle_fs_list(req))
+        }
+        if req.route_id == T24_ROUTE_FS_MKDIR {
+            return http.Outcome.Reply(handle_fs_mkdir(req))
+        }
+        if req.route_id == T24_ROUTE_PUSH_SUBSCRIBE {
+            return http.Outcome.Reply(handle_push_subscribe(req, T24_NOW_MS))
+        }
+        if req.route_id == T24_ROUTE_PUSH_UNSUBSCRIBE {
+            return http.Outcome.Reply(handle_push_unsubscribe(req))
+        }
+        if req.route_id == T24_ROUTE_PUSH_TEST {
+            return http.Outcome.Reply(handle_push_test(req))
+        }
+        http.Outcome.Reply(api_error_response(404u16, "not_found", "Not found."))
+    }
+}
+
+priv fn t24_expect_error(
+    res: http.TestRes,
+    status: u16,
+    code: str,
+) fails { std.Malformed, std.json.Bad } {
+    assert res.status == status
+    let env: ApiErrorEnvelope = res.json<ApiErrorEnvelope>()?
+    assert env.error.code == code
+}
+
+test "api_locations_crud_and_errors" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        std.sys.Fs.make_dir_all("/mnt/media/movies")?
+        std.sys.Fs.make_dir_all("/mnt/media/shows")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        let push_subs: std.sync.Shared<std.sync.Mutex<Vec<PushSubscribeRequest>>> =
+            std.sync.Shared.new_mutex<Vec<PushSubscribeRequest>>([])
+        defer push_subs.release_mutex()
+
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide {
+                    Locations.Live("/home/sam", "/home/sam/Downloads", "sam"),
+                    T24FakePush(push_subs),
+                } {
+                    provide { http.SseHub.None } {
+                        provide { T24ApiExchange } {
+                            let srv: http.TestServer = http.TestServer.new()?
+
+                            let list_res: http.TestRes = srv.call(
+                                http.TestReq.get("/api/locations").host("localhost"),
+                            )
+                            assert list_res.status == 200u16
+                            assert list_res.header("X-Content-Type-Options") == .Some("nosniff")
+                            assert list_res.header("Referrer-Policy") == .Some("no-referrer")
+                            let listed: LocationsResponse = list_res.json<LocationsResponse>()?
+                            assert listed.locations.len() == 1u64
+                            let initial: Location = listed.locations.get(0u64)?
+                            assert initial.id == 1u64
+                            assert initial.name == "Downloads"
+                            assert initial.is_default
+
+                            let create_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .json(CreateLocationRequest {
+                                        name: "Movies",
+                                        path: "/mnt/media/movies",
+                                        icon: "film",
+                                        is_default: false,
+                                    }),
+                            )
+                            assert create_res.status == 201u16
+                            let movies: Location = create_res.json<Location>()?
+                            assert movies.id == 2u64
+                            assert movies.name == "Movies"
+                            assert movies.path == "/mnt/media/movies"
+                            assert movies.icon == "film"
+                            assert !movies.is_default
+                            assert movies.available
+
+                            let bad_json: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .body_json("{"),
+                            )
+                            t24_expect_error(bad_json, 400u16, "bad_json")?
+
+                            let bad_name: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .json(CreateLocationRequest {
+                                        name: "   ",
+                                        path: "/mnt/media/movies",
+                                        icon: "folder",
+                                        is_default: false,
+                                    }),
+                            )
+                            t24_expect_error(bad_name, 422u16, "bad_name")?
+
+                            let bad_icon: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .json(CreateLocationRequest {
+                                        name: "Shows",
+                                        path: "/mnt/media/shows",
+                                        icon: "nope",
+                                        is_default: false,
+                                    }),
+                            )
+                            t24_expect_error(bad_icon, 422u16, "bad_icon")?
+
+                            let unavailable: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .json(CreateLocationRequest {
+                                        name: "Missing",
+                                        path: "/mnt/missing",
+                                        icon: "folder",
+                                        is_default: false,
+                                    }),
+                            )
+                            t24_expect_error(unavailable, 422u16, "dir_unavailable")?
+
+                            let duplicate: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .json(CreateLocationRequest {
+                                        name: "movies",
+                                        path: "/mnt/media/shows",
+                                        icon: "folder",
+                                        is_default: false,
+                                    }),
+                            )
+                            t24_expect_error(duplicate, 409u16, "name_taken")?
+
+                            let patch_res: http.TestRes = srv.call(
+                                http.TestReq.patch("/api/locations/2")
+                                    .host("localhost")
+                                    .json(UpdateLocationRequest { name: .Some("Films") }),
+                            )
+                            assert patch_res.status == 200u16
+                            let patched: Location = patch_res.json<Location>()?
+                            assert patched.id == 2u64
+                            assert patched.name == "Films"
+
+                            let patch_missing: http.TestRes = srv.call(
+                                http.TestReq.patch("/api/locations/99")
+                                    .host("localhost")
+                                    .json(UpdateLocationRequest { name: .Some("Nope") }),
+                            )
+                            t24_expect_error(patch_missing, 404u16, "location_not_found")?
+
+                            let patch_bad_id: http.TestRes = srv.call(
+                                http.TestReq.patch("/api/locations/abc")
+                                    .host("localhost")
+                                    .json(UpdateLocationRequest { name: .Some("Nope") }),
+                            )
+                            t24_expect_error(patch_bad_id, 404u16, "location_not_found")?
+
+                            let patch_false: http.TestRes = srv.call(
+                                http.TestReq.patch("/api/locations/2")
+                                    .host("localhost")
+                                    .json(UpdateLocationRequest { is_default: .Some(false) }),
+                            )
+                            t24_expect_error(patch_false, 400u16, "bad_request")?
+
+                            let order_res: http.TestRes = srv.call(
+                                http.TestReq.put("/api/locations/order")
+                                    .host("localhost")
+                                    .json(ReorderLocationsRequest { ids: [2u64, 1u64] }),
+                            )
+                            assert order_res.status == 200u16
+                            let ordered: LocationsResponse = order_res.json<LocationsResponse>()?
+                            assert ordered.locations.len() == 2u64
+                            assert ordered.locations.get(0u64)?.id == 2u64
+                            assert ordered.locations.get(1u64)?.id == 1u64
+
+                            let bad_order: http.TestRes = srv.call(
+                                http.TestReq.put("/api/locations/order")
+                                    .host("localhost")
+                                    .json(ReorderLocationsRequest { ids: [2u64, 2u64] }),
+                            )
+                            t24_expect_error(bad_order, 422u16, "bad_order")?
+
+                            let delete_res: http.TestRes = srv.call(
+                                http.TestReq.delete("/api/locations/2")
+                                    .host("localhost")
+                                    .header("Content-Type", "application/json"),
+                            )
+                            assert delete_res.status == 204u16
+                            assert delete_res.body_text()?.is_empty()
+
+                            let delete_missing: http.TestRes = srv.call(
+                                http.TestReq.delete("/api/locations/2")
+                                    .host("localhost")
+                                    .header("Content-Type", "application/json"),
+                            )
+                            t24_expect_error(delete_missing, 404u16, "location_not_found")?
+
+                            let delete_last: http.TestRes = srv.call(
+                                http.TestReq.delete("/api/locations/1")
+                                    .host("localhost")
+                                    .header("Content-Type", "application/json"),
+                            )
+                            t24_expect_error(delete_last, 409u16, "last_location")?
+
+                            // Request guard remains active on these routes.
+                            let bad_host: http.TestRes = srv.call(
+                                http.TestReq.get("/api/locations").host("evil.com"),
+                            )
+                            t24_expect_error(bad_host, 403u16, "forbidden_host")?
+                            let bad_ct: http.TestRes = srv.call(
+                                http.TestReq.post("/api/locations")
+                                    .host("localhost")
+                                    .body_text("{}"),
+                            )
+                            t24_expect_error(bad_ct, 403u16, "bad_content_type")?
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "api_fs_list_and_mkdir_including_percent_encoding_and_security" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        std.sys.Fs.make_dir_all("/home/sam/Videos")?
+        std.sys.Fs.make_dir_all("/home/sam/.hidden")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        let push_subs: std.sync.Shared<std.sync.Mutex<Vec<PushSubscribeRequest>>> =
+            std.sync.Shared.new_mutex<Vec<PushSubscribeRequest>>([])
+        defer push_subs.release_mutex()
+
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide {
+                    Locations.Live("/home/sam", "/home/sam/Downloads", "sam"),
+                    T24FakePush(push_subs),
+                } {
+                    provide { http.SseHub.None } {
+                        provide { T24ApiExchange } {
+                            let srv: http.TestServer = http.TestServer.new()?
+
+                            let home_res: http.TestRes = srv.call(
+                                http.TestReq.get("/api/fs/list").host("localhost"),
+                            )
+                            assert home_res.status == 200u16
+                            let home: FsListResponse = home_res.json<FsListResponse>()?
+                            assert home.path == "/home/sam"
+                            assert home.parent == .Some("/home")
+                            assert home.entries.len() == 2u64
+                            for entry in home.entries {
+                                assert entry.name != ".hidden"
+                            }
+
+                            let hidden_res: http.TestRes = srv.call(
+                                http.TestReq.get("/api/fs/list?path=%2Fhome%2Fsam&hidden=true")
+                                    .host("localhost"),
+                            )
+                            assert hidden_res.status == 200u16
+                            let hidden: FsListResponse = hidden_res.json<FsListResponse>()?
+                            assert hidden.path == "/home/sam"
+                            assert hidden.entries.len() == 3u64
+                            let saw_hidden: bool = false
+                            for entry in hidden.entries {
+                                if entry.name == ".hidden" {
+                                    saw_hidden = true
+                                }
+                            }
+                            assert saw_hidden
+
+                            let relative: http.TestRes = srv.call(
+                                http.TestReq.get("/api/fs/list?path=relative").host("localhost"),
+                            )
+                            t24_expect_error(relative, 422u16, "bad_path")?
+
+                            let nul_path: http.TestRes = srv.call(
+                                http.TestReq.get("/api/fs/list?path=%2Fhome%2Fsam%00evil")
+                                    .host("localhost"),
+                            )
+                            t24_expect_error(nul_path, 422u16, "bad_path")?
+
+                            let bad_hidden: http.TestRes = srv.call(
+                                http.TestReq.get("/api/fs/list?hidden=invalid").host("localhost"),
+                            )
+                            t24_expect_error(bad_hidden, 400u16, "bad_request")?
+
+                            let mkdir_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .json(MkdirRequest { parent: "/home/sam", name: "Movies" }),
+                            )
+                            assert mkdir_res.status == 201u16
+                            let created: MkdirResponse = mkdir_res.json<MkdirResponse>()?
+                            assert created.path == "/home/sam/Movies"
+                            assert std.sys.Fs.exists("/home/sam/Movies")?
+
+                            let exists_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .json(MkdirRequest { parent: "/home/sam", name: "Movies" }),
+                            )
+                            t24_expect_error(exists_res, 409u16, "already_exists")?
+
+                            let bad_name_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .json(MkdirRequest { parent: "/home/sam", name: "bad/name" }),
+                            )
+                            t24_expect_error(bad_name_res, 422u16, "bad_name")?
+
+                            let dotdot_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .json(MkdirRequest { parent: "/home/sam", name: ".." }),
+                            )
+                            t24_expect_error(dotdot_res, 422u16, "bad_name")?
+
+                            let missing_parent: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .json(MkdirRequest { parent: "/home/sam/missing", name: "New" }),
+                            )
+                            t24_expect_error(missing_parent, 404u16, "dir_not_found")?
+
+                            let bad_json: http.TestRes = srv.call(
+                                http.TestReq.post("/api/fs/mkdir")
+                                    .host("localhost")
+                                    .body_json("{"),
+                            )
+                            t24_expect_error(bad_json, 400u16, "bad_json")?
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "api_push_endpoints_and_disabled_mode" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        let push_subs: std.sync.Shared<std.sync.Mutex<Vec<PushSubscribeRequest>>> =
+            std.sync.Shared.new_mutex<Vec<PushSubscribeRequest>>([])
+        defer push_subs.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide {
+                    Locations.Live("/home/sam", "/home/sam/Downloads", "sam"),
+                    T24FakePush(push_subs),
+                } {
+                    provide { http.SseHub.None } {
+                        provide { T24ApiExchange } {
+                            let srv: http.TestServer = http.TestServer.new()?
+
+                            let endpoint: str = "https://push.example.com/sub/abc"
+                            let subscribe_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/subscribe")
+                                    .host("localhost")
+                                    .json(PushSubscribeRequest {
+                                        endpoint: endpoint.clone(),
+                                        keys: PushKeys {
+                                            p256dh: "p256dh-key",
+                                            auth: "auth-key",
+                                        },
+                                    }),
+                            )
+                            assert subscribe_res.status == 204u16
+
+                            let bad_json: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/subscribe")
+                                    .host("localhost")
+                                    .body_json("{"),
+                            )
+                            t24_expect_error(bad_json, 400u16, "bad_json")?
+
+                            let bad_sub: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/subscribe")
+                                    .host("localhost")
+                                    .json(PushSubscribeRequest {
+                                        endpoint: "http://push.example.com/sub/abc",
+                                        keys: PushKeys {
+                                            p256dh: "p256dh-key",
+                                            auth: "auth-key",
+                                        },
+                                    }),
+                            )
+                            t24_expect_error(bad_sub, 422u16, "bad_subscription")?
+
+                            let bad_keys: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/subscribe")
+                                    .host("localhost")
+                                    .json(PushSubscribeRequest {
+                                        endpoint: endpoint.clone(),
+                                        keys: PushKeys { p256dh: "p256dh-key", auth: "" },
+                                    }),
+                            )
+                            t24_expect_error(bad_keys, 422u16, "bad_subscription")?
+
+                            let test_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/test")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest { endpoint: endpoint.clone() }),
+                            )
+                            assert test_res.status == 202u16
+                            let ok_body: OkResponse = test_res.json<OkResponse>()?
+                            assert ok_body.ok
+
+                            let test_missing: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/test")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest {
+                                        endpoint: "https://push.example.com/sub/missing",
+                                    }),
+                            )
+                            t24_expect_error(test_missing, 404u16, "subscription_not_found")?
+
+                            let test_bad_json: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/test")
+                                    .host("localhost")
+                                    .body_json("{"),
+                            )
+                            t24_expect_error(test_bad_json, 400u16, "bad_json")?
+
+                            let unsub_res: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/unsubscribe")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest { endpoint: endpoint.clone() }),
+                            )
+                            assert unsub_res.status == 204u16
+                            let unsub_again: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/unsubscribe")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest { endpoint: endpoint.clone() }),
+                            )
+                            assert unsub_again.status == 204u16
+
+                            let unsub_bad_json: http.TestRes = srv.call(
+                                http.TestReq.post("/api/push/unsubscribe")
+                                    .host("localhost")
+                                    .body_json("{"),
+                            )
+                            t24_expect_error(unsub_bad_json, 400u16, "bad_json")?
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Disabled push mode: subscribe and test return 404 push_disabled.
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let ev_log_off: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log_off.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log_off) } {
+                provide {
+                    Locations.Live("/home/sam", "/home/sam/Downloads", "sam"),
+                    Push.Off,
+                } {
+                    provide { http.SseHub.None } {
+                        provide { T24ApiExchange } {
+                            let srv_off: http.TestServer = http.TestServer.new()?
+
+                            let endpoint: str = "https://push.example.com/sub/off"
+                            let subscribe_off: http.TestRes = srv_off.call(
+                                http.TestReq.post("/api/push/subscribe")
+                                    .host("localhost")
+                                    .json(PushSubscribeRequest {
+                                        endpoint: endpoint.clone(),
+                                        keys: PushKeys {
+                                            p256dh: "p256dh-key",
+                                            auth: "auth-key",
+                                        },
+                                    }),
+                            )
+                            t24_expect_error(subscribe_off, 404u16, "push_disabled")?
+
+                            let test_off: http.TestRes = srv_off.call(
+                                http.TestReq.post("/api/push/test")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest { endpoint: endpoint.clone() }),
+                            )
+                            t24_expect_error(test_off, 404u16, "push_disabled")?
+
+                            let unsub_off: http.TestRes = srv_off.call(
+                                http.TestReq.post("/api/push/unsubscribe")
+                                    .host("localhost")
+                                    .json(PushEndpointRequest { endpoint: endpoint.clone() }),
+                            )
+                            assert unsub_off.status == 204u16
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

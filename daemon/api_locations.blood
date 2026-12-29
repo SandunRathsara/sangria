@@ -1,0 +1,273 @@
+namespace sangria
+
+// HTTP handlers for saved locations, folder browser and push endpoints
+// (api-contract §3.4, §3.5). Thin adapters over the Locations and Push services.
+
+@derive(Copy, std.Json, std.Eq, std.Show)
+pub struct OkResponse {
+    pub ok: bool,
+}
+
+priv struct FsListQuery {
+    pub path: Option<str>,
+    pub hidden: Option<str>,
+}
+
+priv fn json_body<T: std.Json>(req: http.Request) -> Result<T, http.Response> {
+    let raw: str = std.text.from_utf8_slice(req.body_bytes()) catch {
+        std.Malformed { .. } => {
+            return .Err(api_error_response(400u16, "bad_json", "Body is not valid UTF-8."))
+        },
+    }
+    let parsed: T = std.json.decode<T>(raw) catch {
+        std.json.Bad { .. } => {
+            return .Err(api_error_response(400u16, "bad_json", "Body is not valid JSON."))
+        },
+    }
+    .Ok(parsed)
+}
+
+priv fn parse_location_id(req: http.Request) -> Option<u64> {
+    let raw: str = match req.param(0u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if raw.is_empty() {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        i = i + 1u64
+    }
+    let parsed: u64 = try {
+        std.num.parse_u64(raw)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    if parsed < 1u64 {
+        return .None
+    }
+    .Some(parsed)
+}
+
+priv fn sliced_str(s: str, start: u64, end: u64) -> Option<str> {
+    if start > end || end > s.len() {
+        return .None
+    }
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return .None
+    }
+    .Some(s[start..end].clone())
+}
+
+priv fn parse_fs_query(qbytes: [u8]) -> Option<FsListQuery> {
+    let raw: str = std.text.from_utf8_slice(qbytes) catch {
+        std.Malformed { .. } => return .None,
+    }
+    let path: Option<str> = .None
+    let hidden: Option<str> = .None
+    for part in raw.split("&") {
+        if part.is_empty() {
+            continue
+        }
+        let eq: Option<u64> = try {
+            .Some(part.find("=")?)
+        } catch {
+            std.NotFound { .. } => .None,
+        }
+        let key_raw: str = match eq {
+            .Some(pos) => match sliced_str(part, 0u64, pos) {
+                .Some(v) => v,
+                .None => part.clone(),
+            },
+            .None => part.clone(),
+        }
+        let value_raw: str = match eq {
+            .Some(pos) => match sliced_str(part, pos + 1u64, part.len()) {
+                .Some(v) => v,
+                .None => "",
+            },
+            .None => "",
+        }
+        let key: str = percent_decode(key_raw, true)
+        let value: str = percent_decode(value_raw, true)
+        if key == "path" && path.is_none() {
+            path = .Some(value)
+        } else if key == "hidden" && hidden.is_none() {
+            hidden = .Some(value)
+        }
+    }
+    .Some(FsListQuery { path, hidden })
+}
+
+// §3.4 Locations
+
+pub fn handle_locations_list() -> http.Response needs { Locations } {
+    let res: Result<Vec<Location>, SangriaError> = try Locations.list()
+    let locations: Vec<Location> = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(200u16, LocationsResponse { locations })
+}
+
+pub fn handle_locations_create(req: http.Request) -> http.Response needs { Locations } {
+    let body: CreateLocationRequest = match json_body<CreateLocationRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<Location, SangriaError> = try Locations.create(body)
+    let created: Location = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(201u16, created)
+}
+
+pub fn handle_location_patch(req: http.Request) -> http.Response needs { Locations } {
+    let id: u64 = match parse_location_id(req) {
+        .Some(v) => v,
+        .None => {
+            return api_error_response(404u16, "location_not_found", "Location not found.")
+        },
+    }
+    let body: UpdateLocationRequest = match json_body<UpdateLocationRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<Location, SangriaError> = try Locations.update(id, body)
+    let updated: Location = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(200u16, updated)
+}
+
+pub fn handle_location_delete(req: http.Request) -> http.Response needs { Locations } {
+    let id: u64 = match parse_location_id(req) {
+        .Some(v) => v,
+        .None => {
+            return api_error_response(404u16, "location_not_found", "Location not found.")
+        },
+    }
+    let res: Result<(), SangriaError> = try Locations.delete(id)
+    match res {
+        .Ok(()) => (),
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_locations_order(req: http.Request) -> http.Response needs { Locations } {
+    let body: ReorderLocationsRequest = match json_body<ReorderLocationsRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<Vec<Location>, SangriaError> = try Locations.reorder(body.ids)
+    let locations: Vec<Location> = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(200u16, LocationsResponse { locations })
+}
+
+pub fn handle_fs_list(req: http.Request) -> http.Response needs { Locations } {
+    let query: FsListQuery = match parse_fs_query(req.query()) {
+        .Some(v) => v,
+        .None => return api_error_response(400u16, "bad_request", "Query string is not valid."),
+    };
+    let path_raw: Option<str> = query.path.clone();
+    let hidden_raw: Option<str> = query.hidden.clone();
+
+    let path_opt: Option<str> = match path_raw {
+        .Some(p) => {
+            if p.is_empty() {
+                .None
+            } else {
+                .Some(p)
+            }
+        },
+        .None => .None,
+    };
+    let show_hidden: bool = match hidden_raw {
+        .None => false,
+        .Some(v) => {
+            if v == "true" {
+                true
+            } else if v == "false" || v.is_empty() {
+                false
+            } else {
+                return api_error_response(
+                    400u16,
+                    "bad_request",
+                    "The hidden parameter must be true or false.",
+                )
+            }
+        },
+    };
+    let res: Result<FsListResponse, SangriaError> = try Locations.fs_list(path_opt, show_hidden)
+    let listing: FsListResponse = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(200u16, listing)
+}
+
+pub fn handle_fs_mkdir(req: http.Request) -> http.Response needs { Locations } {
+    let body: MkdirRequest = match json_body<MkdirRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<MkdirResponse, SangriaError> = try Locations.mkdir(body.parent, body.name)
+    let created: MkdirResponse = match res {
+        .Ok(v) => v,
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(201u16, created)
+}
+
+// §3.5 Push
+
+pub fn handle_push_subscribe(req: http.Request, now_ms: u64) -> http.Response needs { Push } {
+    let body: PushSubscribeRequest = match json_body<PushSubscribeRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<(), SangriaError> = try Push.subscribe(body, now_ms)
+    match res {
+        .Ok(()) => (),
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_push_unsubscribe(req: http.Request) -> http.Response needs { Push } {
+    let body: PushEndpointRequest = match json_body<PushEndpointRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<(), SangriaError> = try Push.unsubscribe(body.endpoint)
+    match res {
+        .Ok(()) => (),
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.no_content()
+}
+
+pub fn handle_push_test(req: http.Request) -> http.Response needs { Push } {
+    let body: PushEndpointRequest = match json_body<PushEndpointRequest>(req) {
+        .Ok(v) => v,
+        .Err(resp) => return resp,
+    }
+    let res: Result<(), SangriaError> = try Push.test_push(body.endpoint)
+    match res {
+        .Ok(()) => (),
+        .Err(err) => return sangria_error_response(err),
+    }
+    http.Response.json(202u16, OkResponse { ok: true })
+}
