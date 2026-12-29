@@ -2,9 +2,9 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 1 complete (T-00, T-01 done); launching Wave 2 spikes (T-02, T-03, T-04, then T-05; max 3 parallel workers).
-- **Next action:** Review and verify Wave 2 spikes as they finish, then run Wave 3 (T-06 cookbook -> T-07 contracts).
-- **Wave 1 highlights:** T-00 scaffold passes `scripts/check.sh all` (daemon + web + shellcheck); `BLOOD_DB` left unset (per-checkout auto-isolation verified). T-01 verified `http.Exchange` + `http.SseHub.Memory` + `http.Ticker` + `http.serve_exchange_on`: Host guard 403, JSON params/body, static SPA + cache/security headers, 2 concurrent SSE clients receiving immediate `state` snapshot + 1s `tick` broadcasts, clean SIGTERM exit 0, and `http.TestServer` unit test passing with 0 lint findings.
+- **Current wave:** Wave 2 complete (T-02, T-03, T-04, T-05 all merged on first try); starting Wave 3 (T-06 cookbook -> T-07 contracts, both `O`).
+- **Next action:** Complete T-06 (`docs/blood-notes.md` verified cookbook snippets) and T-07 (`daemon/model.blood`, `daemon/services.blood`, `fixtures/*`, `web/src/lib/api/types.ts`, `web/src/lib/strings.ts`, contract tests on both sides), push Wave 3, then launch Wave 4 pilot (T-11, T-12, T-40).
+- **Wave 2 highlights:** All 4 spikes passed first try with 0 lint findings. **R-3 (Web Push crypto): GO** (RFC 8291 Appendix A byte-for-byte match). **R-4 (Magnet `changeOption`):** applied Fallback B in `docs/api-contract.md` §9.5 because `aria2.changeOption(R, {dir})` returns `"OK"` without moving file paths in aria2 1.37.0, and paused R reports `totalLength="0"` so probe size sums `getFiles`.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -16,6 +16,7 @@
 - `daemon/package.blood` includes direct deps `http`, `toml`, `schedule`, `tls` and grant `["http", "tls.io"]` with `toolchain: "0.0.26"`.
 - `BLOOD_DB` isolation policy: **leave `BLOOD_DB` unset**. Verified in T-00 that Blood 0.0.26 rejects `BLOOD_DB` inside a checkout and automatically isolates stores per checkout path under `~/.cache/blood/v1/ws/` (parallel divergent builds both exited 0).
 - **T-04 Web Push crypto gate (R-3): GO.** RFC 8291 Appendix A matched byte-for-byte (144 bytes, all intermediates verified), ES256 VAPID JWT sign/verify passes, 4/4 tests & 0 lint findings.
+- **T-05 Magnet flow (R-4): Fallback B applied** in `docs/api-contract.md` §9.5 (`changeOption(R, {dir})` returns OK without moving file paths in aria2 1.37.0; if chosen dir differs from probe dir, `forceRemove` + `removeDownloadResult` + `addUri` with chosen dir; probe size sums `getFiles` because paused `tellStatus.totalLength` is `"0"`).
 
 ## Open Questions for Owner
 
@@ -32,8 +33,8 @@
 | T-02 | Spike B: aria2 link | W | max | done | t3/spike-aria2-rpc-link | `55da3f4` | `verify-task T-02 PASS; ok: check; ok: 0 lint findings; passed=3 (Client.Stub + malformed nums + kill_stuck_child); aria2 1.37.0 dry-run sample.bin 4096 B + multicall + clean shutdown; check all OK` |
 | T-03 | Spike C: background lane | W | max | done | t3/background-worker-lane-spike | `fa2342c` | `verify-task T-03 PASS; ok: check; ok: 0 lint findings; passed=2; POST /jobs 202 in 2.23 ms; GET /ping while 5s job in flight 0.70 ms; job done http_status=200 body_len=10; SIGTERM exit 0; check all OK` |
 | T-04 | Spike D: Web Push cryptography | W* | max | done | t3/spike-web-push-crypto | `aa6b2bd` | `verify-task T-04 PASS; ok: check; ok: 0 lint findings; passed=4 (RFC 8291 Appendix A byte-for-byte + VAPID ES256 + DER/raw + keygen); check all OK` |
-| T-05 | Spike E: magnet flow | W | high | in_progress | — | — | — |
-| T-06 | Cookbook | O | — | pending | — | — | — |
+| T-05 | Spike E: magnet flow | W | high | done | t3/spike-e-magnet-flow | `442606c` | `verify-task T-05 PASS; shellcheck ok; live aria2 1.37.0 Ubuntu magnet: follow-torrent=false ok, changeOption NOT effective -> Fallback B verified (dir_b=2 dir_a=0), paused totalLength=0 -> sum getFiles; api-contract §9.5 updated; check all OK` |
+| T-06 | Cookbook | O | — | in_progress | main | — | — |
 | T-07 | Contracts | O | — | pending | — | — | — |
 | T-10 | Config and paths | W | high | pending | — | — | — |
 | T-11 | Links | W | high | pending | — | — | — |

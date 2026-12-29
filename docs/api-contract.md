@@ -402,17 +402,17 @@ Status keys requested: `gid`, `status`, `totalLength`, `completedLength`, `downl
 
 `aria2.addUri([[link], { "dry-run": "true", "dir": "<data>/probe", "max-tries": "2", "timeout": "10", "connect-timeout": "10" }])`, then poll `aria2.tellStatus` once per tick. On `complete`: `total_bytes` = `totalLength` (0 means unknown → null), `name` = base name of `files[0].path` (if empty, keep the initial name). On `error`: map per 5.2. After 20 s without a result: `aria2.forceRemove`, fail with `probe_timeout`. In every case finish with `aria2.removeDownloadResult`. A dry run writes nothing to disk.
 
-### 9.5 Magnet probe and start
+### 9.5 Magnet probe and start (verified against aria2 1.37.0 in T-05)
 
-Probe: `aria2.addUri([[magnet], { "pause-metadata": "true", "dir": "<default location path>" }])` → metadata job **M**. While M is `active` the probe is `probing` and `peers` = M's `connections`. When M is `complete`, its `followedBy[0]` is the real job **R**, created paused. Read R with `aria2.tellStatus` and `aria2.getFiles`: `name` = `bittorrent.info.name`, `total_bytes` = `totalLength`, `file_count` and `files` from the file list. The probe is now `ready`; R stays paused and holds no data on disk.
+Probe: `aria2.addUri([[magnet], { "pause-metadata": "true", "dir": "<default location path>" }])` → metadata job **M**. (`follow-torrent=false` in §9.1 still follows magnet metadata.) While M is `active` the probe is `probing` and `peers` = M's `connections`. When M is `complete`, its `followedBy[0]` is the real job **R**, created paused. Read R with `aria2.tellStatus` and `aria2.getFiles`: `name` = `bittorrent.info.name`, `file_count` and `files` from `aria2.getFiles`, and `total_bytes` = the sum of `length` across `aria2.getFiles` (note: while R is paused, `tellStatus.totalLength` is `"0"` even though `getFiles` has full file lengths; use `totalLength` if non-zero, otherwise sum `getFiles`). The probe is now `ready`; R stays paused and holds no data on disk.
 
-Start from a ready probe: `aria2.changeOption(R, { "dir": <chosen dir> })`, then `aria2.unpause(R)`. The download's engine job is R.
+Start from a ready probe:
+- If `<chosen dir>` equals R's creation `dir`, call `aria2.unpause(R)`; the download's engine job is R.
+- If `<chosen dir>` differs from R's creation `dir` (or always, for simplicity): apply **Fallback B (R-4)**, verified in T-05 because `aria2.changeOption(R, { "dir": ... })` returns `"OK"` without moving file paths in aria2 1.37.0: call `aria2.forceRemove(R)` + `aria2.removeDownloadResult(R)` (and `removeDownloadResult(M)` if still present), then `aria2.addUri([[magnet], { "dir": <chosen dir> }])` → new metadata job **M2** whose `followedBy[0]` becomes active job **R2** in `<chosen dir>`. The download starts in `preparing` with job M2 and transitions to `downloading` with R2 once M2 completes.
 
-"Start anyway" while still probing: create the download immediately in status `preparing` with job M; when M completes, set `dir` on R and unpause it automatically; the download's job becomes R.
+"Start anyway" while still probing: if `<chosen dir>` equals M's creation `dir`, create the download immediately in status `preparing` with job M and unpause R automatically when M completes; if `<chosen dir>` differs, remove M (`aria2.forceRemove(M)` + `aria2.removeDownloadResult(M)`) and call `aria2.addUri([[magnet], { "dir": <chosen dir> }])` so M2/R2 write directly into `<chosen dir>`.
 
-Cancel or expiry: `aria2.forceRemove` on M (or `aria2.remove` on R) and `aria2.removeDownloadResult`.
-
-This flow is confirmed by spike T-05 before any code depends on it; the fallback, if `changeOption` cannot move a paused torrent, is recorded in `docs/blood-notes.md` by that spike (remove R and re-add the magnet with the chosen `dir`).
+Cancel or expiry: `aria2.forceRemove` on M (and on R if created) and `aria2.removeDownloadResult`.
 
 ### 9.6 Starting an HTTP/FTP download
 
