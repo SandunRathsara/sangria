@@ -38,7 +38,7 @@
 | T-06 | Cookbook | O | — | done | main | `c318c56` | `spikes/server ok: check, 0 lint, passed=2 (incl. atomic 0600 write & JSON Option); 14 compile-verified Blood patterns in docs/blood-notes.md` |
 | T-07 | Contracts | O | — | done | main | `54a16c8` | `scripts/check.sh all OK: daemon check/0 lint/passed=4 (17 fixtures roundtrip + fake layers); web svelte-check 0 err, eslint/prettier ok, vitest 12 passed (11 contract tests + smoke), bundle 11.1 KiB; shellcheck ok` |
 | T-10 | Config and paths | W | high | pending | — | — | — |
-| T-11 | Links | W | high | in_progress | — | — | — |
+| T-11 | Links | W | high | done | t3/links-validation-parsing | `a216375` | `verify-task T-11 PASS; ok: check; ok: 0 lint findings; passed=16 (all 70 link + 5 clipboard fixture vectors, batch/50-limit, 8192B boundary, 600-input fuzz test); check all OK` |
 | T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
 | T-13 | aria2 RPC client | W | high | pending | — | — | — |
 | T-14 | aria2 fake | W | high | pending | — | — | — |
@@ -152,7 +152,7 @@
 | SEC-1 | Daemon and aria2 RPC listen on loopback (`127.0.0.1`) only | T-15, T-29 | AT-9 | pending |
 | SEC-2 | Reject invalid `Host` headers with HTTP 403 | T-22 | AT-9 | pending |
 | SEC-3 | Non-GET/HEAD require `application/json` and matching `Origin` host | T-22 | AT-9 | pending |
-| SEC-4 | Reject forbidden link schemes server-side | T-11, T-19 | AT-9 | pending |
+| SEC-4 | Reject forbidden link schemes server-side | T-11, T-19 | AT-9 | partial (T-11 done) |
 | SEC-5 | Folder API canonicalises paths, rejects relative/NUL, dirs only, single-name mkdir | T-21 | AT-9 | pending |
 | SEC-6 | Delete files limited to aria2-listed files inside download dir + `.aria2`, no symlink escape | T-17 | AT-8 | pending |
 | SEC-7 | State, VAPID, push, aria2.conf files mode `0600` in `0700` dir | T-10, T-12, T-15, T-26 | AT-1 | pending |
