@@ -1,0 +1,16 @@
+[Unit]
+Description=Sangria download manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/sangria/current/sangria serve
+Restart=always
+RestartSec=2
+KillMode=control-group
+TimeoutStopSec=15
+Environment="PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+[Install]
+WantedBy=default.target
