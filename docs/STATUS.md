@@ -52,7 +52,7 @@
 | T-13 | aria2 RPC client | W | high | done | t3/aria2-rpc-client-mapping | `54bb0a8` | `verify-task T-13 PASS; ok: check; ok: 0 lint findings; passed=38 (multicall + real T-02/T-05 JSON + all error codes + secret redaction); check all OK` |
 | T-14 | aria2 fake | W | high | done | t3/2e45b4b6 | `efba38f` | `verify-task T-14 PASS; ok: check; ok: 0 lint findings; passed=33 (lifecycle, magnet metadata zero-totalLength, restart, unavailable); check all OK` |
 | T-15 | Supervisor | W* | max | in_progress | — | — | — |
-| T-16 | Engine: start and tick | W | max | in_progress | — | — | — |
+| T-16 | Engine: start and tick | W | max | done | t3/engine-core-state-start-tick | `f933fcf` | `verify-task T-16 PASS; ok: check; ok: 0 lint findings; passed=57 (start, dir validation, monotonic progress, completion + push, failure, magnet Fallback B, history paging); check all OK` |
 | T-17 | Engine: actions | W* | high | pending | — | — | — |
 | T-18 | Engine: recovery | W | max | pending | — | — | — |
 | T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
@@ -63,7 +63,7 @@
 | T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
 | T-25 | API: events | W | max | pending | — | — | — |
 | T-26 | Push: VAPID | W* | high | in_progress | — | — | — |
-| T-27 | Push: encryption | W* | high | pending | — | — | — |
+| T-27 | Push: encryption | W* | high | in_progress | — | — | — |
 | T-28 | Push: sender | W | max | pending | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
