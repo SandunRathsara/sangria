@@ -1,0 +1,383 @@
+namespace spike_background
+
+@derive(Copy, std.Json)
+pub struct PingReply {
+    pub ok: bool,
+}
+
+@derive(std.Json)
+pub struct JobRequestBody {
+    pub url: str,
+}
+
+@derive(std.Json)
+pub struct AcceptedReply {
+    pub job_id: u64,
+    pub status: str,
+}
+
+@derive(std.Json)
+pub struct JobStatusReply {
+    pub job_id: u64,
+    pub status: str,
+    pub http_status: u16,
+    pub body_len: u64,
+    pub error: str,
+}
+
+@derive(std.Json)
+pub struct ApiErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json)
+pub struct ApiErrorEnvelope {
+    pub error: ApiErrorBody,
+}
+
+pub struct JobRecord {
+    pub job_id: u64,
+    pub url: str,
+    pub status: str,
+    pub http_status: u16,
+    pub body_len: u64,
+    pub error: str,
+}
+
+pub struct AppState {
+    pub next_id: u64,
+    pub jobs: Vec<JobRecord>,
+}
+
+pub struct QueuedJob {
+    pub job_id: u64,
+    pub url: str,
+}
+
+priv const ROUTE_PING: u32 = 1u32
+priv const ROUTE_POST_JOB: u32 = 2u32
+priv const ROUTE_GET_JOB: u32 = 3u32
+
+priv const STATUS_QUEUED: str = "queued"
+priv const STATUS_RUNNING: str = "running"
+priv const STATUS_DONE: str = "done"
+priv const STATUS_FAILED: str = "failed"
+
+priv fn error_response(status: u16, code: str, message: str) -> http.Response {
+    http.Response.json(
+        status,
+        ApiErrorEnvelope {
+            error: ApiErrorBody { code: code.clone(), message: message.clone() },
+        },
+    )
+}
+
+priv fn hold_jobs(move s: std.sync.Sink<QueuedJob>) -> std.sync.Sink<QueuedJob> { s }
+
+priv fn release_jobs(move s: std.sync.Sink<QueuedJob>) {
+    std.sync.Sink.release(move s)
+}
+
+priv fn find_job_reply(st: AppState, id: u64) -> Option<JobStatusReply> {
+    for job in st.jobs {
+        if job.job_id == id {
+            return Option.Some(JobStatusReply {
+                job_id: job.job_id,
+                status: job.status.clone(),
+                http_status: job.http_status,
+                body_len: job.body_len,
+                error: job.error.clone(),
+            })
+        }
+    }
+    Option.None
+}
+
+pub fn update_job(
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+    job_id: u64,
+    status: str,
+    http_status: u16,
+    body_len: u64,
+    error: str,
+) {
+    std.sync.Shared.with_mutex<AppState, ()>(state, |mut st: AppState| {
+        for job in mut st.jobs {
+            if job.job_id == job_id {
+                job.status = status.clone()
+                job.http_status = http_status
+                job.body_len = body_len
+                job.error = error.clone()
+            }
+        }
+    })
+}
+
+pub fn process_job(
+    job: QueuedJob,
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+) needs { http.Client } {
+    update_job(state, job.job_id, STATUS_RUNNING, 0u16, 0u64, "")
+    let resp: http.ClientResponse = http.Client.get(job.url) catch {
+        err => {
+            update_job(state, job.job_id, STATUS_FAILED, 0u16, 0u64, std.text.show(err))
+            return
+        },
+    }
+    let body_len: u64 = resp.body.len()
+    update_job(state, job.job_id, STATUS_DONE, resp.status, body_len, "")
+}
+
+pub fn run_worker(
+    ch: std.sync.Channel<QueuedJob>,
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+) needs { http.Client } {
+    loop {
+        let job: QueuedJob = ch.recv() catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        process_job(job, state)
+    }
+}
+
+pub layer SpikeExchange(
+    move jobs: std.sync.Sink<QueuedJob>,
+    state: std.sync.Shared<std.sync.Mutex<AppState>>,
+): http.Exchange {
+    let job_sink: std.sync.Sink<QueuedJob> = hold_jobs(move jobs)
+    defer release_jobs(move job_sink)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/ping", ROUTE_PING)?
+        b.add(http.Method.Post, "/jobs", ROUTE_POST_JOB)?
+        b.add(http.Method.Get, "/jobs/{id}", ROUTE_GET_JOB)?
+    }
+
+    fn handle(
+        meta: http.RequestMeta,
+        mut req: http.Request,
+        _body: http.CompletedBody,
+    ) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            return http.Outcome.Reply(resp)
+        }
+
+        if req.route_id == ROUTE_PING {
+            return http.Outcome.Reply(
+                http.Response.json(200u16, PingReply { ok: true }),
+            )
+        }
+
+        if req.route_id == ROUTE_POST_JOB {
+            let raw_body: str = std.text.from_utf8_slice(req.body_bytes()) catch {
+                std.Malformed { .. } => {
+                    return http.Outcome.Reply(
+                        error_response(400u16, "bad_json", "Body is not valid UTF-8."),
+                    )
+                },
+            }
+            let parsed: JobRequestBody = std.json.decode<JobRequestBody>(raw_body) catch {
+                std.json.Bad { .. } => {
+                    return http.Outcome.Reply(
+                        error_response(400u16, "bad_json", "Body is not valid JSON."),
+                    )
+                },
+            }
+            if parsed.url.trim().len() == 0u64 {
+                return http.Outcome.Reply(
+                    error_response(400u16, "bad_url", "url must not be empty."),
+                )
+            }
+            let job_id: u64 = std.sync.Shared.with_mutex<AppState, u64>(state, |mut st: AppState| {
+                let id: u64 = st.next_id
+                st.next_id = id + 1u64
+                st.jobs.push(JobRecord {
+                    job_id: id,
+                    url: parsed.url.clone(),
+                    status: STATUS_QUEUED,
+                    http_status: 0u16,
+                    body_len: 0u64,
+                    error: "",
+                })
+                id
+            })
+            let queued: QueuedJob = QueuedJob { job_id, url: parsed.url.clone() }
+            let send_res: Result<(), std.sync.SendError<QueuedJob>> = job_sink.try_send(move queued)
+            match send_res {
+                .Ok(()) => (),
+                .Err(.Full { .. }) => {
+                    update_job(state, job_id, STATUS_FAILED, 0u16, 0u64, "queue full")
+                    return http.Outcome.Reply(
+                        error_response(503u16, "queue_full", "Background queue is full."),
+                    )
+                },
+                .Err(.Closed { .. }) => {
+                    update_job(state, job_id, STATUS_FAILED, 0u16, 0u64, "queue closed")
+                    return http.Outcome.Reply(
+                        error_response(503u16, "queue_closed", "Background queue is closed."),
+                    )
+                },
+            }
+            return http.Outcome.Reply(
+                http.Response.json(
+                    202u16,
+                    AcceptedReply { job_id, status: STATUS_QUEUED },
+                ),
+            )
+        }
+
+        if req.route_id == ROUTE_GET_JOB {
+            let raw_id: str = req.param(0u64) ?? ""
+            let id: u64 = std.num.parse_u64(raw_id) catch {
+                std.Malformed { .. } => {
+                    return http.Outcome.Reply(
+                        error_response(404u16, "not_found", "Unknown job."),
+                    )
+                },
+                std.Overflow { .. } => {
+                    return http.Outcome.Reply(
+                        error_response(404u16, "not_found", "Unknown job."),
+                    )
+                },
+            }
+            let found: Option<JobStatusReply> =
+                std.sync.Shared.with_mutex<AppState, Option<JobStatusReply>>(
+                    state,
+                    |mut st: AppState| -> Option<JobStatusReply> { find_job_reply(st, id) },
+                )
+            if found is .Some(reply) {
+                return http.Outcome.Reply(http.Response.json(200u16, reply))
+            }
+            return http.Outcome.Reply(
+                error_response(404u16, "not_found", "Unknown job."),
+            )
+        }
+
+        http.Outcome.Reply(error_response(404u16, "not_found", "Unknown route."))
+    }
+}
+
+pub layer SpikeTicker(signals: std.sys.SignalWatcher): http.Ticker needs { std.sys.Signals } {
+    fn on_tick(_now_ms: u64) -> http.TickAction {
+        let sig: Option<std.sys.Signal> = std.sys.Signals.try_recv(signals) catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if sig is .Some(_) {
+            http.TickAction.Stop
+        } else {
+            http.TickAction.Continue
+        }
+    }
+}
+
+priv fn parse_port(raw: str) -> u16 {
+    let n: u64 = std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => 17266u64,
+        std.Overflow { .. } => 17266u64,
+    }
+    if n >= 1u64 && n <= 65535u64 {
+        n.to_u16()
+    } else {
+        17266u16
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let port: u16 = match std.sys.Env.var("SPIKE_PORT") {
+        .Some(raw) => parse_port(raw),
+        .None => 17266u16,
+    }
+
+    let listener: std.os.Fd = http.listen(port) catch {
+        err => {
+            std.sys.Stdio.eprintln("listen error: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Fs.close(move listener) catch {
+            err => std.sys.Stdio.eprintln("close listener error: $err"),
+        }
+    }
+
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
+        err => {
+            std.sys.Stdio.eprintln("signals open error: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Signals.close(move signals) catch {
+            err => std.sys.Stdio.eprintln("signals close error: $err"),
+        }
+    }
+
+    let state: std.sync.Shared<std.sync.Mutex<AppState>> =
+        std.sync.Shared.new_mutex<AppState>(AppState {
+            next_id: 1u64,
+            jobs: Vec.new<JobRecord>(),
+        })
+    let state_for_worker: std.sync.Shared<std.sync.Mutex<AppState>> = state.share()
+    defer state.release_mutex()
+    defer state_for_worker.release_mutex()
+
+    let queue: std.sync.Channel<QueuedJob> = std.sync.Channel.new<QueuedJob>(256u64)
+    defer std.sync.Channel.release(move queue)
+    let sink: std.sync.Sink<QueuedJob> = queue.sink()
+
+    std.sys.Stdio.eprintln("spike_background listening on 127.0.0.1:$port")
+
+    let client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let opts: http.ServeOptions = http.ServeOptions {
+        tick_ms: .Some(100u64),
+        drain_ms: 1000u64,
+    }
+
+    let serve_err: Option<str> = provide {
+        std.tasks.PoolTasks,
+        http.DnsLookup,
+        http.ClientFetch(client_cfg),
+    } {
+        scope {
+            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                run_worker(queue, state_for_worker)
+            }
+            let err: Option<str> = provide {
+                http.SseHub.None,
+                http.WorkerLane.None,
+                http.PipeLane.None,
+            } {
+                provide { SpikeExchange(move sink, state) } {
+                    provide { SpikeTicker(signals) } {
+                        try {
+                            http.serve_exchange_on(listener, opts)?
+                            Option.None
+                        } catch {
+                            std.sys.IoError { .. } => Option.Some("serve I/O error"),
+                            http.RouteConflict.Duplicate { .. }
+                                | http.RouteConflict.AmbiguousParam { .. }
+                                | http.RouteConflict.AmbiguousAffix { .. }
+                                | http.RouteConflict.DuplicateRouteId { .. }
+                                | http.RouteConflict.InvalidPattern { .. }
+                                | http.RouteConflict.BacktrackLimitExceeded { .. } =>
+                                Option.Some("serve route conflict"),
+                        }
+                    }
+                }
+            }
+            queue.close()
+            let _ = worker.join_ok()
+            err
+        }
+    }
+
+    if serve_err is .Some(msg) {
+        std.sys.Stdio.eprintln(msg)
+        return 1u8
+    }
+    0u8
+}
