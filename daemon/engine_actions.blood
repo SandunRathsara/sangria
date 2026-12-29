@@ -358,20 +358,20 @@ pub fn engine_remove(
             },
             .Err(SangriaError { .. }) => (),
         }
-        if reported.is_empty() {
-            for file in cached_files {
-                if !file.path.is_empty() {
-                    reported.push(std.path.join(stored.dir, file.path))
-                }
-            }
-            if stored.path is .Some(p) {
-                if !p.is_empty() {
-                    reported.push(p.clone())
-                }
-            }
-        }
         Aria2.remove(gid, true)?
         ea_best_effort_remove_result(gid)
+    }
+    if reported.is_empty() {
+        for file in cached_files {
+            if !file.path.is_empty() {
+                reported.push(std.path.join(stored.dir, file.path))
+            }
+        }
+        if stored.path is .Some(p) {
+            if !p.is_empty() {
+                reported.push(p.clone())
+            }
+        }
     }
     let removed: Result<ServerInfo, SangriaError> =
         std.sync.Shared.with_mutex<EngineState, Result<ServerInfo, SangriaError>>(
@@ -1031,7 +1031,8 @@ pub fn safe_delete_download_files(
     let t: u64 = 0u64
     while t < target_count {
         if targets.get_view(t) is .Some(path) {
-            if sec6_delete_file(canon_dir, path) {
+            let deleted: bool = sec6_delete_file(canon_dir, path)
+            if deleted || sec6_path_verified(canon_dir, path) {
                 let control: str = "$path.aria2"
                 let _ = sec6_delete_file(canon_dir, control)
             }

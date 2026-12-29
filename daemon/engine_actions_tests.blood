@@ -1014,3 +1014,38 @@ test "security_sec6_blocks_symlink_escape_and_outside_paths" {
         let _ = try std.sys.Fs.remove_tree(root)
     }
 }
+
+test "orchestrator_adversarial_sec6_prefix_collision_orphan_control_and_symlink_dir" {
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let seed = std.sys.Fs.temp_seed("sangria-t17-adv")
+        let root: str = "/tmp/sangria-t17-adv-${seed.0}-${seed.1}"
+        let _ = try std.sys.Fs.remove_tree(root)
+        std.sys.Fs.create_dir_mode(root, 0o700u32)?
+        let downloads: str = "$root/downloads"
+        let downloads2: str = "$root/downloads2"
+        let outside_empty: str = "$root/outside_empty"
+        std.sys.Fs.create_dir_mode(downloads, 0o700u32)?
+        std.sys.Fs.create_dir_mode(downloads2, 0o700u32)?
+        std.sys.Fs.create_dir_mode(outside_empty, 0o700u32)?
+        std.sys.write_text("$downloads2/sibling.bin", "must-stay")?
+        std.sys.write_text("$downloads/orphan.bin.aria2", "orphan-ctl")?
+        std.sys.Fs.symlink(outside_empty, "$downloads/empty_link")?
+
+        // Prefix-sibling directory (/downloads2/sibling.bin) must NOT be deleted.
+        // Orphan control file (orphan.bin.aria2 when orphan.bin is absent) IS deleted.
+        // Multi-file empty-dir cleanup must NOT delete symlinked empty directory or its target.
+        let reported: Vec<str> = Vec.new<str>()
+        reported.push("$downloads2/sibling.bin")
+        reported.push("$downloads/orphan.bin")
+        reported.push("$downloads/empty_link/ghost.bin")
+        safe_delete_download_files(downloads, reported, .None, true)
+
+        assert ea_exists("$downloads2/sibling.bin")
+        assert !ea_exists("$downloads/orphan.bin.aria2")
+        assert ea_exists("$downloads/empty_link")
+        assert ea_exists(outside_empty)
+        assert ea_exists(downloads)
+
+        let _ = try std.sys.Fs.remove_tree(root)
+    }
+}
