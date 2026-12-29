@@ -2,8 +2,9 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 1 (T-00 in progress)
-- **Next action:** Complete T-00 scaffold, commit to `main`, proceed to T-01 (Spike A: server pattern).
+- **Current wave:** Wave 1 complete (T-00, T-01 done); launching Wave 2 spikes (T-02, T-03, T-04, then T-05; max 3 parallel workers).
+- **Next action:** Review and verify Wave 2 spikes as they finish, then run Wave 3 (T-06 cookbook -> T-07 contracts).
+- **Wave 1 highlights:** T-00 scaffold passes `scripts/check.sh all` (daemon + web + shellcheck); `BLOOD_DB` left unset (per-checkout auto-isolation verified). T-01 verified `http.Exchange` + `http.SseHub.Memory` + `http.Ticker` + `http.serve_exchange_on`: Host guard 403, JSON params/body, static SPA + cache/security headers, 2 concurrent SSE clients receiving immediate `state` snapshot + 1s `tick` broadcasts, clean SIGTERM exit 0, and `http.TestServer` unit test passing with 0 lint findings.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -13,7 +14,7 @@
 
 - `shellcheck` shim in `mise` was activated globally (`mise use -g shellcheck@0.11.0`).
 - `daemon/package.blood` includes direct deps `http`, `toml`, `schedule`, `tls` and grant `["http", "tls.io"]` with `toolchain: "0.0.26"`.
-- `BLOOD_DB` isolation policy: recorded after T-00 parallel worktree experiment.
+- `BLOOD_DB` isolation policy: **leave `BLOOD_DB` unset**. Verified in T-00 that Blood 0.0.26 rejects `BLOOD_DB` inside a checkout and automatically isolates stores per checkout path under `~/.cache/blood/v1/ws/` (parallel divergent builds both exited 0).
 
 ## Open Questions for Owner
 
@@ -25,11 +26,11 @@
 
 | Task | Title | Who | Think | State | Branch | Commit | Evidence (pasted gate output) |
 |---|---|---|---|---|---|---|---|
-| T-00 | Scaffold | O | — | in_progress | main | — | — |
-| T-01 | Spike A: server pattern | O | — | pending | — | — | — |
-| T-02 | Spike B: aria2 link | W | max | pending | — | — | — |
-| T-03 | Spike C: background lane | W | max | pending | — | — | — |
-| T-04 | Spike D: Web Push cryptography | W* | max | pending | — | — | — |
+| T-00 | Scaffold | O | — | done | main | `b92a7b1` | `ok: check; ok: 0 lint findings; passed=2; built sangria; svelte-check 0 errors; vitest 1 passed; budget 11.1/300 KiB; shellcheck ok; check all OK; hello server served /api/health & /index.html & SIGTERM exit 0` |
+| T-01 | Spike A: server pattern | O | — | done | main | `9917bcb` | `ok: check; ok: 0 lint findings; passed=1 (TestServer); built spike-server; live test: HTTP 403 bad Host, GET/POST JSON, SPA no-cache + security headers, 2 concurrent SSE clients received snapshot + 1s tick frames, SIGTERM SERVER_EXIT=0` |
+| T-02 | Spike B: aria2 link | W | max | in_progress | — | — | — |
+| T-03 | Spike C: background lane | W | max | in_progress | — | — | — |
+| T-04 | Spike D: Web Push cryptography | W* | max | in_progress | — | — | — |
 | T-05 | Spike E: magnet flow | W | high | pending | — | — | — |
 | T-06 | Cookbook | O | — | pending | — | — | — |
 | T-07 | Contracts | O | — | pending | — | — | — |
