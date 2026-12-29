@@ -1,0 +1,242 @@
+namespace sangria
+
+@derive(std.Json, std.Eq)
+priv struct T11LineVector {
+    pub input: str,
+    pub valid: bool,
+    pub kind: Option<str>,
+    pub host: Option<str>,
+    pub name: Option<str>,
+    pub total_bytes: Option<u64>,
+    pub reason: Option<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct T11ClipboardVector {
+    pub name: str,
+    pub text: str,
+    pub accepted: bool,
+    pub count: u64,
+}
+
+@derive(std.Json, std.Eq)
+priv struct T11LinksFixture {
+    pub line_vectors: Vec<T11LineVector>,
+    pub clipboard_vectors: Vec<T11ClipboardVector>,
+}
+
+fn load_links_fixture() -> T11LinksFixture needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw: str = std.sys.Fs.read_text("../fixtures/links.json")?
+    std.json.decode<T11LinksFixture>(raw)?
+}
+
+test "all_fixture_line_vectors_pass" {
+    provide { std.sys.Host } {
+        let fixture: T11LinksFixture = load_links_fixture()?
+        assert fixture.line_vectors.len() >= 60u64
+        for vec in fixture.line_vectors {
+            let res: LinkValidation = validate_link(vec.input)
+            if vec.valid {
+                match res {
+                    LinkValidation.Valid(parsed) => {
+                        assert vec.kind == .Some(parsed.kind)
+                        assert vec.host == parsed.host
+                        assert vec.name == .Some(parsed.name)
+                        assert vec.total_bytes == parsed.total_bytes
+                        assert vec.reason == .None
+                    },
+                    LinkValidation.Invalid { .. } => assert false,
+                }
+            } else {
+                match res {
+                    LinkValidation.Valid(_) => assert false,
+                    LinkValidation.Invalid { reason } => {
+                        assert vec.reason == .Some(reason)
+                        assert vec.kind == .None
+                        assert vec.host == .None
+                        assert vec.name == .None
+                        assert vec.total_bytes == .None
+                    },
+                }
+            }
+        }
+    }
+}
+
+test "all_fixture_clipboard_vectors_pass" {
+    provide { std.sys.Host } {
+        let fixture: T11LinksFixture = load_links_fixture()?
+        assert fixture.clipboard_vectors.len() >= 5u64
+        for vec in fixture.clipboard_vectors {
+            let result: BatchParseResult = parse_link_batch(vec.text)?
+            let accepted: bool =
+                result.rejected.is_empty() && !result.valid.is_empty()
+            let count: u64 = if accepted { result.valid.len() } else { 0u64 }
+            assert accepted == vec.accepted
+            assert count == vec.count
+        }
+    }
+}
+
+test "batch_dedup_line_numbers_and_50_limit" {
+    let mixed: str =
+        "https://example.org/a.zip\n\nnot a link\n  https://example.org/a.zip  \nfile:///etc/passwd\n"
+    let result: BatchParseResult = parse_link_batch(mixed)?
+    assert result.valid.len() == 1u64
+    assert result.valid.get(0u64)?.source == "https://example.org/a.zip"
+    assert result.rejected.len() == 2u64
+    let rej0: RejectedLink = result.rejected.get(0u64)?
+    assert rej0.line == 3u64
+    assert rej0.text == "not a link"
+    assert rej0.reason == "not_a_link"
+    let rej1: RejectedLink = result.rejected.get(1u64)?
+    assert rej1.line == 5u64
+    assert rej1.text == "file:///etc/passwd"
+    assert rej1.reason == "unsupported_scheme"
+
+    let text50: str = ""
+    let k: u64 = 0u64
+    while k < 50u64 {
+        text50.push("https://example.org/file-${k}.bin\n")
+        k = k + 1u64
+    }
+    let ok50: BatchParseResult = parse_link_batch(text50)?
+    assert ok50.valid.len() == 50u64
+    assert ok50.rejected.is_empty()
+
+    let text51: str = text50.clone()
+    text51.push("https://example.org/file-50.bin\n")
+    let res51: Result<u64, SangriaError> = try {
+        let batch51: BatchParseResult = parse_link_batch(text51)?
+        batch51.valid.len()
+    }
+    match res51 {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == 422u16
+            assert err.code == "too_many_links"
+            assert err.message == "Only 50 links can be added at once."
+        },
+    }
+}
+
+test "oversized_url_rejected" {
+    let url8192: str = "https://example.org/"
+    while url8192.len() < 8192u64 {
+        url8192.push("a")
+    }
+    assert url8192.len() == 8192u64
+    match validate_link(url8192) {
+        LinkValidation.Valid(parsed) => {
+            assert parsed.kind == "http"
+            assert parsed.host == .Some("example.org")
+            assert parsed.name.len() == 8172u64
+        },
+        LinkValidation.Invalid { .. } => assert false,
+    }
+    let url8193: str = url8192.clone()
+    url8193.push("a")
+    assert url8193.len() == 8193u64
+    match validate_link(url8193) {
+        LinkValidation.Valid(_) => assert false,
+        LinkValidation.Invalid { reason } => {
+            assert reason == "not_a_link"
+        },
+    }
+}
+
+test "no_trap_fuzz_arbitrary_inputs" {
+    let tokens: Vec<str> = [
+        "https://",
+        "http://",
+        "ftp://",
+        "sftp://",
+        "file://",
+        "javascript://",
+        "magnet:?",
+        "xt=",
+        "urn:btih:",
+        "0123456789abcdef0123456789abcdef01234567",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+        "dn=",
+        "xl=",
+        "&",
+        "=",
+        "?",
+        "#",
+        "/",
+        "[",
+        "]",
+        ":",
+        "@",
+        "%",
+        "%2",
+        "%ZZ",
+        "%FF%FE",
+        "%20",
+        "+",
+        "a",
+        "Z",
+        "0",
+        ".",
+        "_",
+        "-",
+        " ",
+        "\t",
+        "\r",
+        "\n",
+        "é",
+        "日本",
+        "😀",
+    ]
+    let token_count: u64 = tokens.len()
+    let state: u64 = 42u64
+    let n: u64 = 0u64
+    while n < 600u64 {
+        state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+        let pick_count: u64 = state % 12u64
+        let input: str = ""
+        let p: u64 = 0u64
+        while p < pick_count {
+            state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+            let idx: u64 = state % token_count
+            match tokens.get_cloned(idx) {
+                .Some(tok) => input.push(tok),
+                .None => (),
+            }
+            p = p + 1u64
+        }
+        match validate_link(input) {
+            LinkValidation.Valid(_) => (),
+            LinkValidation.Invalid { .. } => (),
+        }
+        let dec_plus: str = percent_decode(input, true)
+        let dec_plain: str = percent_decode(input, false)
+        assert dec_plus.len() >= 0u64
+        assert dec_plain.len() >= 0u64
+        n = n + 1u64
+    }
+
+    assert percent_decode("%", false) == "%"
+    assert percent_decode("%2", false) == "%2"
+    assert percent_decode("%ZZ", false) == "%ZZ"
+    assert percent_decode("%FF%FE", false) == "%FF%FE"
+    assert percent_decode("a%20b", false) == "a b"
+    assert percent_decode("a+b", true) == "a b"
+    assert percent_decode("a+b", false) == "a+b"
+    assert percent_decode("%c3%a9", false) == "é"
+    assert percent_decode("100%", false) == "100%"
+
+    let long_input: str = "https://example.org/"
+    while long_input.len() < 9000u64 {
+        long_input.push("segment/")
+    }
+    match validate_link(long_input) {
+        LinkValidation.Valid(_) => (),
+        LinkValidation.Invalid { reason } => {
+            assert reason == "not_a_link"
+        },
+    }
+    let decoded_long: str = percent_decode(long_input, true)
+    assert decoded_long.len() > 0u64
+}
