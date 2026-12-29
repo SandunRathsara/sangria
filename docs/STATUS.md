@@ -60,11 +60,11 @@
 | T-21 | Locations and folders | W* | high | done | t3/locations-crud-folder-browser | `d54f35f` | `verify-task T-21 PASS + W* hardening (both-set resolve->400, denied->403, real-OS symlink & 0500/0000 adversarial tests); ok: check; ok: 0 lint findings; passed=50; check all OK` |
 | T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
 | T-23 | API: state, probes, downloads | W | high | in_progress | — | — | — |
-| T-24 | API: locations, folders, push endpoints | W | high | in_progress | — | — | — |
+| T-24 | API: locations, folders, push endpoints | W | high | done | t3/locations-fs-push-handlers | `e260214` | `verify-task T-24 PASS; ok: check; ok: 0 lint findings; passed=77 (locations CRUD/reorder/errors, fs list/mkdir/%-encoding/NUL, push subscribe/test/unsubscribe/off); check all OK` |
 | T-25 | API: events | W | max | in_progress | — | — | — |
 | T-26 | Push: VAPID | W* | high | done | t3/web-push-vapid-keys-jwt | `a8462b0` | `verify-task T-26 PASS + W* full review; ok: check; ok: 0 lint findings; passed=62 (keygen/reload, corrupt/mismatch reject, ES256 JWT sign/verify, origin/auth header, DER<->raw); check all OK` |
 | T-27 | Push: encryption | W* | high | done | t3/0455e77b | `7b3ff5d` | `verify-task T-27 PASS + W* full review; ok: check; ok: 0 lint findings; passed=74 (RFC 8291 Appendix A exact 144B, padded/unpadded key validation, payload builders, 1000B UTF-8 truncation); check all OK` |
-| T-28 | Push: sender | W | max | pending | — | — | — |
+| T-28 | Push: sender | W | max | in_progress | — | — | — |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
