@@ -43,7 +43,7 @@
 | T-05 | Spike E: magnet flow | W | high | done | t3/spike-e-magnet-flow | `442606c` | `verify-task T-05 PASS; shellcheck ok; live aria2 1.37.0 Ubuntu magnet: follow-torrent=false ok, changeOption NOT effective -> Fallback B verified (dir_b=2 dir_a=0), paused totalLength=0 -> sum getFiles; api-contract §9.5 updated; check all OK` |
 | T-06 | Cookbook | O | — | done | main | `c318c56` | `spikes/server ok: check, 0 lint, passed=2 (incl. atomic 0600 write & JSON Option); 14 compile-verified Blood patterns in docs/blood-notes.md` |
 | T-07 | Contracts | O | — | done | main | `54a16c8` | `scripts/check.sh all OK: daemon check/0 lint/passed=4 (17 fixtures roundtrip + fake layers); web svelte-check 0 err, eslint/prettier ok, vitest 12 passed (11 contract tests + smoke), bundle 11.1 KiB; shellcheck ok` |
-| T-10 | Config and paths | W | high | in_progress | — | — | — |
+| T-10 | Config and paths | W | high | done | t3/config-and-paths | `5fc4e50` | `verify-task T-10 PASS; ok: check; ok: 0 lint findings; passed=22 (defaults, all keys + tilde, unknown key/section errors, range/type errors, XDG/env overrides); check all OK` |
 | T-11 | Links | W | high | done | t3/links-validation-parsing | `a216375` | `verify-task T-11 PASS; ok: check; ok: 0 lint findings; passed=16 (all 70 link + 5 clipboard fixture vectors, batch/50-limit, 8192B boundary, 600-input fuzz test); check all OK` |
 | T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
 | T-13 | aria2 RPC client | W | high | in_progress | — | — | — |
@@ -65,7 +65,7 @@
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | in_progress | — | — | — |
-| T-42 | Mock daemon | W | high | pending | — | — | — |
+| T-42 | Mock daemon | W | high | in_progress | — | — | — |
 | T-43 | App shell | W | high | pending | — | — | — |
 | T-44 | Download card and progress bar | W | max | pending | — | — | — |
 | T-45 | Downloads list | W | high | pending | — | — | — |
@@ -110,7 +110,7 @@
 | DMN-3 | Auto-restart `aria2c` with 1s->30s backoff, UI shows restarting | T-15, T-43 | AT-10 | pending |
 | DMN-4 | `--stop-with-process` and clean `saveSession` + `shutdown` | T-15, T-29 | AT-3, AT-10 | pending |
 | DMN-5 | Unfinished downloads survive daemon/aria2 restart & reboot | T-15, T-18 | AT-3, MT-2 | pending |
-| DMN-6 | Optional-key `config.toml`, clear error on invalid/unknown key | T-10 | AT-1 | pending |
+| DMN-6 | Optional-key `config.toml`, clear error on invalid/unknown key | T-10 | AT-1 | covered |
 | DMN-7 | `sangria version` and `sangria doctor` | T-29 | AT-1, AT-13 | pending |
 | DMN-8 | Serve static web app + API on same port with SPA fallback | T-22, T-29 | AT-2, AT-9 | pending |
 | ADD-1 | Always-visible Add download control (FAB / header / `N`) | T-43, T-47 | AT-2, AT-5 | pending |
