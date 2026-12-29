@@ -1,0 +1,22 @@
+{
+  "id": 42,
+  "kind": "http",
+  "source": "https://releases.example.org/tool-2.4.1-linux-x86_64.tar.gz",
+  "name": "tool-2.4.1-linux-x86_64.tar.gz",
+  "dir": "/home/sam/Downloads",
+  "path": "/home/sam/Downloads/tool-2.4.1-linux-x86_64.tar.gz",
+  "location_id": 1,
+  "location_name": "Downloads",
+  "status": "downloading",
+  "total_bytes": 734003200,
+  "completed_bytes": 183500800,
+  "speed_bps": 5242880,
+  "eta_seconds": 105,
+  "connections": 8,
+  "seeders": null,
+  "file_count": 1,
+  "error": null,
+  "added_at_ms": 1798560277000,
+  "started_at_ms": 1798560278000,
+  "finished_at_ms": null
+}

@@ -1,0 +1,27 @@
+{
+  "id": 46,
+  "kind": "magnet",
+  "source": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Album",
+  "name": "Album",
+  "dir": "/mnt/media/music",
+  "path": "/mnt/media/music/Album",
+  "location_id": 2,
+  "location_name": "Music",
+  "status": "downloading",
+  "total_bytes": 62914560,
+  "completed_bytes": 41943040,
+  "speed_bps": 4980736,
+  "eta_seconds": 5,
+  "connections": 12,
+  "seeders": 4,
+  "file_count": 2,
+  "error": null,
+  "added_at_ms": 1798560270000,
+  "started_at_ms": 1798560275000,
+  "finished_at_ms": null,
+  "average_speed_bps": 4980736,
+  "files": [
+    { "path": "Album/01 - Intro.flac", "total_bytes": 31457280, "completed_bytes": 31457280 },
+    { "path": "Album/02 - Main.flac", "total_bytes": 31457280, "completed_bytes": 10485760 }
+  ]
+}

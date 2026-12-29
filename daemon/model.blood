@@ -1,0 +1,462 @@
+namespace sangria
+
+// Contract data model mirroring docs/api-contract.md (§2–§5, §7, §8, §10).
+// Orchestrator-owned; workers must not edit this file.
+
+pub const SCHEMA_VERSION: u64 = 1u64
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiErrorDetail {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiErrorEnvelope {
+    pub error: ApiErrorDetail,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DownloadError {
+    pub code: str,
+    pub message: str,
+    pub aria2_code: Option<i64>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DownloadFile {
+    pub path: str,
+    pub total_bytes: u64,
+    pub completed_bytes: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Download {
+    pub id: u64,
+    pub kind: str,
+    pub source: str,
+    pub name: str,
+    pub dir: str,
+    pub path: Option<str>,
+    pub location_id: Option<u64>,
+    pub location_name: str,
+    pub status: str,
+    pub total_bytes: Option<u64>,
+    pub completed_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub connections: u64,
+    pub seeders: Option<u64>,
+    pub file_count: u64,
+    pub error: Option<DownloadError>,
+    pub added_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DownloadDetail {
+    pub id: u64,
+    pub kind: str,
+    pub source: str,
+    pub name: str,
+    pub dir: str,
+    pub path: Option<str>,
+    pub location_id: Option<u64>,
+    pub location_name: str,
+    pub status: str,
+    pub total_bytes: Option<u64>,
+    pub completed_bytes: u64,
+    pub speed_bps: u64,
+    pub eta_seconds: Option<u64>,
+    pub connections: u64,
+    pub seeders: Option<u64>,
+    pub file_count: u64,
+    pub error: Option<DownloadError>,
+    pub added_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+    pub average_speed_bps: u64,
+    pub files: Vec<DownloadFile>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ProbeFile {
+    pub path: str,
+    pub total_bytes: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Probe {
+    pub id: u64,
+    pub status: str,
+    pub kind: str,
+    pub source: str,
+    pub host: Option<str>,
+    pub name: str,
+    pub total_bytes: Option<u64>,
+    pub file_count: u64,
+    pub files: Vec<ProbeFile>,
+    pub peers: Option<u64>,
+    pub started_at_ms: u64,
+    pub error: Option<DownloadError>,
+    pub duplicate_of: Option<u64>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct Location {
+    pub id: u64,
+    pub name: str,
+    pub path: str,
+    pub icon: str,
+    pub is_default: bool,
+    pub position: u64,
+    pub available: bool,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct EngineInfo {
+    pub state: str,
+    pub version: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushInfo {
+    pub enabled: bool,
+    pub public_key: Option<str>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ServerInfo {
+    pub version: str,
+    pub host_name: str,
+    pub engine: EngineInfo,
+    pub push: PushInfo,
+    pub home_dir: str,
+    pub speed_bps: u64,
+    pub active_count: u64,
+    pub completed_total: u64,
+    pub failed_total: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StateSnapshot {
+    pub server: ServerInfo,
+    pub downloads: Vec<Download>,
+    pub locations: Vec<Location>,
+    pub probes: Vec<Probe>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct HealthResponse {
+    pub ok: bool,
+    pub version: str,
+    pub engine_state: str,
+}
+
+// Endpoint request/response payloads (§3.2–§3.5)
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct RejectedLink {
+    pub line: u64,
+    pub text: str,
+    pub reason: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CreateProbesRequest {
+    pub text: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CreateProbesResponse {
+    pub probes: Vec<Probe>,
+    pub rejected: Vec<RejectedLink>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StartDownloadRequest {
+    pub probe_id: u64,
+    pub location_id: Option<u64> = .None,
+    pub dir: Option<str> = .None,
+    pub name: Option<str> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DownloadPageResponse {
+    pub downloads: Vec<Download>,
+    pub has_more: bool,
+}
+
+@derive(Copy, std.Json, std.Eq, std.Show)
+pub struct AffectedResponse {
+    pub affected: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocationsResponse {
+    pub locations: Vec<Location>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CreateLocationRequest {
+    pub name: str,
+    pub path: str,
+    pub icon: str,
+    pub is_default: bool = false,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct UpdateLocationRequest {
+    pub name: Option<str> = .None,
+    pub path: Option<str> = .None,
+    pub icon: Option<str> = .None,
+    pub is_default: Option<bool> = .None,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ReorderLocationsRequest {
+    pub ids: Vec<u64>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FsEntry {
+    pub name: str,
+    pub path: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FsShortcut {
+    pub name: str,
+    pub path: str,
+    pub kind: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct FsListResponse {
+    pub path: str,
+    pub parent: Option<str>,
+    pub writable: bool,
+    pub entries: Vec<FsEntry>,
+    pub shortcuts: Vec<FsShortcut>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MkdirRequest {
+    pub parent: str,
+    pub name: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct MkdirResponse {
+    pub path: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushKeys {
+    pub p256dh: str,
+    pub auth: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushSubscribeRequest {
+    pub endpoint: str,
+    pub keys: PushKeys,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushEndpointRequest {
+    pub endpoint: str,
+}
+
+@derive(Copy, std.Json, std.Eq, std.Show)
+pub struct IdEvent {
+    pub id: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushPayload {
+    @std.Json(rename: "type")
+    pub event_type: str,
+    pub download_id: Option<u64>,
+    pub title: str,
+    pub body: str,
+    pub url: str,
+}
+
+// SSE Event union (§4)
+
+@derive(std.Eq, std.Show)
+pub enum SseEvent {
+    State(StateSnapshot),
+    Download(Download),
+    DownloadRemoved(u64),
+    Probe(Probe),
+    ProbeRemoved(u64),
+    Locations(Vec<Location>),
+    Server(ServerInfo),
+}
+
+// On-disk state files (§10)
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StoredDownload {
+    pub schema: u64 = 1u64,
+    pub id: u64,
+    pub kind: str,
+    pub source: str,
+    pub name: str,
+    pub dir: str,
+    pub path: Option<str>,
+    pub location_id: Option<u64>,
+    pub location_name: str,
+    pub status: str,
+    pub total_bytes: Option<u64>,
+    pub completed_bytes: u64,
+    pub file_count: u64,
+    pub error: Option<DownloadError>,
+    pub added_at_ms: u64,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+    pub gid: Option<str>,
+    pub average_speed_bps: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DownloadsFile {
+    pub schema: u64 = 1u64,
+    pub next_id: u64 = 1u64,
+    pub downloads: Vec<StoredDownload> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StoredLocation {
+    pub id: u64,
+    pub name: str,
+    pub path: str,
+    pub icon: str,
+    pub is_default: bool,
+    pub position: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct LocationsFile {
+    pub schema: u64 = 1u64,
+    pub next_id: u64 = 1u64,
+    pub locations: Vec<StoredLocation> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct StoredPushSubscription {
+    pub endpoint: str,
+    pub p256dh: str,
+    pub auth: str,
+    pub added_at_ms: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct PushFile {
+    pub schema: u64 = 1u64,
+    pub subscriptions: Vec<StoredPushSubscription> = [],
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct VapidFile {
+    pub schema: u64 = 1u64,
+    pub private_key: str,
+    pub public_key: str,
+}
+
+// Configuration (§8)
+
+@derive(std.Eq, std.Show)
+pub struct Config {
+    pub server_port: u16 = 7264u16,
+    pub server_allowed_hosts: Vec<str> = [],
+    pub aria2_path: str = "aria2c",
+    pub aria2_rpc_port: u16 = 7265u16,
+    pub aria2_max_concurrent_downloads: u64 = 3u64,
+    pub aria2_connections_per_download: u64 = 8u64,
+    pub aria2_extra_options: Vec<str> = [],
+    pub downloads_default_dir: str = "~/Downloads",
+    pub downloads_history_limit: u64 = 2000u64,
+    pub torrent_seed_minutes: u64 = 0u64,
+    pub push_enabled: bool = true,
+    pub push_contact: str = "https://github.com/SandunRathsara/sangria",
+    pub config_path: str = "",
+    pub data_dir: str = "",
+    pub web_dir: str = "",
+    pub home_dir: str = "",
+}
+
+// Internal aria2 RPC model (used by Aria2 service & Engine/Probes)
+
+@derive(std.Eq, std.Show)
+pub struct Aria2Option {
+    pub key: str,
+    pub value: str,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Aria2FileEntry {
+    pub index: u64,
+    pub path: str,
+    pub length: u64,
+    pub completed_length: u64,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Aria2Job {
+    pub gid: str,
+    pub status: str,
+    pub total_length: u64,
+    pub completed_length: u64,
+    pub download_speed: u64,
+    pub connections: u64,
+    pub num_seeders: Option<u64>,
+    pub error_code: Option<i64>,
+    pub error_message: str,
+    pub dir: str,
+    pub files: Vec<Aria2FileEntry>,
+    pub is_bittorrent: bool,
+    pub bt_name: Option<str>,
+    pub followed_by: Vec<str>,
+    pub following: Option<str>,
+}
+
+@derive(std.Eq, std.Show)
+pub struct Aria2AllJobs {
+    pub active: Vec<Aria2Job>,
+    pub waiting: Vec<Aria2Job>,
+    pub stopped: Vec<Aria2Job>,
+}
+
+// Unified domain error mapped to HTTP status + api-contract §5.1 codes
+
+@derive(std.Eq, std.Show)
+pub struct SangriaError {
+    pub status: u16,
+    pub code: str,
+    pub message: str,
+}
+
+pub fn sangria_error(status: u16, code: str, message: str) -> SangriaError {
+    SangriaError { status, code: code.clone(), message: message.clone() }
+}
+
+// Resolved target for starting a download
+@derive(std.Eq, std.Show)
+pub struct ResolvedDir {
+    pub dir: str,
+    pub location_id: Option<u64>,
+    pub location_name: str,
+}
+
+// Probe hand-over when starting a download (Probes.take)
+@derive(std.Eq, std.Show)
+pub struct TakenProbe {
+    pub probe: Probe,
+    pub gid: Option<str>,
+    pub followed_gid: Option<str>,
+    pub probe_dir: str,
+}

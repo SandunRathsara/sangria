@@ -1,0 +1,15 @@
+{
+  "id": 6,
+  "status": "probing",
+  "kind": "http",
+  "source": "https://releases.example.org/app.AppImage",
+  "host": "releases.example.org",
+  "name": "app.AppImage",
+  "total_bytes": null,
+  "file_count": 1,
+  "files": [],
+  "peers": null,
+  "started_at_ms": 1798560270000,
+  "error": null,
+  "duplicate_of": null
+}

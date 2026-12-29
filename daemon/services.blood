@@ -1,0 +1,129 @@
+namespace sangria
+
+// Service interfaces from docs/implementation-plan.md §5.1 plus compiling test/noop layers.
+// Orchestrator-owned; workers must not edit this file.
+
+pub service Aria2 {
+    fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError };
+    fn tell_all() -> Aria2AllJobs fails { SangriaError };
+    fn tell_status(gid: str) -> Aria2Job fails { SangriaError };
+    fn get_files(gid: str) -> Vec<Aria2FileEntry> fails { SangriaError };
+    fn pause(gid: str) fails { SangriaError };
+    fn unpause(gid: str) fails { SangriaError };
+    fn remove(gid: str, force: bool) fails { SangriaError };
+    fn remove_result(gid: str) fails { SangriaError };
+    fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError };
+    fn version() -> str fails { SangriaError };
+    fn save_session() fails { SangriaError };
+    fn shutdown() fails { SangriaError };
+}
+
+pub service Supervisor {
+    fn state() -> EngineInfo;
+    fn tick(now_ms: u64) -> EngineInfo;
+    fn stop();
+}
+
+pub service Store {
+    fn load_downloads() -> DownloadsFile fails { SangriaError };
+    fn save_downloads(file: DownloadsFile) fails { SangriaError };
+    fn load_locations() -> LocationsFile fails { SangriaError };
+    fn save_locations(file: LocationsFile) fails { SangriaError };
+    fn load_push() -> PushFile fails { SangriaError };
+    fn save_push(file: PushFile) fails { SangriaError };
+    fn load_vapid() -> Option<VapidFile> fails { SangriaError };
+    fn save_vapid(file: VapidFile) fails { SangriaError };
+}
+
+pub service Locations {
+    fn list() -> Vec<Location> fails { SangriaError };
+    fn create(req: CreateLocationRequest) -> Location fails { SangriaError };
+    fn update(id: u64, req: UpdateLocationRequest) -> Location fails { SangriaError };
+    fn delete(id: u64) fails { SangriaError };
+    fn reorder(ids: Vec<u64>) -> Vec<Location> fails { SangriaError };
+    fn fs_list(path: Option<str>, show_hidden: bool) -> FsListResponse fails { SangriaError };
+    fn mkdir(parent: str, name: str) -> MkdirResponse fails { SangriaError };
+    fn resolve(location_id: Option<u64>, dir: Option<str>) -> ResolvedDir fails { SangriaError };
+}
+
+pub service Probes {
+    fn list() -> Vec<Probe>;
+    fn create(text: str, now_ms: u64) -> CreateProbesResponse fails { SangriaError };
+    fn get(id: u64) -> Probe fails { SangriaError };
+    fn retry(id: u64, now_ms: u64) -> Probe fails { SangriaError };
+    fn cancel(id: u64);
+    fn take(id: u64) -> TakenProbe fails { SangriaError };
+    fn tick(jobs: Aria2AllJobs, now_ms: u64);
+}
+
+pub service Engine {
+    fn state() -> StateSnapshot fails { SangriaError };
+    fn list_history(before_id: Option<u64>, limit: u64) -> DownloadPageResponse fails { SangriaError };
+    fn detail(id: u64) -> DownloadDetail fails { SangriaError };
+    fn start(req: StartDownloadRequest, now_ms: u64) -> Download fails { SangriaError };
+    fn pause(id: u64, now_ms: u64) -> Download fails { SangriaError };
+    fn resume(id: u64, now_ms: u64) -> Download fails { SangriaError };
+    fn retry(id: u64, now_ms: u64) -> Download fails { SangriaError };
+    fn remove(id: u64, delete_files: bool) fails { SangriaError };
+    fn pause_all(now_ms: u64) -> u64 fails { SangriaError };
+    fn resume_all(now_ms: u64) -> u64 fails { SangriaError };
+    fn clear_finished() -> u64 fails { SangriaError };
+    fn tick(jobs: Aria2AllJobs, now_ms: u64);
+    fn recover(now_ms: u64) fails { SangriaError };
+}
+
+pub service Events {
+    fn publish(event: SseEvent);
+}
+
+pub service Push {
+    fn config() -> PushInfo;
+    fn subscribe(req: PushSubscribeRequest, now_ms: u64) fails { SangriaError };
+    fn unsubscribe(endpoint: str) fails { SangriaError };
+    fn test_push(endpoint: str) fails { SangriaError };
+    fn notify(download: Download);
+}
+
+// Compiling baseline fake/noop layers for contract checks and unit tests.
+
+pub layer Supervisor.Fixed(info: EngineInfo): Supervisor {
+    fn state() -> EngineInfo { info.clone() }
+    fn tick(_now_ms: u64) -> EngineInfo { info.clone() }
+    fn stop() {}
+}
+
+pub layer Events.Recorder(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+): Events {
+    fn publish(event: SseEvent) {
+        std.sync.Shared.with_mutex<Vec<SseEvent>, ()>(log, |mut items: Vec<SseEvent>| {
+            items.push(event.clone())
+        })
+    }
+}
+
+pub layer Push.Off: Push {
+    fn config() -> PushInfo { PushInfo { enabled: false, public_key: .None } }
+    fn subscribe(_req: PushSubscribeRequest, _now_ms: u64) fails { SangriaError } {
+        fail sangria_error(404u16, "push_disabled", "Push notifications are disabled.")
+    }
+    fn unsubscribe(_endpoint: str) fails { SangriaError } {}
+    fn test_push(_endpoint: str) fails { SangriaError } {
+        fail sangria_error(404u16, "push_disabled", "Push notifications are disabled.")
+    }
+    fn notify(_download: Download) {}
+}
+
+pub layer Push.Recorder(
+    notified: std.sync.Shared<std.sync.Mutex<Vec<Download>>>,
+): Push {
+    fn config() -> PushInfo { PushInfo { enabled: true, public_key: .Some("TEST_PUB_KEY") } }
+    fn subscribe(_req: PushSubscribeRequest, _now_ms: u64) fails { SangriaError } {}
+    fn unsubscribe(_endpoint: str) fails { SangriaError } {}
+    fn test_push(_endpoint: str) fails { SangriaError } {}
+    fn notify(download: Download) {
+        std.sync.Shared.with_mutex<Vec<Download>, ()>(notified, |mut items: Vec<Download>| {
+            items.push(download.clone())
+        })
+    }
+}

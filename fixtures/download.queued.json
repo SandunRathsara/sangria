@@ -1,0 +1,22 @@
+{
+  "id": 40,
+  "kind": "http",
+  "source": "https://releases.example.org/queued-archive.tar.xz",
+  "name": "queued-archive.tar.xz",
+  "dir": "/home/sam/Downloads",
+  "path": null,
+  "location_id": 1,
+  "location_name": "Downloads",
+  "status": "queued",
+  "total_bytes": 524288000,
+  "completed_bytes": 0,
+  "speed_bps": 0,
+  "eta_seconds": null,
+  "connections": 0,
+  "seeders": null,
+  "file_count": 1,
+  "error": null,
+  "added_at_ms": 1798560100000,
+  "started_at_ms": null,
+  "finished_at_ms": null
+}

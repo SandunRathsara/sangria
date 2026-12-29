@@ -1,0 +1,19 @@
+{
+  "id": 8,
+  "status": "failed",
+  "kind": "http",
+  "source": "https://releases.example.org/404.zip",
+  "host": "releases.example.org",
+  "name": "404.zip",
+  "total_bytes": null,
+  "file_count": 1,
+  "files": [],
+  "peers": null,
+  "started_at_ms": 1798560280000,
+  "error": {
+    "code": "not_found",
+    "message": "The server says this file does not exist (HTTP 404).",
+    "aria2_code": 3
+  },
+  "duplicate_of": 42
+}

@@ -1,0 +1,14 @@
+{
+  "path": "/home/sam",
+  "parent": "/home",
+  "writable": true,
+  "entries": [
+    { "name": "Downloads", "path": "/home/sam/Downloads" },
+    { "name": "Videos", "path": "/home/sam/Videos" }
+  ],
+  "shortcuts": [
+    { "name": "Home", "path": "/home/sam", "kind": "home" },
+    { "name": "Downloads", "path": "/home/sam/Downloads", "kind": "location" },
+    { "name": "media", "path": "/mnt/media", "kind": "volume" }
+  ]
+}

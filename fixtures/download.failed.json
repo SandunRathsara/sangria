@@ -1,0 +1,26 @@
+{
+  "id": 45,
+  "kind": "http",
+  "source": "https://releases.example.org/missing-file.iso",
+  "name": "missing-file.iso",
+  "dir": "/home/sam/Downloads",
+  "path": null,
+  "location_id": 1,
+  "location_name": "Downloads",
+  "status": "failed",
+  "total_bytes": null,
+  "completed_bytes": 0,
+  "speed_bps": 0,
+  "eta_seconds": null,
+  "connections": 0,
+  "seeders": null,
+  "file_count": 1,
+  "error": {
+    "code": "not_found",
+    "message": "The server says this file does not exist (HTTP 404).",
+    "aria2_code": 3
+  },
+  "added_at_ms": 1798540000000,
+  "started_at_ms": 1798540001000,
+  "finished_at_ms": 1798540003000
+}

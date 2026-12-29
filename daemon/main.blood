@@ -1,12 +1,5 @@
 namespace sangria
 
-@derive(std.Json)
-pub struct HealthResponse {
-    pub ok: bool,
-    pub version: str,
-    pub engine_state: str,
-}
-
 priv const ROUTE_HEALTH: u32 = 1u32
 priv const ROUTE_INDEX: u32 = 2u32
 priv const ROUTE_STATIC: u32 = 3u32

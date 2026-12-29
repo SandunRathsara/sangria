@@ -1,0 +1,117 @@
+namespace sangria
+
+@derive(std.Json, std.Eq)
+priv struct HttpErrorFixture {
+    pub status: u16,
+    pub body: ApiErrorEnvelope,
+}
+
+@derive(std.Json, std.Eq)
+priv struct ErrorsFixtureFile {
+    pub http_errors: Vec<HttpErrorFixture>,
+    pub download_errors: Vec<DownloadError>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct LinkLineVector {
+    pub input: str,
+    pub valid: bool,
+    pub kind: Option<str>,
+    pub host: Option<str>,
+    pub name: Option<str>,
+    pub total_bytes: Option<u64>,
+    pub reason: Option<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct ClipboardVector {
+    pub name: str,
+    pub text: str,
+    pub accepted: bool,
+    pub count: u64,
+}
+
+@derive(std.Json, std.Eq)
+priv struct LinksFixtureFile {
+    pub line_vectors: Vec<LinkLineVector>,
+    pub clipboard_vectors: Vec<ClipboardVector>,
+}
+
+priv fn check_roundtrip<T: std.Json + std.Eq>(path: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw: str = std.sys.Fs.read_text(path)?
+    let first: T = std.json.decode<T>(raw)?
+    let encoded: str = std.json.encode(first)
+    let second: T = std.json.decode<T>(encoded)?
+    assert first == second
+}
+
+test "contract fixtures decode and re-encode losslessly" {
+    provide { std.sys.Host } {
+        check_roundtrip<HealthResponse>("../fixtures/health.json")?
+        check_roundtrip<ServerInfo>("../fixtures/server.json")?
+        check_roundtrip<Location>("../fixtures/location.json")?
+        check_roundtrip<FsListResponse>("../fixtures/fs_list.json")?
+        check_roundtrip<Download>("../fixtures/download.queued.json")?
+        check_roundtrip<Download>("../fixtures/download.preparing.json")?
+        check_roundtrip<Download>("../fixtures/download.downloading.json")?
+        check_roundtrip<Download>("../fixtures/download.paused.json")?
+        check_roundtrip<Download>("../fixtures/download.completed.json")?
+        check_roundtrip<Download>("../fixtures/download.failed.json")?
+        check_roundtrip<DownloadDetail>("../fixtures/download_detail.torrent.json")?
+        check_roundtrip<Probe>("../fixtures/probe.probing.json")?
+        check_roundtrip<Probe>("../fixtures/probe.ready.json")?
+        check_roundtrip<Probe>("../fixtures/probe.failed.json")?
+        check_roundtrip<StateSnapshot>("../fixtures/state.json")?
+
+        let errs_raw: str = std.sys.Fs.read_text("../fixtures/errors.json")?
+        let errs: ErrorsFixtureFile = std.json.decode<ErrorsFixtureFile>(errs_raw)?
+        assert errs.http_errors.len() >= 25u64
+        assert errs.download_errors.len() == 11u64
+        let errs_re: ErrorsFixtureFile = std.json.decode<ErrorsFixtureFile>(std.json.encode(errs))?
+        assert errs == errs_re
+
+        let links_raw: str = std.sys.Fs.read_text("../fixtures/links.json")?
+        let links: LinksFixtureFile = std.json.decode<LinksFixtureFile>(links_raw)?
+        assert links.line_vectors.len() >= 60u64
+        assert links.clipboard_vectors.len() >= 5u64
+        let links_re: LinksFixtureFile = std.json.decode<LinksFixtureFile>(std.json.encode(links))?
+        assert links == links_re
+    }
+}
+
+test "baseline fake service layers compile and record" {
+    let eng_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+    provide { Supervisor.Fixed(eng_info) } {
+        let s: EngineInfo = Supervisor.state()
+        assert s.state == "running"
+        let t: EngineInfo = Supervisor.tick(1000u64)
+        assert t.version == .Some("1.37.0")
+        Supervisor.stop()
+    }
+
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    defer ev_log.release_mutex()
+    provide { Events.Recorder(ev_log) } {
+        Events.publish(SseEvent.DownloadRemoved(42u64))
+    }
+    let ev_count: u64 = std.sync.Shared.with_mutex<Vec<SseEvent>, u64>(
+        ev_log,
+        |mut items: Vec<SseEvent>| { items.len() },
+    )
+    assert ev_count == 1u64
+
+    provide { Push.Off } {
+        let cfg: PushInfo = Push.config()
+        assert !cfg.enabled
+        assert cfg.public_key.is_none()
+    }
+
+    let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+        std.sync.Shared.new_mutex<Vec<Download>>([])
+    defer push_log.release_mutex()
+    provide { Push.Recorder(push_log) } {
+        let cfg: PushInfo = Push.config()
+        assert cfg.enabled
+    }
+}

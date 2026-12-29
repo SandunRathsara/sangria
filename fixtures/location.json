@@ -1,0 +1,9 @@
+{
+  "id": 1,
+  "name": "Downloads",
+  "path": "/home/sam/Downloads",
+  "icon": "download",
+  "is_default": true,
+  "position": 0,
+  "available": true
+}

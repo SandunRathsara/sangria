@@ -1,0 +1,22 @@
+{
+  "id": 44,
+  "kind": "http",
+  "source": "https://releases.example.org/checksums.txt",
+  "name": "checksums.txt",
+  "dir": "/home/sam/Downloads",
+  "path": "/home/sam/Downloads/checksums.txt",
+  "location_id": 1,
+  "location_name": "Downloads",
+  "status": "completed",
+  "total_bytes": 4096,
+  "completed_bytes": 4096,
+  "speed_bps": 0,
+  "eta_seconds": null,
+  "connections": 0,
+  "seeders": null,
+  "file_count": 1,
+  "error": null,
+  "added_at_ms": 1798550000000,
+  "started_at_ms": 1798550001000,
+  "finished_at_ms": 1798550002000
+}

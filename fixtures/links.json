@@ -1,0 +1,666 @@
+{
+  "line_vectors": [
+    {
+      "input": "https://releases.example.org/tool-2.4.1-linux-x86_64.tar.gz",
+      "valid": true,
+      "kind": "http",
+      "host": "releases.example.org",
+      "name": "tool-2.4.1-linux-x86_64.tar.gz",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "http://example.com/archive.zip",
+      "valid": true,
+      "kind": "http",
+      "host": "example.com",
+      "name": "archive.zip",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "HTTPS://EXAMPLE.ORG/Files/My%20Report%202026.pdf",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "My Report 2026.pdf",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "  https://cdn.example.net/image.iso  ",
+      "valid": true,
+      "kind": "http",
+      "host": "cdn.example.net",
+      "name": "image.iso",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "\thttps://cdn.example.net/path/to/file.bin\r",
+      "valid": true,
+      "kind": "http",
+      "host": "cdn.example.net",
+      "name": "file.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "example.org",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org/",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "example.org",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org/dir/",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "example.org",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org/dl/app.dmg?token=abc&v=2#frag",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "app.dmg",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "http://127.0.0.1:8080/test.bin",
+      "valid": true,
+      "kind": "http",
+      "host": "127.0.0.1",
+      "name": "test.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "http://[::1]:8080/ipv6.bin",
+      "valid": true,
+      "kind": "http",
+      "host": "[::1]",
+      "name": "ipv6.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://[2001:db8::1]/release.tar",
+      "valid": true,
+      "kind": "http",
+      "host": "[2001:db8::1]",
+      "name": "release.tar",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://user:pass@files.example.com:8443/secret.tar.gz",
+      "valid": true,
+      "kind": "http",
+      "host": "files.example.com",
+      "name": "secret.tar.gz",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://user@files.example.com/item.zip",
+      "valid": true,
+      "kind": "http",
+      "host": "files.example.com",
+      "name": "item.zip",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org:1/min-port.bin",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "min-port.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org:65535/max-port.bin",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "max-port.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "ftp://mirror.example.org/pub/linux.iso",
+      "valid": true,
+      "kind": "ftp",
+      "host": "mirror.example.org",
+      "name": "linux.iso",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "FTP://anon:guest@ftp.example.org:2121/README.TXT",
+      "valid": true,
+      "kind": "ftp",
+      "host": "ftp.example.org",
+      "name": "README.TXT",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "sftp://backup.example.org/exports/db.sql.zst",
+      "valid": true,
+      "kind": "ftp",
+      "host": "backup.example.org",
+      "name": "db.sql.zst",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "SFTP://alice@host-01.internal:2222/data%2B1.bin",
+      "valid": true,
+      "kind": "ftp",
+      "host": "host-01.internal",
+      "name": "data+1.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org/files/caf%C3%A9.txt",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "café.txt",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://example.org/files/bad%ZZescape.bin",
+      "valid": true,
+      "kind": "http",
+      "host": "example.org",
+      "name": "bad%ZZescape.bin",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "https://sub-1.my-host.ts.net/a/b/c.mp4",
+      "valid": true,
+      "kind": "http",
+      "host": "sub-1.my-host.ts.net",
+      "name": "c.mp4",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Magnet 01234567",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "MAGNET:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=Linux+Live+ISO&xl=1073741824",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Linux Live ISO",
+      "total_bytes": 1073741824,
+      "reason": null
+    },
+    {
+      "input": "magnet:?dn=My%20Album%20%28FLAC%29&xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&tr=https%3A%2F%2Ftorrent.ubuntu.com%2Fannounce",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "My Album (FLAC)",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234567&dn=Base32+Release",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Base32 Release",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:btih:abcdefghijklmnopqrstuvwxyz234567",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Magnet abcdefgh",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:sha1:notbtih&xt=urn:btih:0123456789abcdef0123456789abcdef01234567&xl=notanumber",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Magnet 01234567",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=&xl=0",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Magnet 01234567",
+      "total_bytes": 0,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&xl=-5",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Magnet 01234567",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "magnet:?xt=URN:BTIH:0123456789abcdef0123456789abcdef01234567&dn=Case+Insensitive",
+      "valid": true,
+      "kind": "magnet",
+      "host": null,
+      "name": "Case Insensitive",
+      "total_bytes": null,
+      "reason": null
+    },
+    {
+      "input": "",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "   ",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "hello world",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "example.com/file.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "/home/sam/Downloads/file.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "file:///etc/passwd",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "javascript://alert(1)",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "javascript:alert(1)",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "data:text/plain;base64,SGVsbG8=",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "data://text/plain,hello",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "ws://example.org/socket",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "wss://example.org/socket",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "ssh://git.example.org/repo.git",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "smb://nas.local/share/file.mkv",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "unsupported_scheme"
+    },
+    {
+      "input": "https://",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https:///path/only.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "reason": "not_a_link",
+      "total_bytes": null
+    },
+    {
+      "input": "https://:8080/no-host.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://user:pass@/no-host.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org:0/zero-port.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org:65536/high-port.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org:abc/bad-port.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org:/empty-port.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://exa mple.org/space-in-host.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org/file with spaces.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://example.org/tab\tin-path.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://bad_host/file.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://[::1/unclosed.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "https://[]/empty-ipv6.zip",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "magnet:xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "not_a_link"
+    },
+    {
+      "input": "magnet:?",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?dn=NoHash",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef0123456",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef012345678",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef0123456g",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ234568",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:ABCDEFGHIJKLMNOPQRSTUVWXYZ23456",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btmh:12200123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    },
+    {
+      "input": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=has space",
+      "valid": false,
+      "kind": null,
+      "host": null,
+      "name": null,
+      "total_bytes": null,
+      "reason": "bad_magnet"
+    }
+  ],
+  "clipboard_vectors": [
+    {
+      "name": "single valid https link",
+      "text": "https://example.org/file.iso",
+      "accepted": true,
+      "count": 1
+    },
+    {
+      "name": "multiple valid links with blank lines",
+      "text": "https://example.org/a.zip\n\n  ftp://mirror.example.org/b.tar  \nmagnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\n",
+      "accepted": true,
+      "count": 3
+    },
+    {
+      "name": "empty clipboard",
+      "text": "   \n\t  ",
+      "accepted": false,
+      "count": 0
+    },
+    {
+      "name": "plain text rejected",
+      "text": "check out this note",
+      "accepted": false,
+      "count": 0
+    },
+    {
+      "name": "mixed valid and invalid rejected for clipboard",
+      "text": "https://example.org/a.zip\nnot a link",
+      "accepted": false,
+      "count": 0
+    }
+  ]
+}

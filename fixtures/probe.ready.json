@@ -1,0 +1,17 @@
+{
+  "id": 7,
+  "status": "ready",
+  "kind": "magnet",
+  "source": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Some+Name",
+  "host": null,
+  "name": "Some Name",
+  "total_bytes": 1503238553,
+  "file_count": 12,
+  "files": [
+    { "path": "Some Name/disc1.iso", "total_bytes": 734003200 }
+  ],
+  "peers": 14,
+  "started_at_ms": 1798560277000,
+  "error": null,
+  "duplicate_of": null
+}

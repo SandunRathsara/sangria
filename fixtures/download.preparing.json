@@ -1,0 +1,22 @@
+{
+  "id": 41,
+  "kind": "magnet",
+  "source": "magnet:?xt=urn:btih:43519d14444904f6015e1a0d92018068fb0a49fa&dn=Ubuntu+Desktop",
+  "name": "Ubuntu Desktop",
+  "dir": "/home/sam/Downloads",
+  "path": null,
+  "location_id": 1,
+  "location_name": "Downloads",
+  "status": "preparing",
+  "total_bytes": null,
+  "completed_bytes": 0,
+  "speed_bps": 0,
+  "eta_seconds": null,
+  "connections": 6,
+  "seeders": 0,
+  "file_count": 1,
+  "error": null,
+  "added_at_ms": 1798560200000,
+  "started_at_ms": 1798560201000,
+  "finished_at_ms": null
+}

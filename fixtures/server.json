@@ -1,0 +1,17 @@
+{
+  "version": "0.1.0",
+  "host_name": "homeserver",
+  "engine": {
+    "state": "running",
+    "version": "1.37.0"
+  },
+  "push": {
+    "enabled": true,
+    "public_key": "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U"
+  },
+  "home_dir": "/home/sam",
+  "speed_bps": 5242880,
+  "active_count": 1,
+  "completed_total": 131,
+  "failed_total": 6
+}

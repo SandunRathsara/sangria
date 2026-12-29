@@ -1,0 +1,22 @@
+{
+  "id": 43,
+  "kind": "ftp",
+  "source": "ftp://mirror.example.org/pub/dataset.tar",
+  "name": "dataset.tar",
+  "dir": "/mnt/media/archive",
+  "path": "/mnt/media/archive/dataset.tar",
+  "location_id": null,
+  "location_name": "archive",
+  "status": "paused",
+  "total_bytes": 1073741824,
+  "completed_bytes": 536870912,
+  "speed_bps": 0,
+  "eta_seconds": null,
+  "connections": 0,
+  "seeders": null,
+  "file_count": 1,
+  "error": null,
+  "added_at_ms": 1798560000000,
+  "started_at_ms": 1798560002000,
+  "finished_at_ms": null
+}
