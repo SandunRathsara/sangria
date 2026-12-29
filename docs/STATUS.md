@@ -1,0 +1,177 @@
+# Sangria — Implementation Status
+
+## Hand-over (latest wave boundary)
+
+- **Current wave:** Wave 1 (T-00 in progress)
+- **Next action:** Complete T-00 scaffold, commit to `main`, proceed to T-01 (Spike A: server pattern).
+- **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
+- **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
+
+---
+
+## Decisions & Notes
+
+- `shellcheck` shim in `mise` was activated globally (`mise use -g shellcheck@0.11.0`).
+- `daemon/package.blood` includes direct deps `http`, `toml`, `schedule`, `tls` and grant `["http", "tls.io"]` with `toolchain: "0.0.26"`.
+- `BLOOD_DB` isolation policy: recorded after T-00 parallel worktree experiment.
+
+## Open Questions for Owner
+
+- None.
+
+---
+
+## Task Board
+
+| Task | Title | Who | Think | State | Branch | Commit | Evidence (pasted gate output) |
+|---|---|---|---|---|---|---|---|
+| T-00 | Scaffold | O | — | in_progress | main | — | — |
+| T-01 | Spike A: server pattern | O | — | pending | — | — | — |
+| T-02 | Spike B: aria2 link | W | max | pending | — | — | — |
+| T-03 | Spike C: background lane | W | max | pending | — | — | — |
+| T-04 | Spike D: Web Push cryptography | W* | max | pending | — | — | — |
+| T-05 | Spike E: magnet flow | W | high | pending | — | — | — |
+| T-06 | Cookbook | O | — | pending | — | — | — |
+| T-07 | Contracts | O | — | pending | — | — | — |
+| T-10 | Config and paths | W | high | pending | — | — | — |
+| T-11 | Links | W | high | pending | — | — | — |
+| T-12 | Store | W | high | pending | — | — | — |
+| T-13 | aria2 RPC client | W | high | pending | — | — | — |
+| T-14 | aria2 fake | W | high | pending | — | — | — |
+| T-15 | Supervisor | W* | max | pending | — | — | — |
+| T-16 | Engine: start and tick | W | max | pending | — | — | — |
+| T-17 | Engine: actions | W* | high | pending | — | — | — |
+| T-18 | Engine: recovery | W | max | pending | — | — | — |
+| T-19 | Probes: HTTP/FTP | W | high | pending | — | — | — |
+| T-20 | Probes: magnet | W | max | pending | — | — | — |
+| T-21 | Locations and folders | W* | high | pending | — | — | — |
+| T-22 | API: guard, errors, static | W* | high | pending | — | — | — |
+| T-23 | API: state, probes, downloads | W | high | pending | — | — | — |
+| T-24 | API: locations, folders, push endpoints | W | high | pending | — | — | — |
+| T-25 | API: events | W | max | pending | — | — | — |
+| T-26 | Push: VAPID | W* | high | pending | — | — | — |
+| T-27 | Push: encryption | W* | high | pending | — | — | — |
+| T-28 | Push: sender | W | max | pending | — | — | — |
+| T-29 | Wiring and CLI | O | — | pending | — | — | — |
+| T-40 | Tokens and base components | W | high | pending | — | — | — |
+| T-41 | API client and stores | W | high | pending | — | — | — |
+| T-42 | Mock daemon | W | high | pending | — | — | — |
+| T-43 | App shell | W | high | pending | — | — | — |
+| T-44 | Download card and progress bar | W | max | pending | — | — | — |
+| T-45 | Downloads list | W | high | pending | — | — | — |
+| T-46 | Detail and remove | W | high | pending | — | — | — |
+| T-47 | Add dialog and link input | W | max | pending | — | — | — |
+| T-48 | Previews and start | W | max | pending | — | — | — |
+| T-49 | Folder browser and locations | W | high | pending | — | — | — |
+| T-50 | Settings and notifications UI | W | high | pending | — | — | — |
+| T-51 | PWA | W* | max | pending | — | — | — |
+| T-52 | Web polish gate | O | — | pending | — | — | — |
+| T-60 | End-to-end harness | W | high | pending | — | — | — |
+| T-61 | End-to-end tests | W | max | pending | — | — | — |
+| T-62 | Packaging | W | high | pending | — | — | — |
+| T-63 | Installer: install and update | W* | max | pending | — | — | — |
+| T-64 | Installer: uninstall and smoke test | W* | high | pending | — | — | — |
+| T-65 | CI workflow | W | high | pending | — | — | — |
+| T-66 | Release workflow | W* | high | pending | — | — | — |
+| T-67 | Documentation | W | low | pending | — | — | — |
+| T-68 | Real-daemon visual and device pass | O | — | pending | — | — | — |
+| T-69 | Final acceptance | O | — | pending | — | — | — |
+
+---
+
+## Requirement Traceability (All M Requirements)
+
+| Req ID | Summary | Covering Task(s) | Automated Test / Manual Step | Status |
+|---|---|---|---|---|
+| INS-1 | README one-line install command | T-63, T-67 | MT-1 | pending |
+| INS-2 | Platform detection, archive download & SHA-256 verification | T-63 | AT-13, MT-1 | pending |
+| INS-3 | User-home XDG layout, refuse root | T-63 | AT-13, MT-1 | pending |
+| INS-4 | Install missing aria2c via OS package manager | T-63 | MT-1 | pending |
+| INS-5 | systemd user unit + linger / LaunchAgent | T-62, T-63 | MT-1, MT-2 | pending |
+| INS-6 | Wait up to 30s for `/api/health`, show logs on failure | T-63 | MT-1 | pending |
+| INS-7 | `tailscale serve` HTTPS 443/8443/10000 without disturbing existing entries | T-63 | MT-1 | pending |
+| INS-8 | Print HTTPS URL, local URL, status/logs/uninstall lines | T-63 | MT-1 | pending |
+| INS-9 | Graceful non-zero exit with guidance when Tailscale/HTTPS unavailable | T-63 | MT-1 | pending |
+| INS-10 | Idempotent re-run update preserving config/history/locations | T-63 | AT-13 | pending |
+| INS-11 | `--uninstall` and `--purge` | T-64 | AT-13, MT-7 | pending |
+| INS-13 | POSIX `sh`, `shellcheck`, `set -eu`, `main "$@"`, temp cleanup | T-63, T-64 | AT-1, AT-13 | pending |
+| DMN-1 | `sangria serve` foreground, stderr logs, clean SIGTERM/SIGINT <=10s | T-29 | AT-3 | pending |
+| DMN-2 | Supervise `aria2c` loopback RPC, random secret in 0600 conf | T-15 | AT-2, AT-10 | pending |
+| DMN-3 | Auto-restart `aria2c` with 1s->30s backoff, UI shows restarting | T-15, T-43 | AT-10 | pending |
+| DMN-4 | `--stop-with-process` and clean `saveSession` + `shutdown` | T-15, T-29 | AT-3, AT-10 | pending |
+| DMN-5 | Unfinished downloads survive daemon/aria2 restart & reboot | T-15, T-18 | AT-3, MT-2 | pending |
+| DMN-6 | Optional-key `config.toml`, clear error on invalid/unknown key | T-10 | AT-1 | pending |
+| DMN-7 | `sangria version` and `sangria doctor` | T-29 | AT-1, AT-13 | pending |
+| DMN-8 | Serve static web app + API on same port with SPA fallback | T-22, T-29 | AT-2, AT-9 | pending |
+| ADD-1 | Always-visible Add download control (FAB / header / `N`) | T-43, T-47 | AT-2, AT-5 | pending |
+| ADD-2 | Identical client/server link validation (HTTP/HTTPS/FTP/SFTP/magnet) | T-07, T-11, T-41, T-47 | AT-1, AT-5, AT-9 | pending |
+| ADD-3 | Clipboard prefill on open, silent ignore, Paste fallback | T-47 | AT-6 | pending |
+| ADD-4 | Batch paste up to 50 links, invalid lines listed without blocking | T-11, T-19, T-47, T-48 | AT-5 | pending |
+| ADD-5 | Preview without writing target file; name, size, kind, host, magnet files | T-19, T-20, T-48 | AT-2, AT-14, MT-6 | pending |
+| ADD-6 | HTTP/FTP 20s timeout; magnet elapsed time, cancel, immediate dn/xl | T-19, T-20, T-48 | AT-14, MT-6 | pending |
+| ADD-7 | Plain-language failed probe reason with Retry and Start anyway | T-19, T-48 | AT-4 | pending |
+| ADD-8 | Location selector preset to default, Start download & Start all | T-48 | AT-2, AT-5 | pending |
+| ADD-9 | Start download adds entry and shows in list within 1s | T-16, T-48 | AT-2 | pending |
+| ADD-10 | Cancel probe on close/Cancel; auto-expire after 30 min | T-19, T-48 | AT-1, AT-2 | pending |
+| ADD-13 | Android PWA share target (`/share`) | T-47, T-51 | MT-5 | pending |
+| DL-1 | Home list: unfinished newest-first, finished grouped by day, persistent | T-12, T-16, T-45 | AT-2, AT-3 | pending |
+| DL-2 | Card fields for active, finished, and failed downloads | T-44 | AT-2 | pending |
+| DL-3 | Exact 6 statuses (Queued, Preparing, Downloading, Paused, Completed, Failed) | T-13, T-16, T-44 | AT-1, AT-2, MT-6 | pending |
+| DL-4 | >=1/s SSE progress updates, non-decreasing, smooth bar, 2s polling fallback | T-16, T-25, T-41, T-44 | AT-1, AT-2 | pending |
+| DL-5 | Animated gradient bar + sheen, static paused, success state, tabular nums, reduced motion | T-44 | T-52, T-68 | pending |
+| DL-6 | Per-download Pause, Resume, Retry, Remove with delete-files default | T-17, T-44, T-46 | AT-3, AT-4, AT-8 | pending |
+| DL-7 | Bulk Pause all, Resume all, Clear finished (never deletes files) | T-17, T-45 | AT-1, T-52 | pending |
+| DL-8 | Filter tabs (All, Active, Completed, Failed) with counts + search | T-23, T-45 | AT-1, T-52 | pending |
+| DL-9 | Detail view: source/path copy, times, avg speed, peers/conns, error, torrent files | T-23, T-46 | AT-2, T-52 | pending |
+| DL-10 | Header total speed and active downloading count | T-23, T-43 | AT-2, T-52 | pending |
+| DL-11 | Disconnected banner + dimmed disabled list + auto-recover; engine restarting banner | T-41, T-43 | AT-10 | pending |
+| DL-12 | History limit (`downloads.history_limit`, default 2000) | T-12 | AT-1 | pending |
+| LOC-1 | Named locations (1–40 chars unique), absolute path, fixed icon set | T-21, T-49 | AT-7 | pending |
+| LOC-2 | First-run default "Downloads" -> `~/Downloads`, always one default | T-21 | AT-7 | pending |
+| LOC-3 | Folder browser: breadcrumbs, up, shortcuts, New folder, typed path, dirs only, hidden toggle | T-21, T-49 | AT-7 | pending |
+| LOC-4 | Save location only if dir exists & writable, show reason otherwise | T-21, T-49 | AT-7 | pending |
+| LOC-5 | Rename, repoint, delete, reorder, set default; cannot delete last; keep files | T-21, T-49 | AT-7 | pending |
+| LOC-6 | Location chips in add dialog + Other… with Save as location | T-48, T-49 | AT-7 | pending |
+| LOC-7 | Start fails cleanly with message if target dir missing/unwritable | T-16, T-48 | AT-1, AT-7 | pending |
+| PWA-1 | Valid manifest, icons from `assets/icon.svg`, Apple touch/meta, SW fetch | T-51 | AT-12, MT-3 | pending |
+| PWA-2 | SW caches app shell for instant offline launch; never caches `/api/*` | T-51 | AT-12 | pending |
+| PWA-3 | Seamless update without manual cache clear ("Update available — reload") | T-51 | T-52 | pending |
+| PWA-4 | Settings/About: versions, engine, host, notifications, theme, install guide | T-50 | T-52 | pending |
+| PWA-5 | Safe areas in standalone mode, no hover/back-button reliance | T-43, T-52 | MT-3 | pending |
+| NTF-1 | Per-device notification toggle, permission flow, subscription, test button | T-24, T-28, T-50 | AT-11, MT-4 | pending |
+| NTF-2 | Push on complete/fail with title/body, tap opens detail view | T-27, T-28, T-51 | AT-11, MT-4 | pending |
+| NTF-3 | Background push delivery; unsupported platforms show disabled + explanation | T-50, T-51 | MT-4 | pending |
+| NTF-4 | Auto-prune 404/410 subscriptions; device disable removes subscription | T-28, T-50 | AT-11 | pending |
+| NTF-5 | In-app toast on completion/failure while app visible | T-40, T-41, T-43 | T-52 | pending |
+| NTF-6 | Push sends run in background lane, never blocking API/SSE/downloads | T-03, T-28 | AT-1 | pending |
+| NTF-7 | `push.enabled = false` disables push and hides UI controls | T-28, T-50 | AT-1, T-52 | pending |
+| SEC-1 | Daemon and aria2 RPC listen on loopback (`127.0.0.1`) only | T-15, T-29 | AT-9 | pending |
+| SEC-2 | Reject invalid `Host` headers with HTTP 403 | T-22 | AT-9 | pending |
+| SEC-3 | Non-GET/HEAD require `application/json` and matching `Origin` host | T-22 | AT-9 | pending |
+| SEC-4 | Reject forbidden link schemes server-side | T-11, T-19 | AT-9 | pending |
+| SEC-5 | Folder API canonicalises paths, rejects relative/NUL, dirs only, single-name mkdir | T-21 | AT-9 | pending |
+| SEC-6 | Delete files limited to aria2-listed files inside download dir + `.aria2`, no symlink escape | T-17 | AT-8 | pending |
+| SEC-7 | State, VAPID, push, aria2.conf files mode `0600` in `0700` dir | T-10, T-12, T-15, T-26 | AT-1 | pending |
+| SEC-8 | Never log or return aria2 secret, VAPID private key, or push subscription keys | T-15, T-26, T-28, T-29 | AT-1 | pending |
+| SEC-9 | `nosniff`, `no-referrer`, strict same-origin CSP (no inline script/style, no framing) | T-22 | AT-9 | pending |
+| SEC-10 | 256 KiB body limit; malformed input returns 4xx and never traps daemon | T-11, T-22 | AT-9 | pending |
+| SEC-11 | Installer never pipes to `sudo sh`, scoped printed `sudo`, HTTPS + SHA-256 | T-63 | AT-13 | pending |
+| SEC-12 | README explains trust model and pre-alpha Blood TLS/crypto caveat | T-67 | T-67 review | pending |
+| REL-1 | No input/aria2/remote response crashes daemon; service restarts | T-11, T-13, T-22, T-62 | AT-9, AT-10 | pending |
+| REL-2 | Atomic state writes; corrupt/newer schema renamed aside with timestamp | T-12 | AT-1 | pending |
+| REL-3 | Startup reconciliation with aria2 session + re-add missing unfinished downloads | T-18 | AT-3 | pending |
+| REL-4 | API list/control p95 <= 200 ms with 2000 history entries | T-12, T-23 | T-68 | pending |
+| REL-5 | First-load bundle <= 300 KiB compressed, interactive <= 2 s | T-00, T-52 | AT-1, AT-12 | pending |
+| REL-6 | SSE keep-alive <= 20 s; client backoff 1s->15s + full resync | T-25, T-41 | AT-1, AT-2 | pending |
+| UX-1 | Dark-first wine-red + amber palette, light theme, CSS custom property tokens | T-40 | T-52, T-68 | pending |
+| UX-2 | WCAG 2.1 AA contrast, keyboard nav + focus ring, progressbar ARIA, >=44px touch targets | T-40, T-44, T-52 | T-52 | pending |
+| UX-3 | Responsive breakpoints (<640, >=640, >=1100 side panel) and bottom sheets/modals | T-43, T-46 | T-52, T-68 | pending |
+| UX-4 | Destructive actions confirmed/undoable; human-readable errors; raw codes in detail only | T-46, T-49 | T-52 | pending |
+| UX-5 | Binary units, speeds/s, durations, locale times, centralized English strings module | T-07, T-41 | AT-1 | pending |
+| UX-6 | Actionable empty states | T-45, T-49 | T-52 | pending |
+| MNT-1 | MIT LICENSE, README, CONTRIBUTING, CHANGELOG, THIRD-PARTY-NOTICES | T-00, T-67 | T-67 review | pending |
+| MNT-2 | Single `scripts/check.sh` gate locally and in CI | T-00, T-65 | AT-1 | pending |
+| MNT-3 | CI runs check + e2e on push/PR; `vX.Y.Z` tag builds 3 platforms + SHA256SUMS + release | T-65, T-66 | T-65, T-66 | pending |
+| MNT-4 | Pinned Blood toolchain version installed with checksum verification in CI | T-00, T-65 | T-65 | pending |
+| MNT-5 | Contract fixtures checked by tests on both daemon and web sides | T-07 | AT-1 | pending |
+| MNT-6 | Offline unit tests for core logic + real aria2/fixture integration suite | T-10..T-28, T-60, T-61 | AT-1..AT-11 | pending |

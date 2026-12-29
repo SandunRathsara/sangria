@@ -1,0 +1,131 @@
+namespace sangria
+
+@derive(std.Json)
+pub struct HealthResponse {
+    pub ok: bool,
+    pub version: str,
+    pub engine_state: str,
+}
+
+priv const ROUTE_HEALTH: u32 = 1u32
+priv const ROUTE_INDEX: u32 = 2u32
+priv const ROUTE_STATIC: u32 = 3u32
+
+pub layer HelloApp(web_dir: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/health", ROUTE_HEALTH)?
+        b.add(http.Method.Get, "/", ROUTE_INDEX)?
+        b.add(http.Method.Get, "/*path", ROUTE_STATIC)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(resp) {
+            return resp
+        }
+        if req.route_id == ROUTE_HEALTH {
+            return http.Response.json(
+                200u16,
+                HealthResponse {
+                    ok: true,
+                    version: VERSION.clone(),
+                    engine_state: "starting",
+                },
+            )
+        }
+        let root: std.path.OsPath = std.path.OsPath.from_str(web_dir)
+        let raw_path: str = if req.route_id == ROUTE_INDEX {
+            "/"
+        } else {
+            let p_bytes: [u8] = req.path()
+            std.text.from_utf8_slice(p_bytes) catch {
+                std.Malformed { .. } => "/",
+            }
+        }
+        let opts: http.FileOptions = http.FileOptions {
+            index: .Some("index.html"),
+            cache_control: .Some("no-cache"),
+        }
+        let resp: http.Response = http.serve_file(root, raw_path, req, opts)
+        if resp.status == 404u16 && !raw_path.starts_with("/api/") {
+            http.serve_file(root, "/index.html", req, opts)
+        } else {
+            resp
+        }
+    }
+}
+
+priv fn parse_port(raw: str) -> u16 {
+    let n: u64 = std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => 7264u64,
+        std.Overflow { .. } => 7264u64,
+    }
+    if n >= 1u64 && n <= 65535u64 {
+        n.to_u16()
+    } else {
+        7264u16
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    if args.get_view(0u64) is .Some(cmd) {
+        if cmd == "version" {
+            std.sys.Stdio.write_out("sangria $VERSION\n") catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("failed to write version")
+                    return 1u8
+                },
+            }
+            return 0u8
+        }
+    }
+
+    let port: u16 = match std.sys.Env.var("SANGRIA_PORT") {
+        .Some(raw) => parse_port(raw),
+        .None => 7264u16,
+    }
+    let web_dir: str = match std.sys.Env.var("SANGRIA_WEB_DIR") {
+        .Some(dir) => dir,
+        .None => "../web/dist",
+    }
+
+    let listener: std.os.Fd = http.listen(port) catch {
+        err => {
+            std.sys.Stdio.eprintln("failed to listen on 127.0.0.1:$port: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Fs.close(move listener) catch {
+            err => std.sys.Stdio.eprintln("listener close error: $err"),
+        }
+    }
+
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
+        err => {
+            std.sys.Stdio.eprintln("failed to open signal watcher: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Signals.close(move signals) catch {
+            err => std.sys.Stdio.eprintln("signals close error: $err"),
+        }
+    }
+
+    std.sys.Stdio.eprintln("sangria $VERSION listening on http://127.0.0.1:$port (web_dir=$web_dir)")
+    let opts: http.ServeOptions = http.ServeOptions { tick_ms: .Some(1000u64) }
+    provide { HelloApp(web_dir) } {
+        http.serve_on_signals(listener, signals, opts, |_ms: u64| { http.TickAction.Continue }) catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("server I/O error")
+                return 1u8
+            },
+            _ => {
+                std.sys.Stdio.eprintln("server route conflict")
+                return 1u8
+            },
+        }
+    }
+    0u8
+}

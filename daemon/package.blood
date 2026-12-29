@@ -1,0 +1,15 @@
+Package {
+    name: "sangria"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "sangria.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+    grants: [
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

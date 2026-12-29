@@ -1,0 +1,27 @@
+namespace sangria
+
+test "version constant is semver" {
+    assert VERSION == "0.1.0"
+}
+
+test "hello server answers health and index" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/web")?
+        std.sys.write_text("/web/index.html", "<!doctype html><title>Sangria</title>")?
+        provide { HelloApp("/web") } {
+            provide { http.Call.Loopback } {
+                let h_req: http.ClientRequest = http.ClientRequest.get("http://127.0.0.1/api/health")
+                let h_resp: http.ClientResponse = http.Call.execute(h_req)?
+                assert h_resp.status == 200u16
+                let health: HealthResponse = h_resp.json<HealthResponse>()?
+                assert health.ok
+                assert health.version == VERSION
+
+                let idx_req: http.ClientRequest = http.ClientRequest.get("http://127.0.0.1/")
+                let idx_resp: http.ClientResponse = http.Call.execute(idx_req)?
+                assert idx_resp.status == 200u16
+                assert idx_resp.text()?.contains("Sangria")
+            }
+        }
+    }
+}

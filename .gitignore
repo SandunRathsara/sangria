@@ -1,0 +1,23 @@
+# Blood build artifacts & per-worktree store
+.blood/
+.blood-db/
+daemon/sangria
+spikes/*/spike-*
+*.o
+*.obj
+*.exe
+*.dll
+*.pdb
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+web/.svelte-kit/
+
+# Release & temp outputs
+dist/
+tmp/
+*.tar.gz
+.DS_Store
