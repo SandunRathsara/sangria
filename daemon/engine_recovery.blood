@@ -1,0 +1,365 @@
+namespace sangria
+
+// Engine recovery after daemon startup or aria2 restart (REL-3, DMN-5),
+// orphan sweep, magnet job following across restarts, and the Engine.Live
+// service layer (api-contract §3.3, §9.3).
+
+priv fn engine_rec_engine_unavailable() -> SangriaError {
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "The download engine is not running.",
+    )
+}
+
+priv fn engine_rec_job_map(jobs: Aria2AllJobs) -> Map<str, Aria2Job> {
+    let map: Map<str, Aria2Job> = Map.new<str, Aria2Job>()
+    for job in jobs.active {
+        map.insert(job.gid.clone(), job.clone())
+    }
+    for job in jobs.waiting {
+        map.insert(job.gid.clone(), job.clone())
+    }
+    for job in jobs.stopped {
+        map.insert(job.gid.clone(), job.clone())
+    }
+    map
+}
+
+priv fn engine_rec_best_effort_remove_result(gid: str) needs { Aria2 } {
+    let res: Result<(), SangriaError> = try Aria2.remove_result(gid)
+    match res {
+        .Ok(()) => (),
+        .Err(SangriaError { .. }) => (),
+    }
+}
+
+priv fn engine_rec_best_effort_remove(gid: str) needs { Aria2 } {
+    let res: Result<(), SangriaError> = try Aria2.remove(gid, true)
+    match res {
+        .Ok(()) => (),
+        .Err(SangriaError { .. }) => (),
+    }
+    engine_rec_best_effort_remove_result(gid)
+}
+
+priv fn engine_rec_best_effort_pause(gid: str) needs { Aria2 } {
+    let res: Result<(), SangriaError> = try Aria2.pause(gid)
+    match res {
+        .Ok(()) => (),
+        .Err(SangriaError { .. }) => (),
+    }
+}
+
+priv fn engine_rec_best_effort_unpause(gid: str) needs { Aria2 } {
+    let res: Result<(), SangriaError> = try Aria2.unpause(gid)
+    match res {
+        .Ok(()) => (),
+        .Err(SangriaError { .. }) => (),
+    }
+}
+
+priv fn engine_rec_readd(
+    input: StoredDownload,
+    mut claimed: Set<str>,
+    now_ms: u64,
+) -> Result<StoredDownload, SangriaError> needs { Aria2 } {
+    let dl: StoredDownload = input.clone()
+    let uris: Vec<str> = Vec.new<str>()
+    uris.push(dl.source.clone())
+    let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
+    options.push(Aria2Option {
+        key: "dir",
+        value: dl.dir.clone(),
+    })
+    if dl.kind != "magnet" {
+        if engine_validate_override_name(dl.name) {
+            options.push(Aria2Option {
+                key: "out",
+                value: dl.name.trim().clone(),
+            })
+        }
+    }
+    let was_paused: bool = dl.status == "paused"
+    if was_paused {
+        options.push(Aria2Option {
+            key: "pause",
+            value: "true",
+        })
+    }
+    let added: Result<str, SangriaError> =
+        try Aria2.add_uri(uris, options)
+    match added {
+        .Ok(new_gid) => {
+            dl.gid = .Some(new_gid.clone())
+            claimed.insert(new_gid.clone())
+            if was_paused {
+                // Keep the stored paused state even if the engine restarted it.
+                engine_rec_best_effort_pause(new_gid.clone())
+            } else {
+                dl.status = if dl.kind == "magnet" {
+                    "preparing"
+                } else {
+                    "queued"
+                }
+            }
+            .Ok(dl)
+        },
+        .Err(err) => {
+            if err.code == "engine_unavailable" {
+                return .Err(err)
+            }
+            dl.gid = .None
+            dl.status = "failed"
+            dl.finished_at_ms = .Some(now_ms)
+            dl.error = .Some(DownloadError {
+                code: "interrupted",
+                message: err.message.clone(),
+                aria2_code: .None,
+            })
+            .Ok(dl)
+        },
+    }
+}
+
+priv fn engine_rec_reconcile_one(
+    input: StoredDownload,
+    job_map: Map<str, Aria2Job>,
+    mut claimed: Set<str>,
+    now_ms: u64,
+) -> Result<StoredDownload, SangriaError> needs { Aria2 } {
+    let dl: StoredDownload = input.clone()
+    let finished: bool = dl.status == "completed"
+        || dl.status == "failed"
+    if finished {
+        return .Ok(dl)
+    }
+    let gid_opt: Option<str> = dl.gid.clone()
+    if gid_opt is .Some(g) {
+        let job_opt: Option<Aria2Job> = job_map.lookup(g)
+        if job_opt is .Some(job) {
+            if job.status == "removed" {
+                return engine_rec_readd(dl, mut claimed, now_ms)
+            }
+            if job.status == "complete" && is_magnet_metadata_job(job) {
+                let next_opt: Option<str> =
+                    job.followed_by.get_cloned(0u64)
+                if next_opt is .Some(next_gid) {
+                    dl.gid = .Some(next_gid.clone())
+                    engine_rec_best_effort_remove_result(g)
+                    claimed.insert(next_gid.clone())
+                    let next_job_opt: Option<Aria2Job> =
+                        job_map.lookup(next_gid)
+                    if next_job_opt is .Some(next_job) {
+                        if dl.status == "paused" {
+                            if next_job.status == "active"
+                                || next_job.status == "waiting"
+                            {
+                                engine_rec_best_effort_pause(next_gid)
+                            }
+                        } else if next_job.status == "paused" {
+                            engine_rec_best_effort_unpause(next_gid)
+                        }
+                    }
+                    return .Ok(dl)
+                }
+            }
+            claimed.insert(g.clone())
+            if dl.status == "paused"
+                && (job.status == "active" || job.status == "waiting")
+            {
+                engine_rec_best_effort_pause(g)
+            }
+            return .Ok(dl)
+        }
+    }
+    engine_rec_readd(dl, mut claimed, now_ms)
+}
+
+// Reconcile stored downloads against aria2 after startup or aria2 restart
+// (REL-3, DMN-5). Also removes orphan aria2 jobs that belong to no stored
+// download (stale probes, orphans).
+pub fn engine_recover(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    now_ms: u64,
+) needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    let sup: EngineInfo = Supervisor.state()
+    if sup.state != "running" {
+        fail engine_rec_engine_unavailable()
+    }
+    let initial_jobs: Aria2AllJobs = Aria2.tell_all()?
+    let job_map: Map<str, Aria2Job> =
+        engine_rec_job_map(initial_jobs)
+    let snapshot: Vec<StoredDownload> =
+        std.sync.Shared.with_mutex<EngineState, Vec<StoredDownload>>(
+            state,
+            |mut st: EngineState| -> Vec<StoredDownload> {
+                st.downloads_file.downloads.clone()
+            },
+        )
+    let claimed: Set<str> = Set.new<str>()
+    let updated: Vec<StoredDownload> = Vec.new<StoredDownload>()
+    for item in snapshot {
+        let reconciled: StoredDownload = engine_rec_reconcile_one(
+            item,
+            job_map,
+            mut claimed,
+            now_ms,
+        )?
+        updated.push(reconciled)
+    }
+    for job in initial_jobs.active {
+        if !claimed.contains(job.gid) {
+            engine_rec_best_effort_remove(job.gid)
+        }
+    }
+    for job in initial_jobs.waiting {
+        if !claimed.contains(job.gid) {
+            engine_rec_best_effort_remove(job.gid)
+        }
+    }
+    for job in initial_jobs.stopped {
+        if !claimed.contains(job.gid) {
+            engine_rec_best_effort_remove_result(job.gid)
+        }
+    }
+    let save_res: Result<(), SangriaError> =
+        std.sync.Shared.with_mutex<
+            EngineState,
+            Result<(), SangriaError>,
+        >(
+            state,
+            |mut st: EngineState| -> Result<(), SangriaError> {
+                st.downloads_file.downloads = updated.clone()
+                let saved: Result<(), SangriaError> =
+                    try Store.save_downloads(st.downloads_file)
+                match saved {
+                    .Ok(()) => .Ok(()),
+                    .Err(err) => .Err(err),
+                }
+            },
+        )
+    save_res?
+    let fresh_res: Result<Aria2AllJobs, SangriaError> =
+        try Aria2.tell_all()
+    match fresh_res {
+        .Ok(fresh_jobs) => engine_tick(state, fresh_jobs, now_ms),
+        .Err(SangriaError { .. }) => (),
+    }
+}
+
+// Synchronize unfinished download (id, source) pairs into `active_sources` so
+// Probes.Live detects duplicates accurately (ADD-12).
+pub fn engine_sync_active_sources(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+) {
+    let entries: Vec<ActiveSource> =
+        std.sync.Shared.with_mutex<EngineState, Vec<ActiveSource>>(
+            state,
+            |mut st: EngineState| -> Vec<ActiveSource> {
+                let out: Vec<ActiveSource> = Vec.new<ActiveSource>()
+                for item in st.downloads_file.downloads {
+                    let finished: bool = item.status == "completed"
+                        || item.status == "failed"
+                    if !finished {
+                        out.push(ActiveSource {
+                            download_id: item.id,
+                            source: item.source.clone(),
+                        })
+                    }
+                }
+                out
+            },
+        )
+    std.sync.Shared.with_mutex<Vec<ActiveSource>, ()>(
+        active_sources,
+        |mut list: Vec<ActiveSource>| {
+            list.clear()
+            for entry in entries {
+                list.push(entry.clone())
+            }
+        },
+    )
+}
+
+pub layer Engine.Live(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+): Engine needs {
+    Aria2,
+    Supervisor,
+    Locations,
+    Probes,
+    Store,
+    Events,
+    Push,
+    std.sys.Fs,
+} {
+    fn state() -> StateSnapshot fails { SangriaError } {
+        engine_snapshot(state)?
+    }
+
+    fn list_history(
+        before_id: Option<u64>,
+        limit: u64,
+    ) -> DownloadPageResponse fails { SangriaError } {
+        engine_list_history(state, before_id, limit)
+    }
+
+    fn detail(id: u64) -> DownloadDetail fails { SangriaError } {
+        engine_detail(state, id)?
+    }
+
+    fn start(
+        req: StartDownloadRequest,
+        now_ms: u64,
+    ) -> Download fails { SangriaError } {
+        let dl: Download = engine_start(state, req, now_ms)?
+        engine_sync_active_sources(state, active_sources)
+        dl
+    }
+
+    fn pause(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        engine_pause(state, id, now_ms)?
+    }
+
+    fn resume(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        engine_resume(state, id, now_ms)?
+    }
+
+    fn retry(id: u64, now_ms: u64) -> Download fails { SangriaError } {
+        let dl: Download = engine_retry(state, id, now_ms)?
+        engine_sync_active_sources(state, active_sources)
+        dl
+    }
+
+    fn remove(id: u64, delete_files: bool) fails { SangriaError } {
+        engine_remove(state, id, delete_files)?
+        engine_sync_active_sources(state, active_sources)
+    }
+
+    fn pause_all(now_ms: u64) -> u64 fails { SangriaError } {
+        engine_pause_all(state, now_ms)?
+    }
+
+    fn resume_all(now_ms: u64) -> u64 fails { SangriaError } {
+        engine_resume_all(state, now_ms)?
+    }
+
+    fn clear_finished() -> u64 fails { SangriaError } {
+        let count: u64 = engine_clear_finished(state)?
+        engine_sync_active_sources(state, active_sources)
+        count
+    }
+
+    fn tick(jobs: Aria2AllJobs, now_ms: u64) {
+        engine_tick(state, jobs, now_ms)
+        engine_sync_active_sources(state, active_sources)
+    }
+
+    fn recover(now_ms: u64) fails { SangriaError } {
+        engine_recover(state, now_ms)?
+        engine_sync_active_sources(state, active_sources)
+    }
+}

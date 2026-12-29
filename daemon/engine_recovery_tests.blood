@@ -1,0 +1,1038 @@
+namespace sangria
+
+// Tests for engine recovery, orphan sweep, magnet follow across restarts,
+// and the Engine.Live service layer (REL-3, DMN-5, DL-11, AT-3, AT-10).
+
+priv fn er_unimplemented() -> SangriaError {
+    sangria_error(500u16, "internal", "Not implemented in recovery test stub.")
+}
+
+priv fn er_resolved() -> ResolvedDir {
+    ResolvedDir {
+        dir: "/downloads",
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+    }
+}
+
+priv fn er_http_probe(id: u64, name: str) -> Probe {
+    Probe {
+        id,
+        status: "ready",
+        kind: "http",
+        source: "https://example.test/files/$name",
+        host: .Some("example.test"),
+        name: name.clone(),
+        total_bytes: .Some(1000u64),
+        file_count: 1u64,
+        files: Vec.new<ProbeFile>(),
+        peers: .None,
+        started_at_ms: 100u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+priv fn er_taken_http(id: u64, name: str) -> TakenProbe {
+    TakenProbe {
+        probe: er_http_probe(id, name),
+        gid: .None,
+        followed_gid: .None,
+        probe_dir: "",
+    }
+}
+
+pub layer Locations.ErTestStub(resolved: ResolvedDir): Locations {
+    fn list() -> Vec<Location> fails { SangriaError } {
+        Vec.new<Location>()
+    }
+
+    fn create(_req: CreateLocationRequest) -> Location fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn update(
+        _id: u64,
+        _req: UpdateLocationRequest,
+    ) -> Location fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn delete(_id: u64) fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn reorder(_ids: Vec<u64>) -> Vec<Location> fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn fs_list(
+        _path: Option<str>,
+        _show_hidden: bool,
+    ) -> FsListResponse fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn mkdir(parent: str, name: str) -> MkdirResponse fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn resolve(
+        _location_id: Option<u64>,
+        _dir: Option<str>,
+    ) -> ResolvedDir fails { SangriaError } {
+        resolved.clone()
+    }
+}
+
+pub layer Probes.ErTestStub(taken: Option<TakenProbe>): Probes {
+    fn list() -> Vec<Probe> {
+        Vec.new<Probe>()
+    }
+
+    fn create(
+        _text: str,
+        _now_ms: u64,
+    ) -> CreateProbesResponse fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn get(_id: u64) -> Probe fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn retry(_id: u64, _now_ms: u64) -> Probe fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn cancel(_id: u64) {}
+
+    fn take(_id: u64) -> TakenProbe fails { SangriaError } {
+        match taken {
+            .Some(value) => value.clone(),
+            .None => fail er_unimplemented(),
+        }
+    }
+
+    fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
+}
+
+priv fn er_expect_error<T: ?Discard>(
+    res: Result<T, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == status
+            assert err.code == code
+        },
+    }
+}
+
+priv fn er_stored(
+    id: u64,
+    kind: str,
+    status: str,
+    dir: str,
+    name: str,
+    gid: Option<str>,
+) -> StoredDownload {
+    let source: str = if kind == "magnet" {
+        let source: str = "magnet:?xt=urn:btih:"
+        let hash: str = "0123456789abcdef0123456789abcdef01234567"
+        "$source$hash&dn=$name"
+    } else {
+        "https://example.test/files/$name"
+    }
+    let finished: Option<u64> = if status == "completed" || status == "failed" {
+        .Some(10_000u64)
+    } else {
+        .None
+    }
+    let error_opt: Option<DownloadError> = if status == "failed" {
+        .Some(DownloadError {
+            code: "not_found",
+            message: "The server says this file does not exist.",
+            aria2_code: .Some(3i64),
+        })
+    } else {
+        .None
+    }
+    StoredDownload {
+        schema: SCHEMA_VERSION,
+        id,
+        kind: kind.clone(),
+        source,
+        name: name.clone(),
+        dir: dir.clone(),
+        path: .Some(std.path.join(dir, name)),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: status.clone(),
+        total_bytes: .Some(1024u64),
+        completed_bytes: if status == "completed" { 1024u64 } else { 0u64 },
+        file_count: 1u64,
+        error: error_opt,
+        added_at_ms: 1000u64 + id,
+        started_at_ms: if status == "queued" || status == "preparing" {
+            .None
+        } else {
+            .Some(2000u64 + id)
+        },
+        finished_at_ms: finished,
+        gid: gid.clone(),
+        average_speed_bps: 100u64,
+    }
+}
+
+priv fn er_new_state(
+    downloads: Vec<StoredDownload>,
+) -> std.sync.Shared<std.sync.Mutex<EngineState>> {
+    let max_id: u64 = 0u64
+    for item in downloads {
+        if item.id > max_id {
+            max_id = item.id
+        }
+    }
+    let next_id: u64 = std.u64.saturating_add(max_id, 1u64)
+    let file: DownloadsFile = DownloadsFile {
+        schema: SCHEMA_VERSION,
+        next_id,
+        downloads: downloads.clone(),
+    }
+    engine_state_new(file, "host", "/home/test")
+}
+
+priv fn er_http_job(
+    gid: str,
+    status: str,
+    dir: str,
+    path: str,
+    total: u64,
+    completed: u64,
+) -> Aria2Job {
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    files.push(Aria2FileEntry {
+        index: 0u64,
+        path: path.clone(),
+        length: total,
+        completed_length: completed,
+    })
+    let total_length: u64 = if status == "paused" { 0u64 } else { total }
+    Aria2Job {
+        gid: gid.clone(),
+        status: status.clone(),
+        total_length,
+        completed_length: completed,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir: dir.clone(),
+        files,
+        is_bittorrent: false,
+        bt_name: .None,
+        followed_by: Vec.new<str>(),
+        following: .None,
+    }
+}
+
+priv fn er_metadata_job(
+    gid: str,
+    next_gid: str,
+    dir: str,
+) -> Aria2Job {
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    files.push(Aria2FileEntry {
+        index: 0u64,
+        path: "[METADATA]Release.iso",
+        length: 0u64,
+        completed_length: 0u64,
+    })
+    let followed_by: Vec<str> = Vec.new<str>()
+    followed_by.push(next_gid.clone())
+    Aria2Job {
+        gid: gid.clone(),
+        status: "complete",
+        total_length: 0u64,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir: dir.clone(),
+        files,
+        is_bittorrent: true,
+        bt_name: .None,
+        followed_by,
+        following: .None,
+    }
+}
+
+priv fn er_paused_magnet_job(
+    gid: str,
+    meta_gid: str,
+    name: str,
+    dir: str,
+) -> Aria2Job {
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    files.push(Aria2FileEntry {
+        index: 0u64,
+        path: std.path.join(dir, name),
+        length: 1000u64,
+        completed_length: 0u64,
+    })
+    Aria2Job {
+        gid: gid.clone(),
+        status: "paused",
+        total_length: 0u64,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir: dir.clone(),
+        files,
+        is_bittorrent: true,
+        bt_name: .Some(name.clone()),
+        followed_by: Vec.new<str>(),
+        following: .Some(meta_gid.clone()),
+    }
+}
+
+priv fn er_add_jobs(
+    aria: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    jobs: Vec<Aria2Job>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        aria,
+        |mut st: FakeAria2State| {
+            for job in jobs {
+                st.jobs.push(job.clone())
+            }
+        },
+    )
+}
+
+priv fn er_stored_get(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+) -> Option<StoredDownload> {
+    std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            for item in st.downloads_file.downloads {
+                if item.id == id {
+                    return .Some(item.clone())
+                }
+            }
+            .None
+        },
+    )
+}
+
+priv fn er_find_in_file(
+    file: DownloadsFile,
+    id: u64,
+) -> Option<StoredDownload> {
+    for item in file.downloads {
+        if item.id == id {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn er_active_list(
+    active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+) -> Vec<ActiveSource> {
+    std.sync.Shared.with_mutex<Vec<ActiveSource>, Vec<ActiveSource>>(
+        active,
+        |mut list: Vec<ActiveSource>| -> Vec<ActiveSource> { list.clone() },
+    )
+}
+
+priv fn er_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+) -> Vec<SseEvent> {
+    std.sync.Shared.with_mutex<Vec<SseEvent>, Vec<SseEvent>>(
+        log,
+        |mut items: Vec<SseEvent>| -> Vec<SseEvent> { items.clone() },
+    )
+}
+
+priv fn er_count_download_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+    id: u64,
+) -> u64 {
+    let events: Vec<SseEvent> = er_events(log)
+    let count: u64 = 0u64
+    for event in events {
+        match event {
+            SseEvent.Download(dl) => {
+                if dl.id == id {
+                    count = count + 1u64
+                }
+            },
+            _ => (),
+        }
+    }
+    count
+}
+
+priv fn er_count_server_events(
+    log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>>,
+) -> u64 {
+    let events: Vec<SseEvent> = er_events(log)
+    let count: u64 = 0u64
+    for event in events {
+        match event {
+            SseEvent.Server(_) => count = count + 1u64,
+            _ => (),
+        }
+    }
+    count
+}
+
+priv fn er_last_options(
+    aria: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+) -> Vec<Aria2Option> {
+    std.sync.Shared.with_mutex<FakeAria2State, Vec<Aria2Option>>(
+        aria,
+        |mut st: FakeAria2State| -> Vec<Aria2Option> {
+            st.last_options.clone()
+        },
+    )
+}
+
+priv fn er_option_has(
+    options: Vec<Aria2Option>,
+    key: str,
+    value: str,
+) -> bool {
+    for option in options {
+        if option.key == key && option.value == value {
+            return true
+        }
+    }
+    false
+}
+
+priv fn er_count_calls(
+    aria: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    name: str,
+) -> u64 {
+    let calls: Vec<str> = fake_aria2_calls(aria)
+    let count: u64 = 0u64
+    for call in calls {
+        if call == name {
+            count = count + 1u64
+        }
+    }
+    count
+}
+
+test "recover_restored_jobs_continue_and_orphans_swept" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_handle = aria.share()
+        defer aria.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        jobs.push(er_http_job(
+            "gid-1",
+            "active",
+            "/downloads",
+            "/downloads/one.bin",
+            100u64,
+            50u64,
+        ))
+        jobs.push(er_http_job(
+            "gid-orphan-active",
+            "active",
+            "/downloads",
+            "/downloads/orphan-a.bin",
+            10u64,
+            0u64,
+        ))
+        jobs.push(er_http_job(
+            "gid-orphan-stopped",
+            "complete",
+            "/downloads",
+            "/downloads/orphan-s.bin",
+            10u64,
+            10u64,
+        ))
+        er_add_jobs(aria, jobs)
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(er_stored(
+            1u64,
+            "http",
+            "downloading",
+            "/downloads",
+            "one.bin",
+            .Some("gid-1"),
+        ))
+        downloads.push(er_stored(
+            2u64,
+            "http",
+            "completed",
+            "/downloads",
+            "two.bin",
+            .None,
+        ))
+        let engine = er_new_state(downloads)
+        let engine_handle = engine.share()
+        defer engine.release_mutex()
+        defer engine_handle.release_mutex()
+
+        let stale: Vec<ActiveSource> = Vec.new<ActiveSource>()
+        stale.push(ActiveSource {
+            download_id: 99u64,
+            source: "https://stale.test/old.bin",
+        })
+        let active = std.sync.Shared.new_mutex<Vec<ActiveSource>>(stale)
+        let active_handle = active.share()
+        defer active.release_mutex()
+        defer active_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Locations.ErTestStub(er_resolved()),
+                Probes.ErTestStub(.None),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_handle, active_handle) } {
+                    Engine.recover(5000u64)?
+
+                    match er_stored_get(engine, 1u64) {
+                        .Some(item) => {
+                            assert item.gid == .Some("gid-1")
+                            assert item.status == "downloading"
+                            assert item.completed_bytes == 50u64
+                            assert item.total_bytes == .Some(100u64)
+                        },
+                        .None => assert false,
+                    }
+                    match er_stored_get(engine, 2u64) {
+                        .Some(item) => {
+                            assert item.status == "completed"
+                            assert item.gid.is_none()
+                            assert item.total_bytes == .Some(1024u64)
+                        },
+                        .None => assert false,
+                    }
+                    assert fake_aria2_get_job(aria, "gid-1").is_some()
+                    assert fake_aria2_get_job(aria, "gid-orphan-active").is_none()
+                    assert fake_aria2_get_job(aria, "gid-orphan-stopped").is_none()
+                    assert er_count_calls(aria, "add_uri") == 0u64
+
+                    let loaded: DownloadsFile = Store.load_downloads()?
+                    match er_find_in_file(loaded, 1u64) {
+                        .Some(saved) => {
+                            assert saved.gid == .Some("gid-1")
+                            assert saved.status == "downloading"
+                        },
+                        .None => assert false,
+                    }
+                    match er_find_in_file(loaded, 2u64) {
+                        .Some(saved) => {
+                            assert saved.status == "completed"
+                            assert saved.gid.is_none()
+                        },
+                        .None => assert false,
+                    }
+
+                    let sources: Vec<ActiveSource> = er_active_list(active)
+                    assert sources.len() == 1u64
+                    match sources.get_cloned(0u64) {
+                        .Some(entry) => {
+                            assert entry.download_id == 1u64
+                            assert entry.source
+                                == "https://example.test/files/one.bin"
+                        },
+                        .None => assert false,
+                    }
+                    assert er_count_download_events(ev_log, 1u64) >= 1u64
+                    assert er_count_server_events(ev_log) >= 1u64
+                }
+            }
+        }
+    }
+}
+
+test "recover_after_aria2_restart_readds_unfinished_and_keeps_paused" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_handle = aria.share()
+        defer aria.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let old_jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        old_jobs.push(er_http_job(
+            "gid-old-1",
+            "active",
+            "/downloads",
+            "/downloads/one.bin",
+            100u64,
+            10u64,
+        ))
+        old_jobs.push(er_http_job(
+            "gid-old-2",
+            "active",
+            "/downloads",
+            "/downloads/Release.iso",
+            100u64,
+            0u64,
+        ))
+        old_jobs.push(er_http_job(
+            "gid-old-3",
+            "paused",
+            "/downloads",
+            "/downloads/three.bin",
+            100u64,
+            0u64,
+        ))
+        er_add_jobs(aria, old_jobs)
+        fake_aria2_simulate_restart(aria, Vec.new<str>())
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(er_stored(
+            1u64,
+            "http",
+            "downloading",
+            "/downloads",
+            "one.bin",
+            .Some("gid-old-1"),
+        ))
+        downloads.push(er_stored(
+            2u64,
+            "magnet",
+            "preparing",
+            "/downloads",
+            "Release.iso",
+            .Some("gid-old-2"),
+        ))
+        downloads.push(er_stored(
+            3u64,
+            "http",
+            "paused",
+            "/downloads",
+            "three.bin",
+            .Some("gid-old-3"),
+        ))
+        downloads.push(er_stored(
+            4u64,
+            "http",
+            "completed",
+            "/downloads",
+            "four.bin",
+            .None,
+        ))
+        let engine = er_new_state(downloads)
+        let engine_handle = engine.share()
+        defer engine.release_mutex()
+        defer engine_handle.release_mutex()
+
+        let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(
+                Vec.new<ActiveSource>(),
+            )
+        let active_handle = active.share()
+        defer active.release_mutex()
+        defer active_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Locations.ErTestStub(er_resolved()),
+                Probes.ErTestStub(.None),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_handle, active_handle) } {
+                    Engine.recover(6000u64)?
+
+                    match er_stored_get(engine, 1u64) {
+                        .Some(item) => {
+                            assert item.gid == .Some("gid-1")
+                            assert item.status == "downloading"
+                        },
+                        .None => assert false,
+                    }
+                    match er_stored_get(engine, 2u64) {
+                        .Some(item) => {
+                            assert item.gid == .Some("gid-2")
+                            assert item.status == "preparing"
+                        },
+                        .None => assert false,
+                    }
+                    match er_stored_get(engine, 3u64) {
+                        .Some(item) => {
+                            assert item.gid == .Some("gid-3")
+                            assert item.status == "paused"
+                        },
+                        .None => assert false,
+                    }
+                    match er_stored_get(engine, 4u64) {
+                        .Some(item) => {
+                            assert item.status == "completed"
+                            assert item.gid.is_none()
+                        },
+                        .None => assert false,
+                    }
+
+                    assert er_count_calls(aria, "add_uri") == 3u64
+                    assert fake_aria2_get_job(aria, "gid-1").is_some()
+                    assert fake_aria2_get_job(aria, "gid-2").is_some()
+                    match fake_aria2_get_job(aria, "gid-3") {
+                        .Some(job) => assert job.status == "paused",
+                        .None => assert false,
+                    }
+                    assert fake_aria2_get_job(aria, "gid-4").is_none()
+
+                    let options: Vec<Aria2Option> = er_last_options(aria)
+                    assert er_option_has(options, "dir", "/downloads")
+                    assert er_option_has(options, "out", "three.bin")
+                    assert er_option_has(options, "pause", "true")
+
+                    let loaded: DownloadsFile = Store.load_downloads()?
+                    match er_find_in_file(loaded, 1u64) {
+                        .Some(saved) => assert saved.gid == .Some("gid-1"),
+                        .None => assert false,
+                    }
+                    match er_find_in_file(loaded, 2u64) {
+                        .Some(saved) => assert saved.gid == .Some("gid-2"),
+                        .None => assert false,
+                    }
+                    match er_find_in_file(loaded, 3u64) {
+                        .Some(saved) => {
+                            assert saved.gid == .Some("gid-3")
+                            assert saved.status == "paused"
+                        },
+                        .None => assert false,
+                    }
+                    match er_find_in_file(loaded, 4u64) {
+                        .Some(saved) => {
+                            assert saved.status == "completed"
+                            assert saved.gid.is_none()
+                        },
+                        .None => assert false,
+                    }
+
+                    let sources: Vec<ActiveSource> = er_active_list(active)
+                    assert sources.len() == 3u64
+                    assert er_count_download_events(ev_log, 1u64) >= 1u64
+                    assert er_count_download_events(ev_log, 2u64) >= 1u64
+                    assert er_count_download_events(ev_log, 3u64) >= 1u64
+                    assert er_count_download_events(ev_log, 4u64) == 0u64
+                    assert er_count_server_events(ev_log) >= 1u64
+                }
+            }
+        }
+    }
+}
+
+test "recover_follows_completed_magnet_metadata_across_restart" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_handle = aria.share()
+        defer aria.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let jobs: Vec<Aria2Job> = Vec.new<Aria2Job>()
+        jobs.push(er_metadata_job("gid-m", "gid-r", "/downloads"))
+        jobs.push(er_paused_magnet_job(
+            "gid-r",
+            "gid-m",
+            "Release.iso",
+            "/downloads",
+        ))
+        er_add_jobs(aria, jobs)
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(er_stored(
+            1u64,
+            "magnet",
+            "preparing",
+            "/downloads",
+            "Release.iso",
+            .Some("gid-m"),
+        ))
+        let engine = er_new_state(downloads)
+        let engine_handle = engine.share()
+        defer engine.release_mutex()
+        defer engine_handle.release_mutex()
+
+        let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(
+                Vec.new<ActiveSource>(),
+            )
+        let active_handle = active.share()
+        defer active.release_mutex()
+        defer active_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Locations.ErTestStub(er_resolved()),
+                Probes.ErTestStub(.None),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_handle, active_handle) } {
+                    Engine.recover(7000u64)?
+
+                    match er_stored_get(engine, 1u64) {
+                        .Some(item) => {
+                            assert item.gid == .Some("gid-r")
+                            assert item.status == "downloading"
+                            assert item.name == "Release.iso"
+                            assert item.path
+                                == .Some("/downloads/Release.iso")
+                        },
+                        .None => assert false,
+                    }
+                    assert fake_aria2_get_job(aria, "gid-m").is_none()
+                    match fake_aria2_get_job(aria, "gid-r") {
+                        .Some(job) => assert job.status == "active",
+                        .None => assert false,
+                    }
+                    assert er_count_calls(aria, "unpause") >= 1u64
+                    assert er_count_calls(aria, "remove_result") >= 1u64
+                    assert er_count_calls(aria, "remove") == 0u64
+
+                    let loaded: DownloadsFile = Store.load_downloads()?
+                    match er_find_in_file(loaded, 1u64) {
+                        .Some(saved) => {
+                            assert saved.gid == .Some("gid-r")
+                        },
+                        .None => assert false,
+                    }
+                    let sources: Vec<ActiveSource> = er_active_list(active)
+                    assert sources.len() == 1u64
+                    assert er_count_download_events(ev_log, 1u64) >= 1u64
+                    assert er_count_server_events(ev_log) >= 1u64
+                }
+            }
+        }
+    }
+}
+
+test "recover_and_actions_fail_503_when_engine_down_and_engine_live_wires_all" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_handle = aria.share()
+        defer aria.release_mutex()
+        defer aria_handle.release_mutex()
+
+        let downloads: Vec<StoredDownload> = Vec.new<StoredDownload>()
+        downloads.push(er_stored(
+            7u64,
+            "http",
+            "completed",
+            "/downloads",
+            "seven.bin",
+            .None,
+        ))
+        let engine = er_new_state(downloads)
+        let engine_handle = engine.share()
+        defer engine.release_mutex()
+        defer engine_handle.release_mutex()
+
+        let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(
+                Vec.new<ActiveSource>(),
+            )
+        let active_handle = active.share()
+        defer active.release_mutex()
+        defer active_handle.release_mutex()
+
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_handle = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_handle.release_mutex()
+
+        let unavailable: EngineInfo = EngineInfo {
+            state: "unavailable",
+            version: .None,
+        }
+        let running: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(unavailable),
+                Locations.ErTestStub(er_resolved()),
+                Probes.ErTestStub(.None),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_handle, active_handle) } {
+                    let rec: Result<(), SangriaError> =
+                        try Engine.recover(1000u64)
+                    er_expect_error(rec, 503u16, "engine_unavailable")
+                    let req: StartDownloadRequest = StartDownloadRequest {
+                        probe_id: 1u64,
+                        location_id: .Some(1u64),
+                        dir: .None,
+                        name: .None,
+                    }
+                    let started: Result<Download, SangriaError> =
+                        try Engine.start(req, 1000u64)
+                    er_expect_error(started, 503u16, "engine_unavailable")
+                    let paused: Result<Download, SangriaError> =
+                        try Engine.pause(7u64, 1000u64)
+                    er_expect_error(paused, 503u16, "engine_unavailable")
+                    let resumed: Result<Download, SangriaError> =
+                        try Engine.resume(7u64, 1000u64)
+                    er_expect_error(resumed, 503u16, "engine_unavailable")
+                    let retried: Result<Download, SangriaError> =
+                        try Engine.retry(7u64, 1000u64)
+                    er_expect_error(retried, 503u16, "engine_unavailable")
+                    let snapshot: StateSnapshot = Engine.state()?
+                    assert snapshot.server.engine.state == "unavailable"
+                    let cleared: u64 = Engine.clear_finished()?
+                    assert cleared == 1u64
+                    assert er_stored_get(engine, 7u64).is_none()
+                }
+            }
+        }
+
+        provide { Store.Files("/data", 2000u64) } {
+            provide {
+                Aria2.Fake(aria_handle),
+                Supervisor.Fixed(running),
+                Locations.ErTestStub(er_resolved()),
+                Probes.ErTestStub(.Some(er_taken_http(
+                    1u64,
+                    "file.bin",
+                ))),
+                Events.Recorder(ev_handle),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_handle, active_handle) } {
+                    let req: StartDownloadRequest = StartDownloadRequest {
+                        probe_id: 1u64,
+                        location_id: .Some(1u64),
+                        dir: .None,
+                        name: .None,
+                    }
+                    let dl: Download = Engine.start(req, 2000u64)?
+                    assert dl.id == 8u64
+                    assert dl.status == "queued"
+                    match er_stored_get(engine, 8u64) {
+                        .Some(stored) => {
+                            assert stored.gid == .Some("gid-1")
+                            assert stored.status == "queued"
+                        },
+                        .None => assert false,
+                    }
+                    let sources_start: Vec<ActiveSource> =
+                        er_active_list(active)
+                    assert sources_start.len() == 1u64
+                    match sources_start.get_cloned(0u64) {
+                        .Some(entry) => {
+                            assert entry.download_id == 8u64
+                            assert entry.source
+                                == "https://example.test/files/file.bin"
+                        },
+                        .None => assert false,
+                    }
+                    let snapshot: StateSnapshot = Engine.state()?
+                    assert snapshot.downloads.len() == 1u64
+                    let detail: DownloadDetail = Engine.detail(8u64)?
+                    assert detail.id == 8u64
+                    assert detail.status == "queued"
+                    let history: DownloadPageResponse =
+                        Engine.list_history(.None, 10u64)?
+                    assert history.downloads.is_empty()
+
+                    fake_aria2_advance(
+                        aria,
+                        "gid-1",
+                        1000u64,
+                        400u64,
+                        100u64,
+                        2u64,
+                    )
+                    let jobs: Aria2AllJobs = Aria2.tell_all()?
+                    Engine.tick(jobs, 3000u64)
+                    let sources_tick: Vec<ActiveSource> =
+                        er_active_list(active)
+                    assert sources_tick.len() == 1u64
+                    match er_stored_get(engine, 8u64) {
+                        .Some(stored) => {
+                            assert stored.status == "downloading"
+                            assert stored.completed_bytes == 400u64
+                        },
+                        .None => assert false,
+                    }
+
+                    let paused: Download = Engine.pause(8u64, 4000u64)?
+                    assert paused.status == "paused"
+                    let sources_pause: Vec<ActiveSource> =
+                        er_active_list(active)
+                    assert sources_pause.len() == 1u64
+                    let resumed: Download = Engine.resume(8u64, 5000u64)?
+                    assert resumed.status == "queued"
+
+                    Engine.remove(8u64, false)?
+                    assert er_stored_get(engine, 8u64).is_none()
+                    let sources_end: Vec<ActiveSource> =
+                        er_active_list(active)
+                    assert sources_end.is_empty()
+                }
+            }
+        }
+    }
+}
