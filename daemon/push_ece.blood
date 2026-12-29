@@ -1,0 +1,434 @@
+namespace sangria
+
+// RFC 8291 aes128gcm Web Push encryption and §7 push payload builders.
+// Crypto flow adapted from the verified T-04 spike (spikes/push/main.blood).
+// Never embed subscriber keys or auth secrets in error messages.
+
+priv fn push_bad_subscription() -> SangriaError {
+    sangria_error(422u16, "bad_subscription", "The push subscription keys are not valid.")
+}
+
+priv fn push_internal_error() -> SangriaError {
+    sangria_error(500u16, "internal", "Push encryption failed.")
+}
+
+priv fn push_fixed16(v: Vec<u8>) -> [u8; 16] fails { SangriaError } {
+    if v.len() != 16u64 { fail push_internal_error() }
+    let src: [u8] = v.view_of()
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = src[i] }
+    out
+}
+
+priv fn push_fixed32(v: Vec<u8>) -> [u8; 32] fails { SangriaError } {
+    if v.len() != 32u64 { fail push_internal_error() }
+    let src: [u8] = v.view_of()
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[i] }
+    out
+}
+
+priv fn push_fixed65(v: Vec<u8>) -> [u8; 65] fails { SangriaError } {
+    if v.len() != 65u64 { fail push_internal_error() }
+    let src: [u8] = v.view_of()
+    let out: [u8; 65] = [0u8; 65]
+    for i in 0..65u64 { out[i] = src[i] }
+    out
+}
+
+priv fn push_b64url_decode(s: str) -> Vec<u8> fails { SangriaError } {
+    let total: u64 = s.len()
+    let pad: u64 = 0u64
+    while pad < total && s.byte(total - 1u64 - pad) == 61u8 {
+        pad = pad + 1u64
+    }
+    if pad > 2u64 { fail push_bad_subscription() }
+    let end: u64 = total - pad
+    if !std.text.is_char_boundary(s, end) { fail push_bad_subscription() }
+    let trimmed: str = if pad == 0u64 { s.clone() } else { s[0u64..end].clone() }
+    let raw: Vec<u8> = std.bytes.of_str(trimmed)
+    try {
+        std.enc.base64_decode_vec(raw.view_of(), std.enc.Base64.UrlNoPad)?
+    } catch {
+        std.Malformed { .. } => fail push_bad_subscription(),
+    }
+}
+
+pub fn push_validate_keys(p256dh_b64: str, auth_b64: str) fails { SangriaError } {
+    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64)?
+    let auth: Vec<u8> = push_b64url_decode(auth_b64)?
+    if p256dh.len() != 65u64 { fail push_bad_subscription() }
+    if auth.len() != 16u64 { fail push_bad_subscription() }
+    let point: [u8] = p256dh.view_of()
+    if point[0] != 0x04u8 { fail push_bad_subscription() }
+    if !tls.ec_point_valid(tls.Curve.P256, point) {
+        fail push_bad_subscription()
+    }
+}
+
+priv fn push_random_scalar() -> [u8; 32] needs { std.sys.Random } fails { SangriaError } {
+    loop {
+        let raw: Vec<u8> = std.sys.Random.bytes(32u64) catch {
+            std.os.Errno { .. } => fail push_internal_error(),
+        }
+        if raw.len() != 32u64 { continue }
+        let src: [u8] = raw.view_of()
+        let candidate: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 { candidate[i] = src[i] }
+        if tls.p256_scalar_valid(candidate) {
+            break candidate
+        }
+        continue
+    }
+}
+
+pub fn push_encrypt_deterministic(
+    as_private: [u8; 32],
+    salt: [u8; 16],
+    auth_secret: [u8; 16],
+    ua_public: [u8],
+    plaintext: [u8],
+) -> Vec<u8> fails { SangriaError } {
+    if !tls.p256_scalar_valid(as_private) { fail push_bad_subscription() }
+    if ua_public.len() != 65u64 { fail push_bad_subscription() }
+    if ua_public[0] != 0x04u8 { fail push_bad_subscription() }
+    if !tls.ec_point_valid(tls.Curve.P256, ua_public) {
+        fail push_bad_subscription()
+    }
+
+    let pub_buf = std.bytes.Bytes.with_capacity(65u64)
+    tls.p256_public(as_private, mut pub_buf)
+    let as_public: [u8; 65] = push_fixed65(pub_buf.into_vec())?
+
+    let shared = tls.p256_shared(as_private, ua_public) catch {
+        tls.BadKeyShare { .. } => fail push_bad_subscription(),
+    }
+    let ecdh_secret: [u8; 32] = shared.expose()
+    shared.wipe()
+
+    let prk_key: [u8; 32] = std.crypto.hkdf_sha256_extract(auth_secret, ecdh_secret)
+
+    let key_info = std.bytes.Bytes.with_capacity(144u64)
+    key_info.push_str("WebPush: info")
+    key_info.push_byte(0u8)
+    key_info.push_bytes(ua_public)
+    key_info.push_bytes(as_public)
+
+    let ikm_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk_key, key_info.view_of(), 32u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail push_internal_error(),
+    }
+    let ikm: [u8; 32] = push_fixed32(ikm_vec)?
+    let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(salt, ikm)
+
+    let cek_info = std.bytes.Bytes.with_capacity(28u64)
+    cek_info.push_str("Content-Encoding: aes128gcm")
+    cek_info.push_byte(0u8)
+    let cek_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk, cek_info.view_of(), 16u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail push_internal_error(),
+    }
+    let cek: [u8; 16] = push_fixed16(cek_vec)?
+
+    let nonce_info = std.bytes.Bytes.with_capacity(24u64)
+    nonce_info.push_str("Content-Encoding: nonce")
+    nonce_info.push_byte(0u8)
+    let nonce_vec: Vec<u8> = try {
+        std.crypto.hkdf_sha256_expand(prk, nonce_info.view_of(), 12u64)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail push_internal_error(),
+    }
+    let nonce_src: [u8] = nonce_vec.view_of()
+    let nonce: [u8; 12] = [0u8; 12]
+    for i in 0..12u64 { nonce[i] = nonce_src[i] }
+
+    let record = std.bytes.Bytes.with_capacity(plaintext.len + 1u64)
+    record.push_bytes(plaintext)
+    record.push_byte(0x02u8)
+
+    let out = std.bytes.Bytes.with_capacity(103u64 + plaintext.len)
+    out.push_bytes(salt)
+    out.push_u32_be(4096u32)
+    out.push_byte(65u8)
+    out.push_bytes(as_public)
+    try {
+        std.crypto.aes_gcm_seal(cek, nonce, "", record.view_of(), mut out)?
+    } catch {
+        std.crypto.AeadError.BadTag
+        | std.crypto.AeadError.InvalidKeyLength
+        | std.crypto.AeadError.InvalidNonceLength
+        | std.crypto.AeadError.InputTooLong => fail push_internal_error(),
+    }
+    out.into_vec()
+}
+
+pub fn push_encrypt_for_subscription(
+    p256dh_b64: str,
+    auth_b64: str,
+    plaintext: [u8],
+) -> Vec<u8> needs { std.sys.Random } fails { SangriaError } {
+    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64)?
+    let auth: Vec<u8> = push_b64url_decode(auth_b64)?
+    if p256dh.len() != 65u64 { fail push_bad_subscription() }
+    if auth.len() != 16u64 { fail push_bad_subscription() }
+    let ua_view: [u8] = p256dh.view_of()
+    if ua_view[0] != 0x04u8 || !tls.ec_point_valid(tls.Curve.P256, ua_view) {
+        fail push_bad_subscription()
+    }
+    let auth_secret: [u8; 16] = push_fixed16(auth)?
+
+    let salt_raw: Vec<u8> = std.sys.Random.bytes(16u64) catch {
+        std.os.Errno { .. } => fail push_internal_error(),
+    }
+    let salt: [u8; 16] = push_fixed16(salt_raw)?
+    let as_private: [u8; 32] = push_random_scalar()?
+    push_encrypt_deterministic(as_private, salt, auth_secret, ua_view, plaintext)?
+}
+
+pub fn push_format_bytes(bytes: u64) -> str {
+    if bytes < 1024u64 {
+        let count: str = "${bytes}"
+        return "$count B"
+    }
+    let value: f64 = bytes.to_f64() / 1024.0
+    let unit: str = if value >= 1024.0 {
+        let mib: f64 = value / 1024.0
+        if mib >= 1024.0 {
+            let gib: f64 = mib / 1024.0
+            if gib >= 1024.0 {
+                let tib: f64 = gib / 1024.0
+                value = tib
+                "TiB"
+            } else {
+                value = gib
+                "GiB"
+            }
+        } else {
+            value = mib
+            "MiB"
+        }
+    } else {
+        "KiB"
+    }
+    let text: str = std.text.fmt_f64_fixed(value, 1u64)
+    "$text $unit"
+}
+
+pub fn push_payload_completed(download: Download) -> PushPayload {
+    let body: str = match download.total_bytes {
+        .Some(total) => {
+            let size: str = push_format_bytes(total)
+            "Download complete · $size"
+        },
+        .None => {
+            if download.completed_bytes > 0u64 {
+                let size: str = push_format_bytes(download.completed_bytes)
+                "Download complete · $size"
+            } else {
+                "Download complete"
+            }
+        },
+    }
+    let url: str = "/downloads/${download.id}"
+    PushPayload {
+        event_type: "download_completed",
+        download_id: .Some(download.id),
+        title: download.name.clone(),
+        body,
+        url,
+    }
+}
+
+pub fn push_payload_failed(download: Download) -> PushPayload {
+    let body: str = match download.error {
+        .Some(err) => "Download failed · ${err.message}",
+        .None => "Download failed",
+    }
+    let url: str = "/downloads/${download.id}"
+    PushPayload {
+        event_type: "download_failed",
+        download_id: .Some(download.id),
+        title: download.name.clone(),
+        body,
+        url,
+    }
+}
+
+pub fn push_payload_test() -> PushPayload {
+    PushPayload {
+        event_type: "test",
+        download_id: .None,
+        title: "Sangria",
+        body: "Notifications are working.",
+        url: "/settings",
+    }
+}
+
+priv fn push_encode_parts(
+    event_type: str,
+    download_id: Option<u64>,
+    title: str,
+    body: str,
+    url: str,
+) -> str {
+    std.json.encode(PushPayload {
+        event_type: event_type.clone(),
+        download_id,
+        title: title.clone(),
+        body: body.clone(),
+        url: url.clone(),
+    })
+}
+
+priv fn push_prefix_ellipsis(s: str, keep: u64) -> str {
+    let n: u64 = s.len()
+    if keep >= n { return s.clone() }
+    let out: str = if keep == 0u64 {
+        ""
+    } else {
+        s[0u64..keep].clone()
+    }
+    let suffixed: str = out
+    suffixed.push("...")
+    suffixed
+}
+
+priv fn push_floor_boundary(s: str, at: u64) -> u64 {
+    let n: u64 = s.len()
+    let start: u64 = if at > n { n } else { at }
+    let res: u64 = start
+    while res > 0u64 && !std.text.is_char_boundary(s, res) {
+        res = res - 1u64
+    }
+    res
+}
+
+priv fn push_fit_body_only(
+    event_type: str,
+    download_id: Option<u64>,
+    title: str,
+    body: str,
+    url: str,
+) -> Option<str> {
+    if body.len() == 0u64 { return .None }
+    let minimal: str = "..."
+    let min_enc: str = push_encode_parts(event_type, download_id, title, minimal, url)
+    if min_enc.len() > 1000u64 { return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = body.len()
+    let best: u64 = 0u64
+    while lo <= hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = push_floor_boundary(body, mid)
+        let candidate: str = push_prefix_ellipsis(body, at)
+        let enc: str = push_encode_parts(event_type, download_id, title, candidate, url)
+        if enc.len() <= 1000u64 {
+            best = at
+            lo = mid + 1u64
+        } else {
+            if mid == 0u64 { break }
+            hi = mid - 1u64
+        }
+    }
+    let saved: str = push_prefix_ellipsis(body, best)
+    return .Some(saved)
+}
+
+priv fn push_fit_title_only(
+    event_type: str,
+    download_id: Option<u64>,
+    title: str,
+    body: str,
+    url: str,
+) -> Option<str> {
+    if title.len() == 0u64 { return .None }
+    let minimal: str = "..."
+    let min_enc: str = push_encode_parts(event_type, download_id, minimal, body, url)
+    if min_enc.len() > 1000u64 { return .None }
+    let lo: u64 = 0u64
+    let hi: u64 = title.len()
+    let best: u64 = 0u64
+    while lo <= hi {
+        let mid: u64 = lo + (hi - lo) / 2u64
+        let at: u64 = push_floor_boundary(title, mid)
+        let candidate: str = push_prefix_ellipsis(title, at)
+        let enc: str = push_encode_parts(event_type, download_id, candidate, body, url)
+        if enc.len() <= 1000u64 {
+            best = at
+            lo = mid + 1u64
+        } else {
+            if mid == 0u64 { break }
+            hi = mid - 1u64
+        }
+    }
+    let saved: str = push_prefix_ellipsis(title, best)
+    return .Some(saved)
+}
+
+pub fn push_encode_payload(payload: PushPayload) -> str {
+    let event_type: str = payload.event_type.clone()
+    let download_id: Option<u64> = payload.download_id
+    let title: str = payload.title.clone()
+    let body: str = payload.body.clone()
+    let url: str = payload.url.clone()
+
+    let initial: str = push_encode_parts(
+        event_type,
+        download_id,
+        title,
+        body,
+        url,
+    )
+    if initial.len() <= 1000u64 { return initial }
+
+    let body_fit: Option<str> = push_fit_body_only(
+        event_type,
+        download_id,
+        title,
+        body,
+        url,
+    )
+    if body_fit is .Some(new_body) {
+        return push_encode_parts(event_type, download_id, title, new_body, url)
+    }
+
+    let title_fit: Option<str> = push_fit_title_only(
+        event_type,
+        download_id,
+        title,
+        body,
+        url,
+    )
+    if title_fit is .Some(new_title) {
+        return push_encode_parts(event_type, download_id, new_title, body, url)
+    }
+
+    // Both fields are oversized: keep a minimal body, then fit the title.
+    let chosen_body: str = if body.len() > 0u64 {
+        "..."
+    } else {
+        ""
+    }
+    let title_fit2: Option<str> = push_fit_title_only(
+        event_type,
+        download_id,
+        title,
+        chosen_body,
+        url,
+    )
+    let final_title: str = match title_fit2 {
+        .Some(t) => t,
+        .None => "",
+    }
+    let both_enc: str = push_encode_parts(
+        event_type,
+        download_id,
+        final_title,
+        chosen_body,
+        url,
+    )
+    if both_enc.len() <= 1000u64 { return both_enc }
+    push_encode_parts(event_type, download_id, "", "", url)
+}

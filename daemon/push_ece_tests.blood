@@ -1,0 +1,386 @@
+namespace sangria
+
+priv fn t27_decode_b64url(s: str) -> Vec<u8> fails { SangriaError } {
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    try {
+        std.enc.base64_decode_vec(raw.view_of(), std.enc.Base64.UrlNoPad)?
+    } catch {
+        std.Malformed { .. } => fail sangria_error(500u16, "internal", "test decode failed"),
+    }
+}
+
+priv fn t27_fixed16(v: Vec<u8>) -> [u8; 16] fails { SangriaError } {
+    if v.len() != 16u64 { fail sangria_error(500u16, "internal", "test length") }
+    let src: [u8] = v.view_of()
+    let out: [u8; 16] = [0u8; 16]
+    for i in 0..16u64 { out[i] = src[i] }
+    out
+}
+
+priv fn t27_fixed32(v: Vec<u8>) -> [u8; 32] fails { SangriaError } {
+    if v.len() != 32u64 { fail sangria_error(500u16, "internal", "test length") }
+    let src: [u8] = v.view_of()
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32u64 { out[i] = src[i] }
+    out
+}
+
+priv fn t27_expect_error<T: ?Discard>(
+    res: Result<T, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => assert false,
+        .Err(err) => {
+            assert err.status == status
+            assert err.code == code
+        },
+    }
+}
+
+priv fn t27_sample_download(
+    id: u64,
+    name: str,
+    total_bytes: Option<u64>,
+    completed_bytes: u64,
+    error: Option<DownloadError>,
+) -> Download {
+    let status: str = match error {
+        .Some(_) => "failed",
+        .None => "completed",
+    }
+    Download {
+        id,
+        kind: "http",
+        source: "https://example.org/file.iso",
+        name: name.clone(),
+        dir: "/home/sam/Downloads",
+        path: .None,
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status,
+        total_bytes,
+        completed_bytes,
+        speed_bps: 0u64,
+        eta_seconds: .None,
+        connections: 0u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: error.clone(),
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1100u64),
+        finished_at_ms: .Some(2000u64),
+    }
+}
+
+priv fn t27_repeat(s: str, times: u64) -> str {
+    let out: str = ""
+    for _i in 0..times {
+        out.push(s)
+    }
+    out
+}
+
+test "rfc8291_appendix_a_exact_vector" {
+    let as_private: [u8; 32] = t27_fixed32(t27_decode_b64url(
+        "yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw",
+    )?)?
+    let ua_vec: Vec<u8> = t27_decode_b64url(
+        "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+    )?
+    let salt: [u8; 16] = t27_fixed16(t27_decode_b64url("DGv6ra1nlYgDCS1FRnbzlw")?)?
+    let auth_secret: [u8; 16] = t27_fixed16(t27_decode_b64url("BTBZMqHH6r4Tts7J_aSIgg")?)?
+    let plaintext: Vec<u8> = std.bytes.of_str(
+        "When I grow up, I want to be a watermelon",
+    )
+
+    let out: Vec<u8> = push_encrypt_deterministic(
+        as_private,
+        salt,
+        auth_secret,
+        ua_vec.view_of(),
+        plaintext.view_of(),
+    )?
+
+    let expected_b64: str = "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlm"
+    expected_b64.push("lMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK")
+    expected_b64.push("4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN")
+    let expected: Vec<u8> = t27_decode_b64url(expected_b64)?
+    assert expected.len() == 144u64
+    assert out.len() == 144u64
+    assert std.bytes.eq(out.view_of(), expected.view_of())
+}
+
+test "encrypt_for_subscription_and_key_validation" {
+    let p256dh: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-"
+    p256dh.push("AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
+    let auth: str = "BTBZMqHH6r4Tts7J_aSIgg"
+    push_validate_keys(p256dh, auth)?
+    let p256dh_padded: str = "$p256dh="
+    let auth_padded: str = "$auth=="
+    push_validate_keys(p256dh_padded, auth_padded)?
+
+    let plain: Vec<u8> = std.bytes.of_str("hello push")
+    provide { std.sys.Random.Fixed } {
+        let enc: Vec<u8> = push_encrypt_for_subscription(
+            p256dh,
+            auth,
+            plain.view_of(),
+        )?
+        assert enc.len() == 86u64 + plain.len() + 1u64 + 16u64
+        let bytes: [u8] = enc.view_of()
+        assert bytes[16] == 0u8
+        assert bytes[17] == 0u8
+        assert bytes[18] == 0x10u8
+        assert bytes[19] == 0x00u8
+        assert bytes[20] == 65u8
+        assert bytes[21] == 0x04u8
+
+        let enc_padded: Vec<u8> = push_encrypt_for_subscription(
+            p256dh_padded,
+            auth_padded,
+            plain.view_of(),
+        )?
+        assert enc_padded.len() == enc.len()
+        assert std.bytes.eq(enc.view_of(), enc_padded.view_of())
+
+        let zero64: [u8; 64] = [0u8; 64]
+        let wrong_len_p256dh: str = std.enc.base64_str(
+            zero64,
+            std.enc.Base64.UrlNoPad,
+        )
+        let fake_point: [u8; 65] = [0u8; 65]
+        fake_point[0] = 0x04u8
+        let invalid_point: str = std.enc.base64_str(
+            fake_point,
+            std.enc.Base64.UrlNoPad,
+        )
+        let zero15: [u8; 15] = [0u8; 15]
+        let wrong_len_auth: str = std.enc.base64_str(
+            zero15,
+            std.enc.Base64.UrlNoPad,
+        )
+
+        let bad_b64: Result<(), SangriaError> = try push_validate_keys(
+            "!!!not-base64!!!",
+            auth,
+        )
+        t27_expect_error(bad_b64, 422u16, "bad_subscription")
+
+        let wrong_p256: Result<(), SangriaError> = try push_validate_keys(
+            wrong_len_p256dh,
+            auth,
+        )
+        t27_expect_error(wrong_p256, 422u16, "bad_subscription")
+
+        let wrong_auth: Result<(), SangriaError> = try push_validate_keys(
+            p256dh,
+            wrong_len_auth,
+        )
+        t27_expect_error(wrong_auth, 422u16, "bad_subscription")
+
+        let bad_point: Result<(), SangriaError> = try push_validate_keys(
+            invalid_point,
+            auth,
+        )
+        t27_expect_error(bad_point, 422u16, "bad_subscription")
+
+        let too_much_pad: str = "$p256dh==="
+        let bad_pad: Result<(), SangriaError> = try push_validate_keys(
+            too_much_pad,
+            auth,
+        )
+        t27_expect_error(bad_pad, 422u16, "bad_subscription")
+
+        let bad_enc_p256: Result<Vec<u8>, SangriaError> = try {
+            push_encrypt_for_subscription(invalid_point, auth, plain.view_of())?
+        }
+        t27_expect_error(bad_enc_p256, 422u16, "bad_subscription")
+
+        let bad_enc_auth: Result<Vec<u8>, SangriaError> = try {
+            push_encrypt_for_subscription(p256dh, wrong_len_auth, plain.view_of())?
+        }
+        t27_expect_error(bad_enc_auth, 422u16, "bad_subscription")
+    }
+}
+
+test "payload_builders_and_byte_formatting" {
+    assert push_format_bytes(0u64) == "0 B"
+    assert push_format_bytes(512u64) == "512 B"
+    assert push_format_bytes(1024u64) == "1.0 KiB"
+    assert push_format_bytes(1536u64) == "1.5 KiB"
+    assert push_format_bytes(700u64 * 1024u64 * 1024u64) == "700.0 MiB"
+    assert push_format_bytes(2u64 * 1024u64 * 1024u64 * 1024u64) == "2.0 GiB"
+    assert push_format_bytes(1024u64 * 1024u64 * 1024u64 * 1024u64) == "1.0 TiB"
+
+    let comp_dl: Download = t27_sample_download(
+        42u64,
+        "tool-2.4.1-linux-x86_64.tar.gz",
+        .Some(700u64 * 1024u64 * 1024u64),
+        700u64 * 1024u64 * 1024u64,
+        .None,
+    )
+    let comp: PushPayload = push_payload_completed(comp_dl)
+    assert comp.event_type == "download_completed"
+    assert comp.download_id == .Some(42u64)
+    assert comp.title == "tool-2.4.1-linux-x86_64.tar.gz"
+    assert comp.body == "Download complete · 700.0 MiB"
+    assert comp.url == "/downloads/42"
+    let comp_json: str = std.json.encode(comp)
+    assert comp_json.contains("\"type\":\"download_completed\"")
+    let comp_decoded: PushPayload = std.json.decode<PushPayload>(comp_json)?
+    assert comp_decoded == comp
+
+    let comp_bytes_dl: Download = t27_sample_download(
+        43u64,
+        "notes.txt",
+        .None,
+        1536u64,
+        .None,
+    )
+    let comp_bytes: PushPayload = push_payload_completed(comp_bytes_dl)
+    assert comp_bytes.body == "Download complete · 1.5 KiB"
+
+    let comp_zero_dl: Download = t27_sample_download(
+        44u64,
+        "empty.iso",
+        .None,
+        0u64,
+        .None,
+    )
+    let comp_zero: PushPayload = push_payload_completed(comp_zero_dl)
+    assert comp_zero.body == "Download complete"
+
+    let fail_dl: Download = t27_sample_download(
+        45u64,
+        "movie.mkv",
+        .Some(1024u64),
+        10u64,
+        .Some(DownloadError {
+            code: "aria2_error",
+            message: "Network unreachable",
+            aria2_code: .Some(1i64),
+        }),
+    )
+    let failed: PushPayload = push_payload_failed(fail_dl)
+    assert failed.event_type == "download_failed"
+    assert failed.download_id == .Some(45u64)
+    assert failed.title == "movie.mkv"
+    assert failed.body == "Download failed · Network unreachable"
+    assert failed.url == "/downloads/45"
+    let fail_json: str = std.json.encode(failed)
+    assert fail_json.contains("\"type\":\"download_failed\"")
+    let fail_decoded: PushPayload = std.json.decode<PushPayload>(fail_json)?
+    assert fail_decoded == failed
+
+    let fail_plain_dl: Download = t27_sample_download(
+        46u64,
+        "broken.bin",
+        .None,
+        0u64,
+        .None,
+    )
+    let failed_plain: PushPayload = push_payload_failed(fail_plain_dl)
+    assert failed_plain.event_type == "download_failed"
+    assert failed_plain.body == "Download failed"
+    assert failed_plain.url == "/downloads/46"
+
+    let test_payload: PushPayload = push_payload_test()
+    assert test_payload.event_type == "test"
+    assert test_payload.download_id == .None
+    assert test_payload.title == "Sangria"
+    assert test_payload.body == "Notifications are working."
+    assert test_payload.url == "/settings"
+    let test_json: str = std.json.encode(test_payload)
+    assert test_json.contains("\"type\":\"test\"")
+    let test_decoded: PushPayload = std.json.decode<PushPayload>(test_json)?
+    assert test_decoded == test_payload
+}
+
+test "payload_truncation_respects_1000_bytes_and_utf8_boundaries" {
+    let ascii_long: str = t27_repeat("abcdefghij", 230u64)
+    assert ascii_long.len() > 2000u64
+
+    let ascii_payload: PushPayload = PushPayload {
+        event_type: "download_completed",
+        download_id: .Some(42u64),
+        title: ascii_long.clone(),
+        body: ascii_long.clone(),
+        url: "/downloads/42",
+    }
+    let ascii_encoded: str = push_encode_payload(ascii_payload)
+    assert ascii_encoded.len() <= 1000u64
+    let ascii_decoded: PushPayload = std.json.decode<PushPayload>(ascii_encoded)?
+    assert ascii_decoded.event_type == "download_completed"
+    assert ascii_decoded.download_id == .Some(42u64)
+    assert ascii_decoded.url == "/downloads/42"
+    assert ascii_decoded.title.ends_with("...")
+    assert ascii_decoded.body.ends_with("...")
+
+    let huge_body_payload: PushPayload = PushPayload {
+        event_type: "download_failed",
+        download_id: .Some(9u64),
+        title: "Short title",
+        body: ascii_long.clone(),
+        url: "/downloads/9",
+    }
+    let huge_body_encoded: str = push_encode_payload(huge_body_payload)
+    assert huge_body_encoded.len() <= 1000u64
+    let huge_body_decoded: PushPayload = std.json.decode<PushPayload>(
+        huge_body_encoded,
+    )?
+    assert huge_body_decoded.title == "Short title"
+    assert huge_body_decoded.body.ends_with("...")
+    assert huge_body_decoded.url == "/downloads/9"
+
+    let huge_title_payload: PushPayload = PushPayload {
+        event_type: "download_completed",
+        download_id: .Some(10u64),
+        title: ascii_long.clone(),
+        body: "Short body",
+        url: "/downloads/10",
+    }
+    let huge_title_encoded: str = push_encode_payload(huge_title_payload)
+    assert huge_title_encoded.len() <= 1000u64
+    let huge_title_decoded: PushPayload = std.json.decode<PushPayload>(
+        huge_title_encoded,
+    )?
+    assert huge_title_decoded.title.ends_with("...")
+    assert huge_title_decoded.body == "Short body"
+    assert huge_title_decoded.url == "/downloads/10"
+
+    let utf8_chunk: str = "😀漢字🎉\"句\" "
+    let utf8_long: str = t27_repeat(utf8_chunk, 180u64)
+    assert utf8_long.len() > 2000u64
+    let utf8_payload: PushPayload = PushPayload {
+        event_type: "test",
+        download_id: .None,
+        title: utf8_long.clone(),
+        body: utf8_long.clone(),
+        url: "/settings",
+    }
+    let utf8_encoded: str = push_encode_payload(utf8_payload)
+    assert utf8_encoded.len() <= 1000u64
+    let utf8_decoded: PushPayload = std.json.decode<PushPayload>(utf8_encoded)?
+    assert utf8_decoded.event_type == "test"
+    assert utf8_decoded.download_id == .None
+    assert utf8_decoded.url == "/settings"
+    assert utf8_decoded.title.ends_with("...")
+    assert utf8_decoded.body.ends_with("...")
+
+    let utf8_body_payload: PushPayload = PushPayload {
+        event_type: "download_failed",
+        download_id: .Some(77u64),
+        title: "Résumé",
+        body: utf8_long.clone(),
+        url: "/downloads/77",
+    }
+    let utf8_body_encoded: str = push_encode_payload(utf8_body_payload)
+    assert utf8_body_encoded.len() <= 1000u64
+    let utf8_body_decoded: PushPayload = std.json.decode<PushPayload>(
+        utf8_body_encoded,
+    )?
+    assert utf8_body_decoded.title == "Résumé"
+    assert utf8_body_decoded.body.ends_with("...")
+}
