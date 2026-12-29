@@ -1,0 +1,350 @@
+namespace sangria
+
+@derive(std.Json, std.Eq)
+priv struct VapidTestHeader {
+    pub alg: str,
+    pub typ: str,
+}
+
+@derive(std.Json, std.Eq)
+priv struct VapidTestClaims {
+    pub aud: str,
+    pub exp: u64,
+    pub sub: str,
+}
+
+priv fn vapid_test_b64_decode(s: str) -> Vec<u8> fails { std.Malformed } {
+    let raw: Vec<u8> = std.bytes.of_str(s)
+    std.enc.base64_decode_vec(raw.view_of(), std.enc.Base64.UrlNoPad)?
+}
+
+priv fn vapid_bad_der_rejected(der: [u8]) -> bool {
+    let res: Result<[u8; 64], SangriaError> = try vapid_der_to_raw_p256(der)
+    match res {
+        .Ok(_) => false,
+        .Err(_) => true,
+    }
+}
+
+priv fn vapid_origin_rejected(endpoint: str) -> bool {
+    let res: Result<str, SangriaError> = try vapid_endpoint_origin(endpoint)
+    match res {
+        .Ok(_) => false,
+        .Err(err) => err.status == 422u16 && err.code == "bad_subscription",
+    }
+}
+
+test "vapid_load_or_create_persists_and_reloads_on_memfs" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let first: VapidKeyPair = vapid_load_or_create()?
+            assert first.public_key_b64.len() == 87u64
+            assert !first.public_key_b64.contains("=")
+            let pub_slice: [u8] = first.public_key
+            assert pub_slice.len == 65u64
+            assert pub_slice[0] == 0x04u8
+            assert tls.p256_scalar_valid(first.private_key)
+            let exists: bool = std.sys.Fs.exists("/data/vapid.json")?
+            assert exists
+
+            let stored_opt: Option<VapidFile> = Store.load_vapid()?
+            match stored_opt {
+                .Some(stored) => {
+                    assert stored.schema == 1u64
+                    assert !stored.private_key.is_empty()
+                    assert stored.public_key == first.public_key_b64
+                },
+                .None => assert false,
+            }
+
+            let second: VapidKeyPair = vapid_load_or_create()?
+            let unchanged_priv: bool = std.bytes.eq(
+                first.private_key,
+                second.private_key,
+            )
+            assert unchanged_priv
+            let unchanged_pub: bool = std.bytes.eq(
+                first.public_key,
+                second.public_key,
+            )
+            assert unchanged_pub
+            assert second.public_key_b64 == first.public_key_b64
+        }
+    }
+}
+
+test "vapid_load_rejects_corrupt_or_mismatched_keys" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let bad_b64: VapidFile = VapidFile {
+                schema: 1u64,
+                private_key: "!!!bad-key!!!",
+                public_key: "!!!bad-key!!!",
+            }
+            Store.save_vapid(bad_b64)?
+            let res_b64: Result<VapidKeyPair, SangriaError> = try vapid_load_or_create()
+            match res_b64 {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 500u16
+                    assert err.code == "internal"
+                    assert !err.message.contains("bad-key")
+                },
+            }
+
+            let short_raw: Vec<u8> = Vec.new<u8>()
+            short_raw.push(0x01u8)
+            let short_priv: str = std.enc.base64_str(
+                short_raw.view_of(),
+                std.enc.Base64.UrlNoPad,
+            )
+            let short_file: VapidFile = VapidFile {
+                schema: 1u64,
+                private_key: short_priv.clone(),
+                public_key: short_priv.clone(),
+            }
+            Store.save_vapid(short_file)?
+            let res_short: Result<VapidKeyPair, SangriaError> =
+                try vapid_load_or_create()
+            match res_short {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 500u16
+                    assert err.code == "internal"
+                    assert !err.message.contains(short_priv)
+                },
+            }
+
+            let key: VapidKeyPair = vapid_generate_keypair()?
+            let priv_b64: str = std.enc.base64_str(
+                key.private_key,
+                std.enc.Base64.UrlNoPad,
+            )
+            let pub_b64: str = key.public_key_b64
+            let head: str = pub_b64[0u64..10u64].clone()
+            let tail: str = pub_b64[11u64..87u64].clone()
+            let mid: str = if pub_b64.byte(10u64) == 65u8 {
+                "B"
+            } else {
+                "A"
+            }
+            let bad_pub: str = head
+            bad_pub.push(mid)
+            bad_pub.push(tail)
+            assert bad_pub.len() == 87u64
+            let mismatch: VapidFile = VapidFile {
+                schema: 1u64,
+                private_key: priv_b64.clone(),
+                public_key: bad_pub.clone(),
+            }
+            Store.save_vapid(mismatch)?
+            let res_mismatch: Result<VapidKeyPair, SangriaError> =
+                try vapid_load_or_create()
+            match res_mismatch {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 500u16
+                    assert err.code == "internal"
+                    assert !err.message.contains(priv_b64)
+                    assert !err.message.contains(bad_pub)
+                },
+            }
+        }
+    }
+}
+
+test "vapid_jwt_sign_verify_and_claims" {
+    provide { std.sys.Random.Fixed } {
+        let key: VapidKeyPair = vapid_generate_keypair()?
+        let now_sec: u64 = 1_893_456_000u64
+        let jwt: str = vapid_sign_jwt(
+            key,
+            "https://fcm.googleapis.com",
+            now_sec,
+            "mailto:alerts@example.com",
+        )?
+        let pub_slice: [u8] = key.public_key
+        assert vapid_verify_jwt(pub_slice, jwt)
+
+        let parts: Vec<str> = jwt.split(".")
+        assert parts.len() == 3u64
+        let header_b64: str = parts.get_cloned(0u64) ?? ""
+        let claims_b64: str = parts.get_cloned(1u64) ?? ""
+        let sig_b64: str = parts.get_cloned(2u64) ?? ""
+
+        let header_raw: Vec<u8> = vapid_test_b64_decode(header_b64)?
+        let header_text: str = std.text.from_utf8_slice(header_raw.view_of())?
+        let header: VapidTestHeader = std.json.decode<VapidTestHeader>(header_text)?
+        assert header.alg == "ES256"
+        assert header.typ == "JWT"
+
+        let claims_raw: Vec<u8> = vapid_test_b64_decode(claims_b64)?
+        let claims_text: str = std.text.from_utf8_slice(claims_raw.view_of())?
+        let claims: VapidTestClaims = std.json.decode<VapidTestClaims>(claims_text)?
+        assert claims.aud == "https://fcm.googleapis.com"
+        assert claims.exp == now_sec + 43200u64
+        assert claims.sub == "mailto:alerts@example.com"
+
+        let sig_raw: Vec<u8> = vapid_test_b64_decode(sig_b64)?
+        assert sig_raw.len() == 64u64
+        assert sig_b64.len() == 86u64
+
+        let bad_claims_json: str = std.json.encode(VapidTestClaims {
+            aud: "https://evil.example",
+            exp: now_sec + 43200u64,
+            sub: "mailto:alerts@example.com",
+        })
+        let bad_claims_bytes: Vec<u8> = std.bytes.of_str(bad_claims_json)
+        let bad_claims_b64: str = std.enc.base64_str(
+            bad_claims_bytes.view_of(),
+            std.enc.Base64.UrlNoPad,
+        )
+        let tampered_payload: str = "$header_b64.$bad_claims_b64.$sig_b64"
+        assert !vapid_verify_jwt(pub_slice, tampered_payload)
+
+        let sig_mut: Vec<u8> = vapid_test_b64_decode(sig_b64)?
+        let first_sig: u8 = sig_mut.get(0u64)?
+        sig_mut.set(0u64, first_sig ^ 1u8)?
+        let bad_sig_b64: str = std.enc.base64_str(
+            sig_mut.view_of(),
+            std.enc.Base64.UrlNoPad,
+        )
+        let tampered_sig: str = "$header_b64.$claims_b64.$bad_sig_b64"
+        assert !vapid_verify_jwt(pub_slice, tampered_sig)
+
+        assert !vapid_verify_jwt(pub_slice, "not-a-jwt")
+        assert !vapid_verify_jwt(pub_slice, "$header_b64.$claims_b64")
+        assert !vapid_verify_jwt(pub_slice, "!!!.@@@.###")
+        let short_point: [u8] = pub_slice[0u64..32u64]
+        assert !vapid_verify_jwt(short_point, jwt)
+    }
+}
+
+test "vapid_auth_header_and_origin_extraction" {
+    provide { std.sys.Random.Fixed } {
+        assert vapid_endpoint_origin(
+            "https://fcm.googleapis.com/fcm/send/abc",
+        )? == "https://fcm.googleapis.com"
+        assert vapid_endpoint_origin(
+            "https://FCM.GoogleAPIs.com/fcm/send/abc",
+        )? == "https://fcm.googleapis.com"
+        assert vapid_endpoint_origin(
+            "https://fcm.googleapis.com:443/fcm/send/abc",
+        )? == "https://fcm.googleapis.com"
+        assert vapid_endpoint_origin(
+            "https://fcm.googleapis.com:8443/fcm/send/abc",
+        )? == "https://fcm.googleapis.com:8443"
+        assert vapid_endpoint_origin(
+            "https://[2001:DB8::1]:8443/x",
+        )? == "https://[2001:db8::1]:8443"
+        assert vapid_endpoint_origin(
+            "https://[2001:DB8::1]/x",
+        )? == "https://[2001:db8::1]"
+        assert vapid_endpoint_origin(
+            "https://[2001:db8::1]:443/x",
+        )? == "https://[2001:db8::1]"
+        assert vapid_endpoint_origin(
+            "https://user:pass@Push.Example.com:443/a/b?x=1#frag",
+        )? == "https://push.example.com"
+        assert vapid_endpoint_origin(
+            "https://push.example.com?x=1",
+        )? == "https://push.example.com"
+
+        assert vapid_origin_rejected("http://fcm.googleapis.com/x")
+        assert vapid_origin_rejected("ftp://fcm.googleapis.com/x")
+        assert vapid_origin_rejected("https://")
+        assert vapid_origin_rejected("https:///path")
+        assert vapid_origin_rejected("https://fcm.googleapis.com:0/x")
+        assert vapid_origin_rejected("https://fcm.googleapis.com:99999/x")
+        assert vapid_origin_rejected("https://fcm.googleapis.com:abc/x")
+        assert vapid_origin_rejected("https://fcm.googleapis.com:/x")
+        assert vapid_origin_rejected("https://fcm.googleapis.com /x")
+        assert vapid_origin_rejected("https://fcm.googleapis.com/\n")
+
+        let key: VapidKeyPair = vapid_generate_keypair()?
+        let header: str = vapid_auth_header(
+            key,
+            "https://fcm.googleapis.com/fcm/send/abc",
+            1_893_456_000u64,
+            "mailto:alerts@example.com",
+        )?
+        let pub_key: str = key.public_key_b64.clone()
+        assert header.starts_with("vapid t=")
+        assert header.contains(", k=$pub_key")
+    }
+}
+
+test "vapid_der_raw_roundtrip_and_malformed_der" {
+    let raw_a: [u8; 64] = [0u8; 64]
+    raw_a[31] = 0x01u8
+    raw_a[63] = 0x02u8
+    let der_a: Vec<u8> = vapid_raw_to_der_p256(raw_a)
+    let want_a: [u8; 8] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8, 0x02u8, 0x01u8, 0x02u8,
+    ]
+    assert der_a.len() == 8u64
+    assert std.bytes.eq(der_a.view_of(), want_a)
+    let back_a: [u8; 64] = vapid_der_to_raw_p256(der_a.view_of())?
+    assert std.bytes.eq(back_a, raw_a)
+
+    let raw_b: [u8; 64] = [0u8; 64]
+    raw_b[0] = 0x80u8
+    raw_b[31] = 0x01u8
+    raw_b[32] = 0x7Fu8
+    raw_b[63] = 0x02u8
+    let der_b: Vec<u8> = vapid_raw_to_der_p256(raw_b)
+    assert der_b.len() == 71u64
+    let dv: [u8] = der_b.view_of()
+    assert dv[0] == 0x30u8
+    assert dv[1] == 0x45u8
+    assert dv[2] == 0x02u8
+    assert dv[3] == 0x21u8
+    assert dv[4] == 0x00u8
+    assert dv[5] == 0x80u8
+    assert dv[37] == 0x02u8
+    assert dv[38] == 0x20u8
+    assert dv[39] == 0x7Fu8
+    let back_b: [u8; 64] = vapid_der_to_raw_p256(dv)?
+    assert std.bytes.eq(back_b, raw_b)
+
+    let der_c: [u8; 10] = [
+        0x30u8, 0x08u8, 0x02u8, 0x01u8, 0x05u8,
+        0x02u8, 0x03u8, 0x00u8, 0x80u8, 0x01u8,
+    ]
+    let back_c: [u8; 64] = vapid_der_to_raw_p256(der_c)?
+    let want_c: [u8; 64] = [0u8; 64]
+    want_c[31] = 0x05u8
+    want_c[62] = 0x80u8
+    want_c[63] = 0x01u8
+    assert std.bytes.eq(back_c, want_c)
+
+    let bad_trunc: [u8; 5] = [0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8]
+    assert vapid_bad_der_rejected(bad_trunc)
+    let bad_negative: [u8; 8] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x80u8,
+        0x02u8, 0x01u8, 0x01u8,
+    ]
+    assert vapid_bad_der_rejected(bad_negative)
+    let bad_trailing: [u8; 9] = [
+        0x30u8, 0x06u8, 0x02u8, 0x01u8, 0x01u8,
+        0x02u8, 0x01u8, 0x01u8, 0x00u8,
+    ]
+    assert vapid_bad_der_rejected(bad_trailing)
+    let bad_padded: [u8; 9] = [
+        0x30u8, 0x07u8, 0x02u8, 0x02u8, 0x00u8,
+        0x01u8, 0x02u8, 0x01u8, 0x01u8,
+    ]
+    assert vapid_bad_der_rejected(bad_padded)
+    let empty_der: Vec<u8> = Vec.new<u8>()
+    assert vapid_bad_der_rejected(empty_der.view_of())
+}
