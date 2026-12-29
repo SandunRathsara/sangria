@@ -1,0 +1,54 @@
+namespace spike_server
+
+test "guard, json params/body, static spa and security headers via TestServer" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.write_text("/web/index.html", "<!doctype html><title>Spike</title>")?
+        std.sys.write_text("/web/assets/app.js", "console.log('ok');")?
+
+        let state: std.sync.Shared<std.sync.Mutex<ServerState>> =
+            std.sync.Shared.new_mutex<ServerState>(ServerState { counter: 7u64, last_tick_ms: 0u64 })
+        defer state.release_mutex()
+
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { SpikeExchange("/web", state) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                // 1. Disallowed Host -> 403
+                let bad: http.TestRes = srv.call(http.TestReq.get("/api/items/42").host("evil.example.com"))
+                assert bad.status == 403u16
+                let bad_err: ApiErrorEnvelope = bad.json<ApiErrorEnvelope>()?
+                assert bad_err.error.code == "forbidden_host"
+                assert bad.header("X-Content-Type-Options") == .Some("nosniff")
+
+                // 2. Allowed Tailscale Host GET with path param
+                let ok_get: http.TestRes = srv.call(http.TestReq.get("/api/items/42").host("box.tailnet.ts.net"))
+                assert ok_get.status == 200u16
+                let item: ItemReply = ok_get.json<ItemReply>()?
+                assert item.id == "42"
+                assert item.counter == 7u64
+
+                // 3. POST JSON body with path param
+                let post_req: http.TestReq = http.TestReq.post("/api/items/99")
+                    .host("127.0.0.1:17265")
+                    .json(ItemBody { title: "linux.iso" })
+                let ok_post: http.TestRes = srv.call(post_req)
+                assert ok_post.status == 201u16
+                let created: ItemReply = ok_post.json<ItemReply>()?
+                assert created.id == "99"
+                assert created.title == "linux.iso"
+
+                // 4. Static asset gets immutable cache header; SPA fallback returns index.html with no-cache
+                let asset: http.TestRes = srv.call(http.TestReq.get("/assets/app.js").host("localhost"))
+                assert asset.status == 200u16
+                assert asset.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
+
+                let spa: http.TestRes = srv.call(http.TestReq.get("/downloads/42").host("localhost"))
+                assert spa.status == 200u16
+                assert spa.body_text()?.contains("Spike")
+                assert spa.header("Cache-Control") == .Some("no-cache")
+                assert spa.header("Referrer-Policy") == .Some("no-referrer")
+            }
+        }
+    }
+}

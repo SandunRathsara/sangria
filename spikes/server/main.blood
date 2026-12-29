@@ -1,0 +1,312 @@
+namespace spike_server
+
+@derive(std.Json)
+pub struct ItemBody {
+    pub title: str,
+}
+
+@derive(std.Json)
+pub struct ItemReply {
+    pub id: str,
+    pub title: str,
+    pub counter: u64,
+}
+
+@derive(std.Json)
+pub struct TickPayload {
+    pub counter: u64,
+    pub kind: str,
+}
+
+@derive(std.Json)
+pub struct ApiErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json)
+pub struct ApiErrorEnvelope {
+    pub error: ApiErrorBody,
+}
+
+@derive(Copy)
+pub struct ServerState {
+    pub counter: u64,
+    pub last_tick_ms: u64,
+}
+
+priv const ROUTE_GET_ITEM: u32 = 1u32
+priv const ROUTE_POST_ITEM: u32 = 2u32
+priv const ROUTE_EVENTS: u32 = 3u32
+priv const ROUTE_INDEX: u32 = 4u32
+priv const ROUTE_STATIC: u32 = 5u32
+
+priv const SSE_TOPIC: str = "events"
+
+pub fn host_allowed(raw_host: str) -> bool {
+    let trimmed: str = raw_host.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let host_only: str = try {
+        let n: u64 = trimmed.find(":")?
+        if trimmed.starts_with("[") {
+            trimmed.clone()
+        } else if trimmed.is_char_boundary(n) {
+            trimmed[0u64..n].clone()
+        } else {
+            return false
+        }
+    } catch {
+        std.NotFound { .. } => trimmed.clone(),
+    }
+    let lower: str = std.text.ascii_lower_str(host_only)
+    lower == "127.0.0.1" || lower == "localhost" || lower.ends_with(".ts.net")
+}
+
+priv fn error_response(status: u16, code: str, message: str) -> http.Response {
+    http.Response.json(
+        status,
+        ApiErrorEnvelope {
+            error: ApiErrorBody { code: code.clone(), message: message.clone() },
+        },
+    )
+}
+
+pub layer SpikeExchange(
+    web_dir: str,
+    state: std.sync.Shared<std.sync.Mutex<ServerState>>,
+): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/items/{id}", ROUTE_GET_ITEM)?
+        b.add(http.Method.Post, "/api/items/{id}", ROUTE_POST_ITEM)?
+        b.add(http.Method.Get, "/api/events", ROUTE_EVENTS)?
+        b.add(http.Method.Get, "/", ROUTE_INDEX)?
+        b.add(http.Method.Get, "/*path", ROUTE_STATIC)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        match req.header("host") {
+            .Some(h) => {
+                if host_allowed(h) {
+                    http.ExchangeHeadVerdict.Proceed
+                } else {
+                    http.ExchangeHeadVerdict.Reply(
+                        error_response(403u16, "forbidden_host", "Host header is not allowed."),
+                    )
+                }
+            },
+            .None => http.ExchangeHeadVerdict.Reply(
+                error_response(403u16, "forbidden_host", "Missing Host header."),
+            ),
+        }
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        head.headers.set("X-Content-Type-Options", "nosniff") catch {
+            err => std.sys.Stdio.eprintln("header error: $err"),
+        }
+        head.headers.set("Referrer-Policy", "no-referrer") catch {
+            err => std.sys.Stdio.eprintln("header error: $err"),
+        }
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            return http.Outcome.Reply(resp)
+        }
+
+        if req.route_id == ROUTE_GET_ITEM {
+            let id: str = req.param(0u64) ?? ""
+            let counter: u64 = std.sync.Shared.with_mutex<ServerState, u64>(state, |mut st: ServerState| {
+                st.counter
+            })
+            return http.Outcome.Reply(
+                http.Response.json(200u16, ItemReply { id, title: "sample", counter }),
+            )
+        }
+
+        if req.route_id == ROUTE_POST_ITEM {
+            let id: str = req.param(0u64) ?? ""
+            let raw_body: str = std.text.from_utf8_slice(req.body_bytes()) catch {
+                std.Malformed { .. } => {
+                    return http.Outcome.Reply(error_response(400u16, "bad_json", "Body is not valid UTF-8."))
+                },
+            }
+            let parsed: ItemBody = std.json.decode<ItemBody>(raw_body) catch {
+                std.json.Bad { .. } => {
+                    return http.Outcome.Reply(error_response(400u16, "bad_json", "Body is not valid JSON."))
+                },
+            }
+            let counter: u64 = std.sync.Shared.with_mutex<ServerState, u64>(state, |mut st: ServerState| {
+                st.counter
+            })
+            return http.Outcome.Reply(
+                http.Response.json(201u16, ItemReply { id, title: parsed.title, counter }),
+            )
+        }
+
+        if req.route_id == ROUTE_EVENTS {
+            let counter: u64 = std.sync.Shared.with_mutex<ServerState, u64>(state, |mut st: ServerState| {
+                st.counter
+            })
+            let snap_json: str = std.json.encode(TickPayload { counter, kind: "snapshot" })
+            let _ = http.SseHub.subscribe(meta.conn_id, SSE_TOPIC)
+            let _ = http.SseHub.push_to(
+                meta.conn_id,
+                http.SseFrame { event: "state", id: "", data: snap_json },
+            )
+            return http.Outcome.Sse {
+                head: http.ResponseHead { status: 200u16, headers: http.ClientHeaders.new() },
+                config: http.SseConfig { heartbeat_ms: 15_000u64 },
+            }
+        }
+
+        let root: std.path.OsPath = std.path.OsPath.from_str(web_dir)
+        let raw_path: str = if req.route_id == ROUTE_INDEX {
+            "/"
+        } else {
+            std.text.from_utf8_slice(req.path()) catch {
+                std.Malformed { .. } => "/",
+            }
+        }
+        let cache: str = if raw_path.starts_with("/assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        }
+        let opts: http.FileOptions = http.FileOptions {
+            index: .Some("index.html"),
+            cache_control: .Some(cache),
+        }
+        let resp: http.Response = http.serve_file(root, raw_path, req, opts)
+        if resp.status == 404u16 && !raw_path.starts_with("/api/") {
+            let fallback_opts: http.FileOptions = http.FileOptions {
+                index: .Some("index.html"),
+                cache_control: .Some("no-cache"),
+            }
+            http.Outcome.Reply(http.serve_file(root, "/index.html", req, fallback_opts))
+        } else {
+            http.Outcome.Reply(resp)
+        }
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        http.SseHub.unsubscribe_all(meta.conn_id)
+    }
+}
+
+pub layer SpikeTicker(
+    state: std.sync.Shared<std.sync.Mutex<ServerState>>,
+    signals: std.sys.SignalWatcher,
+): http.Ticker needs { http.SseHub, std.sys.Signals } {
+    fn on_tick(now_ms: u64) -> http.TickAction {
+        let sig: Option<std.sys.Signal> = std.sys.Signals.try_recv(signals) catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if sig is .Some(_) {
+            return http.TickAction.Stop
+        }
+
+        let publish_val: Option<u64> = std.sync.Shared.with_mutex<ServerState, Option<u64>>(
+            state,
+            |mut st: ServerState| {
+                if st.last_tick_ms == 0u64 || now_ms >= st.last_tick_ms + 1000u64 {
+                    st.last_tick_ms = now_ms
+                    st.counter = st.counter + 1u64
+                    .Some(st.counter)
+                } else {
+                    .None
+                }
+            },
+        )
+        if publish_val is .Some(n) {
+            let payload: str = std.json.encode(TickPayload { counter: n, kind: "tick" })
+            let _ = http.SseHub.publish(
+                SSE_TOPIC,
+                http.SseFrame { event: "tick", id: "", data: payload },
+            )
+        }
+        http.TickAction.Continue
+    }
+}
+
+priv fn parse_port(raw: str) -> u16 {
+    let n: u64 = std.num.parse_u64(raw) catch {
+        std.Malformed { .. } => 17265u64,
+        std.Overflow { .. } => 17265u64,
+    }
+    if n >= 1u64 && n <= 65535u64 {
+        n.to_u16()
+    } else {
+        17265u16
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let port: u16 = match std.sys.Env.var("SPIKE_PORT") {
+        .Some(raw) => parse_port(raw),
+        .None => 17265u16,
+    }
+    let web_dir: str = match std.sys.Env.var("SPIKE_WEB_DIR") {
+        .Some(dir) => dir,
+        .None => "../../web/dist",
+    }
+
+    let listener: std.os.Fd = http.listen(port) catch {
+        err => {
+            std.sys.Stdio.eprintln("listen error: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Fs.close(move listener) catch {
+            err => std.sys.Stdio.eprintln("close listener error: $err"),
+        }
+    }
+
+    let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
+        err => {
+            std.sys.Stdio.eprintln("signals open error: $err")
+            return 1u8
+        },
+    }
+    defer {
+        std.sys.Signals.close(move signals) catch {
+            err => std.sys.Stdio.eprintln("signals close error: $err"),
+        }
+    }
+
+    let state: std.sync.Shared<std.sync.Mutex<ServerState>> =
+        std.sync.Shared.new_mutex<ServerState>(ServerState { counter: 0u64, last_tick_ms: 0u64 })
+    let state_for_ticker: std.sync.Shared<std.sync.Mutex<ServerState>> = state.share()
+    defer state.release_mutex()
+    defer state_for_ticker.release_mutex()
+
+    std.sys.Stdio.eprintln("spike_server listening on 127.0.0.1:$port")
+    let opts: http.ServeOptions = http.ServeOptions { tick_ms: .Some(200u64), drain_ms: 1000u64 }
+    provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+        provide { http.WorkerLane.None, http.PipeLane.None } {
+            provide { SpikeExchange(web_dir, state) } {
+                provide { SpikeTicker(state_for_ticker, signals) } {
+                    http.serve_exchange_on(listener, opts) catch {
+                        std.sys.IoError { .. } => {
+                            std.sys.Stdio.eprintln("serve I/O error")
+                            return 1u8
+                        },
+                        _ => {
+                            std.sys.Stdio.eprintln("serve route conflict")
+                            return 1u8
+                        },
+                    }
+                }
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("sse hub init error")
+            return 1u8
+        },
+    }
+    0u8
+}
