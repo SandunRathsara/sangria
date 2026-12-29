@@ -12,6 +12,11 @@ Can be run directly or piped from the README one-liner.
 
 Options:
   -h, --help       Show this help and exit
+  --uninstall      Stop and remove Sangria's service, its own tailscale serve
+                   entry, program files and the ~/.local/bin/sangria symlink.
+                   Configuration, history and downloaded files are kept.
+  --purge          Must be used with --uninstall. Also removes configuration
+                   and state (never removes downloaded files).
 
 Environment:
   SANGRIA_REPO          GitHub owner/repository (default: SandunRathsara/sangria)
@@ -45,8 +50,11 @@ parse_args() {
         usage
         exit 0
         ;;
-      --uninstall | --purge)
-        fail "option $1 is reserved for uninstall support and is not available in this installer version"
+      --uninstall)
+        UNINSTALL=1
+        ;;
+      --purge)
+        PURGE=1
         ;;
       --)
         shift
@@ -64,6 +72,10 @@ parse_args() {
     esac
     shift
   done
+
+  if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -ne 1 ]; then
+    fail "--purge must be combined with --uninstall (try: install.sh --uninstall --purge)"
+  fi
 }
 
 refuse_root() {
@@ -989,6 +1001,251 @@ EOF
   log "==> published on Tailscale HTTPS port $CHOSEN_HTTPS_PORT"
 }
 
+
+read_config_port() {
+  RCP_FILE=$1
+  if [ ! -f "$RCP_FILE" ] || [ ! -r "$RCP_FILE" ]; then
+    return 0
+  fi
+  awk '
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (line ~ /^[[:space:]]*#/) next
+      if (line ~ /^[[:space:]]*\[/) {
+        section = line
+        sub(/^[[:space:]]*\[/, "", section)
+        sub(/\].*$/, "", section)
+        gsub(/[[:space:]]/, "", section)
+        next
+      }
+      if (section == "server" && line ~ /^[[:space:]]*port[[:space:]]*=/) {
+        val = line
+        sub(/^[^=]*=[[:space:]]*/, "", val)
+        sub(/[[:space:]]*#.*$/, "", val)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", val)
+        if (val ~ /^[0-9][0-9]*$/) {
+          print val
+          exit
+        }
+      }
+    }
+  ' "$RCP_FILE"
+}
+
+resolve_uninstall_port() {
+  if [ -n "${SANGRIA_PORT:-}" ]; then
+    return 0
+  fi
+  RUP_CONFIG="$CONFIG_ROOT/config.toml"
+  RUP_PORT=$(read_config_port "$RUP_CONFIG")
+  if [ -z "$RUP_PORT" ]; then
+    return 0
+  fi
+  RUP_CLEAN=$(printf '%s' "$RUP_PORT" | sed 's/^0*//')
+  if [ -z "$RUP_CLEAN" ]; then
+    RUP_CLEAN=0
+  fi
+  if [ "${#RUP_CLEAN}" -le 5 ] &&
+    [ "$RUP_CLEAN" -ge 1 ] &&
+    [ "$RUP_CLEAN" -le 65535 ]; then
+    PORT=$RUP_CLEAN
+    log "==> using port $PORT from $RUP_CONFIG"
+  fi
+}
+
+uninstall_systemd_service() {
+  if command -v systemctl >/dev/null 2>&1; then
+    log "==> running: systemctl --user stop sangria.service"
+    systemctl --user stop sangria.service >/dev/null 2>&1 || true
+    log "==> running: systemctl --user disable sangria.service"
+    systemctl --user disable sangria.service >/dev/null 2>&1 || true
+  else
+    warn "systemctl not found; removing unit file only"
+  fi
+
+  US_UNIT="$CONFIG_BASE/systemd/user/sangria.service"
+  if [ -e "$US_UNIT" ] || [ -L "$US_UNIT" ]; then
+    rm -f "$US_UNIT"
+    log "==> removed systemd user unit: $US_UNIT"
+  else
+    log "==> no systemd user unit at $US_UNIT"
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    log "==> running: systemctl --user daemon-reload"
+    systemctl --user daemon-reload >/dev/null 2>&1 || true
+  fi
+}
+
+uninstall_launchd_service() {
+  UL_PLIST="$HOME/Library/LaunchAgents/dev.sangria.daemon.plist"
+  UL_UID=$(id -u)
+  if command -v launchctl >/dev/null 2>&1; then
+    log "==> running: launchctl bootout gui/$UL_UID \"$UL_PLIST\""
+    launchctl bootout "gui/$UL_UID" "$UL_PLIST" >/dev/null 2>&1 || true
+  else
+    warn "launchctl not found; removing plist only"
+  fi
+  if [ -e "$UL_PLIST" ] || [ -L "$UL_PLIST" ]; then
+    rm -f "$UL_PLIST"
+    log "==> removed LaunchAgent plist: $UL_PLIST"
+  else
+    log "==> no LaunchAgent plist at $UL_PLIST"
+  fi
+}
+
+uninstall_service() {
+  if [ "$NO_SERVICE" -eq 1 ]; then
+    log "==> skipping service removal (SANGRIA_NO_SERVICE=1)"
+    return 0
+  fi
+  if [ "$OS_KIND" = "linux" ]; then
+    uninstall_systemd_service
+  else
+    uninstall_launchd_service
+  fi
+}
+
+tailscale_serve_off() {
+  TSO_PORT=$1
+  log "==> running: tailscale serve --https=$TSO_PORT off"
+  if TSO_OUTPUT=$(tailscale serve "--https=$TSO_PORT" off 2>&1); then
+    log "==> removed tailscale serve entry on HTTPS port $TSO_PORT"
+    return 0
+  fi
+  printf '%s\n' "$TSO_OUTPUT" >&2
+
+  case "$TSO_OUTPUT" in
+    *permission* | *Permission* | *denied* | *Denied* | *permitted* | \
+      *Permitted* | *root* | *Root* | *sudo*)
+      ;;
+    *)
+      warn "could not remove tailscale serve entry on HTTPS port $TSO_PORT"
+      return 0
+      ;;
+  esac
+
+  if ! command -v sudo >/dev/null 2>&1; then
+    warn "tailscale serve --https=$TSO_PORT off needs elevated permissions and sudo is not available"
+    return 0
+  fi
+  log "==> running: sudo tailscale serve --https=$TSO_PORT off"
+  if ! sudo tailscale serve "--https=$TSO_PORT" off; then
+    warn "sudo tailscale serve --https=$TSO_PORT off failed; remove the entry manually"
+  else
+    log "==> removed tailscale serve entry on HTTPS port $TSO_PORT"
+  fi
+}
+
+uninstall_tailscale() {
+  if [ "$NO_TAILSCALE" -eq 1 ]; then
+    log "==> skipping tailscale serve cleanup (SANGRIA_NO_TAILSCALE=1)"
+    return 0
+  fi
+  if ! command -v tailscale >/dev/null 2>&1; then
+    log "==> tailscale not found; skipping serve entry removal"
+    return 0
+  fi
+  if ! SERVE_STATUS=$(tailscale serve status --json 2>/dev/null); then
+    log "==> tailscale serve status unavailable; skipping serve entry removal"
+    return 0
+  fi
+  if [ -z "$SERVE_STATUS" ]; then
+    log "==> tailscale serve status is empty; nothing to remove"
+    return 0
+  fi
+
+  SERVE_PAIRS=$(extract_serve_pairs)
+  UTS_FOUND=0
+  if [ -n "$SERVE_PAIRS" ]; then
+    while read -r SERVED_PORT SERVED_PROXY; do
+      if [ -z "$SERVED_PORT" ]; then
+        continue
+      fi
+      if [ "$SERVED_PROXY" = "-" ] || [ -z "$SERVED_PROXY" ]; then
+        continue
+      fi
+      UTS_CLEAN=${SERVED_PROXY%/}
+      case "$UTS_CLEAN" in
+        "http://127.0.0.1:$PORT" | "http://localhost:$PORT" | \
+          "https://127.0.0.1:$PORT" | "https://localhost:$PORT")
+          tailscale_serve_off "$SERVED_PORT"
+          UTS_FOUND=1
+          ;;
+      esac
+    done <<EOF
+$SERVE_PAIRS
+EOF
+  fi
+  if [ "$UTS_FOUND" -eq 0 ]; then
+    log "==> no tailscale serve entry for 127.0.0.1:$PORT; nothing to remove"
+  fi
+}
+
+uninstall_program_files() {
+  UPF_BIN="$BIN_DIR/sangria"
+  if [ -L "$UPF_BIN" ]; then
+    UPF_TARGET=$(readlink "$UPF_BIN" 2>/dev/null || true)
+    case "$UPF_TARGET" in
+      "$DATA_ROOT"/*)
+        rm -f "$UPF_BIN"
+        log "==> removed $UPF_BIN"
+        ;;
+      *)
+        warn "not removing $UPF_BIN because it does not point under $DATA_ROOT"
+        ;;
+    esac
+  elif [ -e "$UPF_BIN" ]; then
+    warn "not removing $UPF_BIN because it is not a symlink managed by Sangria"
+  fi
+
+  if [ -L "$DATA_ROOT/current" ] || [ -e "$DATA_ROOT/current" ]; then
+    if ! rm -f "$DATA_ROOT/current" 2>/dev/null; then
+      rm -rf "$DATA_ROOT/current"
+    fi
+    log "==> removed $DATA_ROOT/current"
+  fi
+  if [ -L "$DATA_ROOT/versions" ] || [ -e "$DATA_ROOT/versions" ]; then
+    rm -rf "$DATA_ROOT/versions"
+    log "==> removed $DATA_ROOT/versions"
+  fi
+}
+
+uninstall_purge_data() {
+  if [ -L "$CONFIG_ROOT" ] || [ -e "$CONFIG_ROOT" ]; then
+    rm -rf "$CONFIG_ROOT"
+    log "==> removed configuration: $CONFIG_ROOT"
+  fi
+  if [ -L "$DATA_ROOT/data" ] || [ -e "$DATA_ROOT/data" ]; then
+    rm -rf "$DATA_ROOT/data"
+    log "==> removed data: $DATA_ROOT/data"
+  fi
+  if [ -d "$DATA_ROOT" ]; then
+    rmdir "$DATA_ROOT" 2>/dev/null || true
+  fi
+  log "==> downloaded files were not touched"
+}
+
+uninstall() {
+  if [ "$PURGE" -eq 1 ]; then
+    log "==> uninstalling Sangria (with purge)"
+  else
+    log "==> uninstalling Sangria"
+  fi
+  resolve_uninstall_port
+  uninstall_service
+  uninstall_tailscale
+  uninstall_program_files
+  if [ "$PURGE" -eq 1 ]; then
+    uninstall_purge_data
+  else
+    log "==> kept configuration: $CONFIG_ROOT"
+    log "==> kept data: $DATA_ROOT/data"
+  fi
+  log "==> Sangria uninstall complete"
+}
+
 print_summary() {
   PS_UID=$(id -u)
   printf '\n'
@@ -1042,11 +1299,19 @@ main() {
   TS_DNS=""
   CHOSEN_HTTPS_PORT=""
   HTTPS_URL=""
+  UNINSTALL=0
+  PURGE=0
 
   parse_args "$@"
   refuse_root
   load_env
   detect_platform
+
+  if [ "$UNINSTALL" -eq 1 ]; then
+    uninstall
+    return 0
+  fi
+
   check_tools
   setup_temp
   ensure_aria2
