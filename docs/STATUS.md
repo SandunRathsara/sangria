@@ -80,7 +80,7 @@
 | T-50 | Settings and notifications UI | W | high | done | t3/settings-page-push-ui | `b9e2a6a` | `verify-task T-50 PASS; push.ts + Settings.svelte (disabled/iOS/unsupported/denied/waiting/subscribed/error, install guides, theme, storage link, About); 9 new tests; check all OK` |
 | T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |
 | T-52 | Web polish gate | O | — | pending | — | — | — |
-| T-60 | End-to-end harness | W | high | in_progress | — | — | — |
+| T-60 | End-to-end harness | W | high | done | t3/e2e-test-harness | `2fafaa6` | `verify-task T-60 PASS; shellcheck scripts/e2e.sh ok; ./scripts/e2e.sh ran twice cleanly (65536B byte-verified download + delete + SIGTERM exit 0 + 0 orphan aria2c); check all OK` |
 | T-61 | End-to-end tests | W | max | pending | — | — | — |
 | T-62 | Packaging | W | high | pending | — | — | — |
 | T-63 | Installer: install and update | W* | max | pending | — | — | — |
