@@ -4,11 +4,14 @@
   import ConnectionBanner from './components/ConnectionBanner.svelte';
   import Icon from './components/Icon.svelte';
   import ToastRegion from './components/ToastRegion.svelte';
+  import UpdatePrompt from './components/UpdatePrompt.svelte';
   import DevComponents from './routes/DevComponents.svelte';
   import Downloads from './routes/Downloads.svelte';
+  import Locations from './routes/Locations.svelte';
   import { eventsClient } from './lib/api/events';
   import type { Download } from './lib/api/types';
   import { formatBytes } from './lib/format';
+  import { initPwa } from './lib/pwa';
   import { router } from './lib/router.svelte';
   import type { FilterKind } from './lib/router.svelte';
   import { t } from './lib/strings';
@@ -35,7 +38,6 @@
   const filter = $derived(
     route.name === 'downloads' || route.name === 'detail' ? route.filter : 'all',
   );
-  const hostName = $derived(serverStore.info?.host_name ?? '');
 
   const detailDownload = $derived.by(() => {
     if (!detailRoute) return null;
@@ -86,13 +88,16 @@
 
   onMount(() => {
     let eventsStarted = false;
+    let stopPwa: (() => void) | undefined;
     if (!isDevComponents) {
       eventsClient.start();
       eventsStarted = true;
+      stopPwa = initPwa({ onNavigate: navigate });
     }
     document.addEventListener('click', handleDocumentClick);
     return () => {
       document.removeEventListener('click', handleDocumentClick);
+      if (stopPwa) stopPwa();
       if (eventsStarted) eventsClient.stop();
     };
   });
@@ -231,7 +236,7 @@
       </main>
     {:else if route.name === 'locations'}
       <main class="page page--reading" id="main-content">
-        <p class="page__intro">{t('loc.intro', { host: hostName })}</p>
+        <Locations />
       </main>
     {:else if route.name === 'settings'}
       <main class="page page--reading" id="main-content">
@@ -250,7 +255,9 @@
       {@render listContent('main-content', null)}
     {/if}
   </div>
-  <ToastRegion toasts={toastsStore.toasts} />
+  <ToastRegion toasts={toastsStore.toasts}>
+    <UpdatePrompt />
+  </ToastRegion>
 {/if}
 
 <style>

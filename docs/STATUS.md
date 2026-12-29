@@ -2,8 +2,8 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 7 in progress (T-17, T-20, T-28 merged; 27/27 workers passed first try). Currently 5 parallel workers running: T-18, T-45, T-46, T-49, T-51 (remaining Wave 7: T-47, T-50; then Wave 8: T-48, T-29, T-52).
-- **Next action:** Verify and merge T-18, T-45, T-46, T-49, T-51 (full W* review on T-51), wire Wave 7 web routes into `App.svelte` and `package.json`, dispatch T-47 & T-50, then execute Wave 8 (T-48, T-29, T-52).
+- **Current wave:** Wave 7 nearly complete (T-17, T-18, T-20, T-28, T-45, T-49, T-51 merged; 31/31 workers passed first try; ALL Phase 1 daemon worker modules T-10..T-28 are DONE!). Currently running Wave 7 final web tasks: T-46, T-47, T-50 (next up Wave 8: T-48, T-29 [O], T-52 [O]).
+- **Next action:** Verify and merge T-46, T-47, T-50, wire remaining routes into `App.svelte`, dispatch Wave 8 T-48 while executing T-29 (O) daemon wiring & live aria2 smoke test, then T-52 (O) web polish gate.
 - **Wave 6 summary:**
   - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
   - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
@@ -12,7 +12,7 @@
   - T-23 (`9aa7b37`), T-24 (`e260214`), T-25 (`db04706`): Complete §3.1–§3.5 & §4 HTTP/SSE handler modules tested through `http.TestServer` / `http.SseHub.Memory`.
   - T-26 (`a8462b0`, W*), T-27 (`7b3ff5d`, W*): VAPID keypair/JWT signing + RFC 8291 `aes128gcm` encryption & 1000-byte UTF-8-safe payload builder.
   - T-43 (`37d0e2b` + favicon `1866852`), T-44 (`a97250a`): App shell, router, header, toolbar, connection banner (Playwright verified at 360/768/1280px), and DownloadCard/ProgressBar/StatusLabel/Skeleton.
-- **Baseline gate (`main`):** `./scripts/check.sh all` green — 98 daemon tests (0 lint), 97 web Vitest tests + 5 Playwright mock tests (53.5/300 KiB gzip), `shellcheck` clean.
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 102 daemon tests (0 lint), 136 web Vitest tests + 9 Playwright mock tests (PWA build + icons + sw.js verified), `shellcheck` clean.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -55,7 +55,7 @@
 | T-15 | Supervisor | W* | max | done | t3/aria2-supervisor-process | `d35ab41` | `verify-task T-15 PASS + W* full review; ok: check; ok: 0 lint findings; passed=70 (0600 conf, version check, 1s->30s backoff, not_found retry, readiness timeout, clean stop); check all OK` |
 | T-16 | Engine: start and tick | W | max | done | t3/engine-core-state-start-tick | `f933fcf` | `verify-task T-16 PASS; ok: check; ok: 0 lint findings; passed=57 (start, dir validation, monotonic progress, completion + push, failure, magnet Fallback B, history paging); check all OK` |
 | T-17 | Engine: actions | W* | high | done | t3/engine-actions-safe-delete | `534d20d` | `verify-task T-17 PASS + W* hardening (cached multi-file delete, orphan .aria2 cleanup, prefix-sibling/symlink-dir adversarial SEC-6 tests); ok: check; ok: 0 lint findings; passed=93; check daemon OK` |
-| T-18 | Engine: recovery | W | max | in_progress | — | — | — |
+| T-18 | Engine: recovery | W | max | done | t3/engine-recovery-service-layer | `378cecf` | `verify-task T-18 PASS; ok: check; ok: 0 lint findings; passed=102 (restore, re-add missing, paused preserved, magnet follow, orphan sweep, active_sources sync, Engine.Live); check all OK` |
 | T-19 | Probes: HTTP/FTP | W | high | done | t3/t19-probes-http-ftp | `2b1deda` | `verify-task T-19 PASS; ok: check; ok: 0 lint findings; passed=44 (dry-run, 0-length, 20s timeout, aria2 error + retry, dedup/cancel/take/30m expiry, magnet placeholder); check all OK` |
 | T-20 | Probes: magnet | W | max | done | t3/magnet-probe-lifecycle | `8044dad` | `verify-task T-20 PASS; ok: check; ok: 0 lint findings; passed=88 (magnet peers, followedBy R, zero-totalLength getFiles sum, 20-file cap, take ready/start-anyway, cancel R, retry); check all OK` |
 | T-21 | Locations and folders | W* | high | done | t3/locations-crud-folder-browser | `d54f35f` | `verify-task T-21 PASS + W* hardening (both-set resolve->400, denied->403, real-OS symlink & 0500/0000 adversarial tests); ok: check; ok: 0 lint findings; passed=50; check all OK` |
@@ -72,13 +72,13 @@
 | T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
 | T-43 | App shell | W | high | done | t3/app-shell-router | `37d0e2b` | `verify-task T-43 PASS; Playwright 5 passed (360/768/1280 breakpoints, screenshots visually verified, banner/stale, themes); vitest 97 passed; bundle 53.5/300 KiB; added SVG favicon in 1866852; check all OK` |
 | T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
-| T-45 | Downloads list | W | high | in_progress | — | — | — |
+| T-45 | Downloads list | W | high | done | t3/downloads-list-route-bulk-actions | `4920a04` | `verify-task T-45 PASS; Playwright 9 passed (grouping, actions, filters/search/empty, bulk, 2000-entry paging); svelte-check 0 err; vitest 97 passed; bundle 62.2/300 KiB; check all OK` |
 | T-46 | Detail and remove | W | high | in_progress | — | — | — |
-| T-47 | Add dialog and link input | W | max | pending | — | — | — |
+| T-47 | Add dialog and link input | W | max | in_progress | — | — | — |
 | T-48 | Previews and start | W | max | pending | — | — | — |
-| T-49 | Folder browser and locations | W | high | in_progress | — | — | — |
-| T-50 | Settings and notifications UI | W | high | pending | — | — | — |
-| T-51 | PWA | W* | max | in_progress | — | — | — |
+| T-49 | Folder browser and locations | W | high | done | t3/t49-folder-browser-locations | `2d42d73` | `verify-task T-49 PASS; svelte-check 0 err; eslint/prettier ok; vitest 116 passed (IconPicker, FolderBrowser, LocationForm, Locations CRUD/reorder/delete/errors); wired into App.svelte` |
+| T-50 | Settings and notifications UI | W | high | in_progress | — | — | — |
+| T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |
 | T-52 | Web polish gate | O | — | pending | — | — | — |
 | T-60 | End-to-end harness | W | high | pending | — | — | — |
 | T-61 | End-to-end tests | W | max | pending | — | — | — |
