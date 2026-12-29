@@ -1,0 +1,632 @@
+namespace sangria
+
+// aria2 JSON-RPC 2.0 client over loopback HTTP (api-contract §9.2).
+// SEC-8: the RPC secret is read from secret_box for each call and never
+// appears in any returned error message.
+
+@derive(std.Json)
+priv struct RpcErrorBody {
+    code: i64 = 0i64,
+    message: str = "",
+}
+
+@derive(std.Json)
+priv struct StringEnvelope {
+    result: Option<str> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
+@derive(std.Json)
+priv struct VersionDto {
+    version: str = "",
+}
+
+@derive(std.Json)
+priv struct VersionEnvelope {
+    result: Option<VersionDto> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
+@derive(std.Json)
+priv struct Aria2BtInfoDto {
+    name: str = "",
+}
+
+@derive(std.Json)
+priv struct Aria2BtDto {
+    info: Option<Aria2BtInfoDto> = .None,
+}
+
+@derive(std.Json)
+priv struct Aria2FileDto {
+    index: str = "",
+    path: str = "",
+    length: str = "",
+    @std.Json(rename: "completedLength")
+    completed_length: str = "",
+}
+
+@derive(std.Json)
+priv struct Aria2JobDto {
+    gid: str = "",
+    status: str = "",
+    @std.Json(rename: "totalLength")
+    total_length: str = "",
+    @std.Json(rename: "completedLength")
+    completed_length: str = "",
+    @std.Json(rename: "downloadSpeed")
+    download_speed: str = "",
+    connections: str = "",
+    @std.Json(rename: "numSeeders")
+    num_seeders: str = "",
+    @std.Json(rename: "errorCode")
+    error_code: str = "",
+    @std.Json(rename: "errorMessage")
+    error_message: str = "",
+    dir: str = "",
+    files: Vec<Aria2FileDto> = [],
+    bittorrent: Option<Aria2BtDto> = .None,
+    @std.Json(rename: "followedBy")
+    followed_by: Vec<str> = [],
+    following: str = "",
+}
+
+@derive(std.Json)
+priv struct JobEnvelope {
+    result: Option<Aria2JobDto> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
+@derive(std.Json)
+priv struct FilesEnvelope {
+    result: Option<Vec<Aria2FileDto>> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
+@derive(std.Json)
+priv struct MulticallEnvelope {
+    result: Option<Vec<Vec<Vec<Aria2JobDto>>>> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
+priv fn rpc_unavailable() -> SangriaError {
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "Download engine is not reachable.",
+    )
+}
+
+priv fn rpc_bad_response() -> SangriaError {
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "Download engine returned an invalid response.",
+    )
+}
+
+priv fn redact_message(raw: str, secret: str) -> str {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return "no detail"
+    }
+    if !secret.is_empty() && trimmed.contains(secret) {
+        return "no detail"
+    }
+    trimmed
+}
+
+priv fn rpc_error(code: i64, raw_message: str, secret: str) -> SangriaError {
+    let safe: str = redact_message(raw_message, secret)
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "Download engine error $code: $safe",
+    )
+}
+
+priv fn json_quote(s: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    std.json.push_str(mut buf, s)
+    buf.to_str() catch {
+        std.Malformed { .. } => "\"\"",
+    }
+}
+
+priv fn rpc_request_json(method: str, params_json: str) -> str {
+    let out: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":"
+    out.push(json_quote(method))
+    out.push(",\"params\":")
+    out.push(params_json)
+    out.push("}")
+    out
+}
+
+priv fn status_keys_json() -> str {
+    let out: str = "["
+    out.push("\"gid\",")
+    out.push("\"status\",")
+    out.push("\"totalLength\",")
+    out.push("\"completedLength\",")
+    out.push("\"downloadSpeed\",")
+    out.push("\"connections\",")
+    out.push("\"numSeeders\",")
+    out.push("\"errorCode\",")
+    out.push("\"errorMessage\",")
+    out.push("\"dir\",")
+    out.push("\"files\",")
+    out.push("\"bittorrent\",")
+    out.push("\"followedBy\",")
+    out.push("\"following\"")
+    out.push("]")
+    out
+}
+
+priv fn params_token(secret: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push("]")
+    out
+}
+
+priv fn params_two(secret: str, value: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(value))
+    out.push("]")
+    out
+}
+
+priv fn params_tell_status(secret: str, gid: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(gid))
+    out.push(",")
+    out.push(status_keys_json())
+    out.push("]")
+    out
+}
+
+priv fn uris_array_json(uris: Vec<str>) -> str {
+    let out: str = "["
+    let count: u64 = uris.len()
+    loop (i: u64 = 0u64) {
+        if i >= count {
+            break
+        }
+        if i > 0u64 {
+            out.push(",")
+        }
+        if uris.get_view(i) is .Some(uri) {
+            out.push(json_quote(uri))
+        }
+        continue(i + 1u64)
+    }
+    out.push("]")
+    out
+}
+
+priv fn options_object_json(options: Vec<Aria2Option>) -> str {
+    let out: str = "{"
+    let count: u64 = options.len()
+    loop (i: u64 = 0u64) {
+        if i >= count {
+            break
+        }
+        if i > 0u64 {
+            out.push(",")
+        }
+        if options.get_view(i) is .Some(option) {
+            out.push(json_quote(option.key))
+            out.push(":")
+            out.push(json_quote(option.value))
+        }
+        continue(i + 1u64)
+    }
+    out.push("}")
+    out
+}
+
+priv fn params_add_uri(
+    secret: str,
+    uris: Vec<str>,
+    options: Vec<Aria2Option>,
+) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(uris_array_json(uris))
+    out.push(",")
+    out.push(options_object_json(options))
+    out.push("]")
+    out
+}
+
+priv fn params_change_option(
+    secret: str,
+    gid: str,
+    options: Vec<Aria2Option>,
+) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(gid))
+    out.push(",")
+    out.push(options_object_json(options))
+    out.push("]")
+    out
+}
+
+priv fn params_multicall(secret: str) -> str {
+    let token: str = json_quote("token:$secret")
+    let keys: str = status_keys_json()
+    let out: str = "[[{\"methodName\":\"aria2.tellActive\",\"params\":["
+    out.push(token)
+    out.push(",")
+    out.push(keys)
+    out.push("]},{\"methodName\":\"aria2.tellWaiting\",\"params\":[")
+    out.push(token)
+    out.push(",0,1000,")
+    out.push(keys)
+    out.push("]},{\"methodName\":\"aria2.tellStopped\",\"params\":[")
+    out.push(token)
+    out.push(",0,1000,")
+    out.push(keys)
+    out.push("]}]]")
+    out
+}
+
+priv fn rpc_post(
+    rpc_port: u16,
+    method: str,
+    params_json: str,
+) -> str needs { http.Call } fails { SangriaError } {
+    let url: str = "http://127.0.0.1:$rpc_port/jsonrpc"
+    let body: str = rpc_request_json(method, params_json)
+    let base: http.ClientRequest = http.ClientRequest.post(url)
+    let with_hdr: http.ClientRequest = base
+        .with_header("Content-Type", "application/json") catch {
+            http.InvalidHeader.EmptyName
+            | http.InvalidHeader.BadNameByte { .. }
+            | http.InvalidHeader.BadValueByte { .. }
+            | http.InvalidHeader.EmptyBearerToken => fail rpc_bad_response(),
+        }
+    let req: http.ClientRequest = with_hdr
+        .with_json_body(body)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 500u64,
+            headers_ms: 2_000u64,
+            idle_ms: 2_000u64,
+            total_ms: 3_000u64,
+        })
+    let resp: http.ClientResponse = http.Call.execute(req) catch {
+        http.ClientError.Request { .. } => fail rpc_unavailable(),
+        http.ClientError.Response { .. } => fail rpc_unavailable(),
+    }
+    if resp.status != 200u16 {
+        fail sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine returned HTTP status ${resp.status}.",
+        )
+    }
+    resp.text() catch {
+        http.ClientError.Request { .. } => fail rpc_unavailable(),
+        http.ClientError.Response { .. } => fail rpc_bad_response(),
+    }
+}
+
+priv fn decode_json<T: std.Json>(body: str) -> T fails { SangriaError } {
+    std.json.decode<T>(body) catch {
+        std.json.Bad { .. } => fail rpc_bad_response(),
+    }
+}
+
+priv fn parse_u64_or(raw: str, fallback: u64) -> u64 {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return fallback
+    }
+    let value: u64 = try {
+        std.num.parse_u64(trimmed)?
+    } catch {
+        std.Malformed { .. } => fallback,
+        std.Overflow { .. } => fallback,
+    }
+    value
+}
+
+priv fn parse_opt_u64(raw: str) -> Option<u64> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let value: Option<u64> = try {
+        .Some(std.num.parse_u64(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    value
+}
+
+priv fn parse_opt_i64(raw: str) -> Option<i64> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let value: Option<i64> = try {
+        .Some(std.num.parse_i64(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    value
+}
+
+priv fn map_file(dto: Aria2FileDto) -> Aria2FileEntry {
+    Aria2FileEntry {
+        index: parse_u64_or(dto.index, 0u64),
+        path: dto.path.clone(),
+        length: parse_u64_or(dto.length, 0u64),
+        completed_length: parse_u64_or(dto.completed_length, 0u64),
+    }
+}
+
+priv fn map_job_list(dtos: Vec<Aria2FileDto>) -> Vec<Aria2FileEntry> {
+    let mapped: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    let count: u64 = dtos.len()
+    loop (i: u64 = 0u64) {
+        if i >= count {
+            break
+        }
+        match dtos.get_cloned(i) {
+            .Some(file) => mapped.push(map_file(file)),
+            .None => (),
+        }
+        continue(i + 1u64)
+    }
+    mapped
+}
+
+priv fn map_job(move dto: Aria2JobDto) -> Aria2Job {
+    let Aria2JobDto {
+        gid,
+        status,
+        total_length,
+        completed_length,
+        download_speed,
+        connections,
+        num_seeders,
+        error_code,
+        error_message,
+        dir,
+        files,
+        bittorrent,
+        followed_by,
+        following,
+    } = move dto
+    let is_bittorrent: bool = bittorrent.is_some()
+    let bt_name: Option<str> = match bittorrent {
+        .Some(bt) => match bt.info {
+            .Some(info) => {
+                if info.name.is_empty() {
+                    .None
+                } else {
+                    .Some(info.name.clone())
+                }
+            },
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let mapped_files: Vec<Aria2FileEntry> = map_job_list(files)
+    let following_opt: Option<str> = if following.is_empty() {
+        .None
+    } else {
+        .Some(following.clone())
+    }
+    Aria2Job {
+        gid,
+        status,
+        total_length: parse_u64_or(total_length, 0u64),
+        completed_length: parse_u64_or(completed_length, 0u64),
+        download_speed: parse_u64_or(download_speed, 0u64),
+        connections: parse_u64_or(connections, 0u64),
+        num_seeders: parse_opt_u64(num_seeders),
+        error_code: parse_opt_i64(error_code),
+        error_message,
+        dir,
+        files: mapped_files,
+        is_bittorrent,
+        bt_name,
+        followed_by,
+        following: following_opt,
+    }
+}
+
+priv fn map_jobs(dtos: Vec<Aria2JobDto>) -> Vec<Aria2Job> {
+    let mapped: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    let count: u64 = dtos.len()
+    loop (i: u64 = 0u64) {
+        if i >= count {
+            break
+        }
+        match dtos.get_cloned(i) {
+            .Some(job) => mapped.push(map_job(job)),
+            .None => (),
+        }
+        continue(i + 1u64)
+    }
+    mapped
+}
+
+priv fn extract_multicall_jobs(
+    groups: Vec<Vec<Vec<Aria2JobDto>>>,
+    index: u64,
+) -> Vec<Aria2Job> fails { SangriaError } {
+    let group: Vec<Vec<Aria2JobDto>> = match groups.get_cloned(index) {
+        .Some(g) => g,
+        .None => fail rpc_bad_response(),
+    }
+    if group.len() != 1u64 {
+        fail rpc_bad_response()
+    }
+    let dtos: Vec<Aria2JobDto> = match group.get_cloned(0u64) {
+        .Some(d) => d,
+        .None => fail rpc_bad_response(),
+    }
+    map_jobs(dtos)
+}
+
+priv fn read_secret(secret_box: std.sync.Shared<std.sync.Mutex<str>>) -> str {
+    std.sync.Shared.with_mutex<str, str>(
+        secret_box,
+        |mut current: str| current.clone(),
+    )
+}
+
+priv fn rpc_call_string(
+    rpc_port: u16,
+    method: str,
+    params: str,
+    secret: str,
+) -> str needs { http.Call } fails { SangriaError } {
+    let body: str = rpc_post(rpc_port, method, params)?
+    let env: StringEnvelope = decode_json<StringEnvelope>(body)?
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+        (.Some(value), .None) => value,
+        (.None, .None) => fail rpc_bad_response(),
+    }
+}
+
+pub layer Aria2.Rpc(
+    rpc_port: u16,
+    secret_box: std.sync.Shared<std.sync.Mutex<str>>,
+): Aria2 needs { http.Call } {
+    fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_add_uri(secret, uris, options)
+        let gid: str = rpc_call_string(rpc_port, "aria2.addUri", params, secret)?
+        if gid.is_empty() {
+            fail rpc_bad_response()
+        }
+        gid
+    }
+
+    fn tell_all() -> Aria2AllJobs fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_multicall(secret)
+        let body: str = rpc_post(rpc_port, "system.multicall", params)?
+        let env: MulticallEnvelope = decode_json<MulticallEnvelope>(body)?
+        let groups: Vec<Vec<Vec<Aria2JobDto>>> = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(g), .None) => g,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        if groups.len() != 3u64 {
+            fail rpc_bad_response()
+        }
+        let active: Vec<Aria2Job> = extract_multicall_jobs(groups, 0u64)?
+        let waiting: Vec<Aria2Job> = extract_multicall_jobs(groups, 1u64)?
+        let stopped: Vec<Aria2Job> = extract_multicall_jobs(groups, 2u64)?
+        Aria2AllJobs { active, waiting, stopped }
+    }
+
+    fn tell_status(gid: str) -> Aria2Job fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_tell_status(secret, gid)
+        let body: str = rpc_post(rpc_port, "aria2.tellStatus", params)?
+        let env: JobEnvelope = decode_json<JobEnvelope>(body)?
+        let dto: Aria2JobDto = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(job), .None) => job,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        map_job(dto)
+    }
+
+    fn get_files(gid: str) -> Vec<Aria2FileEntry> fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_two(secret, gid)
+        let body: str = rpc_post(rpc_port, "aria2.getFiles", params)?
+        let env: FilesEnvelope = decode_json<FilesEnvelope>(body)?
+        let dtos: Vec<Aria2FileDto> = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(files), .None) => files,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        map_job_list(dtos)
+    }
+
+    fn pause(gid: str) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_two(secret, gid)
+        let _ = rpc_call_string(rpc_port, "aria2.pause", params, secret)?
+    }
+
+    fn unpause(gid: str) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_two(secret, gid)
+        let _ = rpc_call_string(rpc_port, "aria2.unpause", params, secret)?
+    }
+
+    fn remove(gid: str, force: bool) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_two(secret, gid)
+        let method: str = if force {
+            "aria2.forceRemove"
+        } else {
+            "aria2.remove"
+        }
+        let _ = rpc_call_string(rpc_port, method, params, secret)?
+    }
+
+    fn remove_result(gid: str) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_two(secret, gid)
+        let _ = rpc_call_string(
+            rpc_port,
+            "aria2.removeDownloadResult",
+            params,
+            secret,
+        )?
+    }
+
+    fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_change_option(secret, gid, options)
+        let _ = rpc_call_string(rpc_port, "aria2.changeOption", params, secret)?
+    }
+
+    fn version() -> str fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_token(secret)
+        let body: str = rpc_post(rpc_port, "aria2.getVersion", params)?
+        let env: VersionEnvelope = decode_json<VersionEnvelope>(body)?
+        let result: VersionDto = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(version), .None) => version,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        if result.version.is_empty() {
+            fail rpc_bad_response()
+        }
+        result.version
+    }
+
+    fn save_session() fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_token(secret)
+        let _ = rpc_call_string(rpc_port, "aria2.saveSession", params, secret)?
+    }
+
+    fn shutdown() fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_token(secret)
+        let _ = rpc_call_string(rpc_port, "aria2.shutdown", params, secret)?
+    }
+}

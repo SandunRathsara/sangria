@@ -1,0 +1,756 @@
+namespace sangria
+
+priv fn sample_job(status: str) -> Aria2Job {
+    Aria2Job {
+        gid: "",
+        status: status.clone(),
+        total_length: 0u64,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir: "",
+        files: Vec.new<Aria2FileEntry>(),
+        is_bittorrent: false,
+        bt_name: .None,
+        followed_by: Vec.new<str>(),
+        following: .None,
+    }
+}
+
+priv fn sample_file(
+    index: u64,
+    path: str,
+    length: u64,
+    completed_length: u64,
+) -> Aria2FileEntry {
+    Aria2FileEntry {
+        index,
+        path: path.clone(),
+        length,
+        completed_length,
+    }
+}
+
+priv fn body_is_valid_json(raw: str) -> bool {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(raw)
+    parsed.is_ok()
+}
+
+priv fn last_request_text() -> str needs { http.ClientStubCtrl } {
+    let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+    if requests.is_empty() {
+        return ""
+    }
+    let n: u64 = requests.len()
+    let last: http.ClientRequest = match requests.get_cloned(n - 1u64) {
+        .Some(r) => r,
+        .None => return "",
+    }
+    match last.body {
+        http.ClientBody.Json { data } => data,
+        _ => "",
+    }
+}
+
+priv fn last_request_header(name: str) -> Option<str> needs { http.ClientStubCtrl } {
+    let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+    if requests.is_empty() {
+        return .None
+    }
+    let n: u64 = requests.len()
+    match requests.get_cloned(n - 1u64) {
+        .Some(r) => r.headers.get(name),
+        .None => .None,
+    }
+}
+
+priv fn assert_map(
+    aria2_code: Option<i64>,
+    expected_code: str,
+    expected_aria2_code: Option<i64>,
+) {
+    let error: DownloadError = map_aria2_error(aria2_code, "   ")
+    assert error.code == expected_code
+    assert error.aria2_code == expected_aria2_code
+    assert !error.message.is_empty()
+}
+
+test "maps_all_aria2_error_codes_per_contract" {
+    assert_map(.None, "unknown", .None)
+    assert_map(.Some(1i64), "unknown", .Some(1i64))
+    assert_map(.Some(2i64), "timed_out", .Some(2i64))
+    assert_map(.Some(3i64), "not_found", .Some(3i64))
+    assert_map(.Some(4i64), "not_found", .Some(4i64))
+    assert_map(.Some(5i64), "timed_out", .Some(5i64))
+    assert_map(.Some(6i64), "network", .Some(6i64))
+    assert_map(.Some(7i64), "interrupted", .Some(7i64))
+    assert_map(.Some(8i64), "unknown", .Some(8i64))
+    assert_map(.Some(9i64), "no_space", .Some(9i64))
+    assert_map(.Some(10i64), "unknown", .Some(10i64))
+    assert_map(.Some(11i64), "unknown", .Some(11i64))
+    assert_map(.Some(12i64), "unknown", .Some(12i64))
+    assert_map(.Some(13i64), "file_error", .Some(13i64))
+    assert_map(.Some(14i64), "file_error", .Some(14i64))
+    assert_map(.Some(15i64), "file_error", .Some(15i64))
+    assert_map(.Some(16i64), "file_error", .Some(16i64))
+    assert_map(.Some(17i64), "file_error", .Some(17i64))
+    assert_map(.Some(18i64), "file_error", .Some(18i64))
+    assert_map(.Some(19i64), "network", .Some(19i64))
+    assert_map(.Some(20i64), "unknown", .Some(20i64))
+    assert_map(.Some(21i64), "bad_response", .Some(21i64))
+    assert_map(.Some(22i64), "bad_response", .Some(22i64))
+    assert_map(.Some(23i64), "bad_response", .Some(23i64))
+    assert_map(.Some(24i64), "access_denied", .Some(24i64))
+    assert_map(.Some(25i64), "bad_link", .Some(25i64))
+    assert_map(.Some(26i64), "bad_link", .Some(26i64))
+    assert_map(.Some(27i64), "bad_link", .Some(27i64))
+    assert_map(.Some(28i64), "unknown", .Some(28i64))
+    assert_map(.Some(29i64), "network", .Some(29i64))
+
+    let message_error: DownloadError =
+        map_aria2_error(.Some(3i64), "The file is missing.")
+    assert message_error.code == "not_found"
+    assert message_error.message == "The file is missing."
+    assert message_error.aria2_code == .Some(3i64)
+}
+
+test "maps_statuses_including_magnet_metadata_and_eta" {
+    let waiting: Aria2Job = sample_job("waiting")
+    assert map_aria2_status(waiting) == "queued"
+
+    let http_active: Aria2Job = sample_job("active")
+    assert !is_magnet_metadata_job(http_active)
+    assert map_aria2_status(http_active) == "downloading"
+
+    let meta_active: Aria2Job = sample_job("active")
+    meta_active.is_bittorrent = true
+    assert is_magnet_metadata_job(meta_active)
+    assert map_aria2_status(meta_active) == "preparing"
+
+    let meta_by_path: Aria2Job = sample_job("active")
+    meta_by_path.files.push(sample_file(
+        1u64,
+        "[METADATA]ubuntu.iso",
+        0u64,
+        0u64,
+    ))
+    assert is_magnet_metadata_job(meta_by_path)
+    assert map_aria2_status(meta_by_path) == "preparing"
+
+    let paused_real: Aria2Job = sample_job("paused")
+    paused_real.is_bittorrent = true
+    paused_real.bt_name = .Some("ubuntu.iso")
+    paused_real.files.push(sample_file(
+        1u64,
+        "/downloads/ubuntu.iso",
+        6250332160u64,
+        0u64,
+    ))
+    assert !is_magnet_metadata_job(paused_real)
+    assert map_aria2_status(paused_real) == "paused"
+
+    let complete: Aria2Job = sample_job("complete")
+    assert map_aria2_status(complete) == "completed"
+    let failed: Aria2Job = sample_job("error")
+    assert map_aria2_status(failed) == "failed"
+    let removed: Aria2Job = sample_job("removed")
+    assert map_aria2_status(removed) == "removed"
+    let unknown: Aria2Job = sample_job("mystery")
+    assert map_aria2_status(unknown) == "failed"
+
+    assert compute_eta_seconds(.Some(100u64), 0u64, 10u64) == .Some(10u64)
+    assert compute_eta_seconds(.Some(101u64), 0u64, 10u64) == .Some(11u64)
+    assert compute_eta_seconds(.Some(100u64), 100u64, 10u64) == .Some(0u64)
+    assert compute_eta_seconds(.Some(100u64), 150u64, 10u64) == .Some(0u64)
+    assert compute_eta_seconds(.Some(100u64), 0u64, 0u64) == .None
+    assert compute_eta_seconds(.None, 0u64, 10u64) == .None
+    assert compute_eta_seconds(.Some(std.u64.MAX), 0u64, std.u64.MAX) == .Some(1u64)
+    assert compute_eta_seconds(.Some(10u64), 0u64, std.u64.MAX) == .Some(1u64)
+    assert compute_eta_seconds(.Some(std.u64.MAX), 1u64, std.u64.MAX) == .Some(1u64)
+
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    assert sum_aria2_file_lengths(files) == 0u64
+    files.push(sample_file(1u64, "/a", 6250332160u64, 0u64))
+    files.push(sample_file(2u64, "/b", 100u64, 0u64))
+    assert sum_aria2_file_lengths(files) == 6250332260u64
+    files.push(sample_file(3u64, "/c", std.u64.MAX, 0u64))
+    assert sum_aria2_file_lengths(files) == std.u64.MAX
+}
+
+priv fn t05_http_job_json() -> str {
+    let s: str = "{\"gid\":\"http-active-1\",\"status\":\"active\","
+    s.push("\"totalLength\":\"4096\",\"completedLength\":\"1024\",")
+    s.push("\"downloadSpeed\":\"512\",\"connections\":\"8\",")
+    s.push("\"dir\":\"/home/sam/Downloads\",")
+    s.push("\"files\":[{\"index\":\"1\",")
+    s.push("\"path\":\"/home/sam/Downloads/sample.bin\",")
+    s.push("\"length\":\"4096\",\"completedLength\":\"1024\"}],")
+    s.push("\"followedBy\":[]}")
+    s
+}
+
+priv fn t05_meta_active_job_json() -> str {
+    let s: str = "{\"gid\":\"meta-active-1\",\"status\":\"active\","
+    s.push("\"totalLength\":\"0\",\"completedLength\":\"0\",")
+    s.push("\"downloadSpeed\":\"0\",\"connections\":\"1\",")
+    s.push("\"numSeeders\":\"0\",\"dir\":\"/tmp/tmp.4FtQf6R2AG\",")
+    s.push("\"files\":[{\"completedLength\":\"0\",\"index\":\"1\",")
+    s.push("\"length\":\"0\",")
+    s.push("\"path\":\"[METADATA]ubuntu-24.04.5.1-desktop-amd64.iso\"}],")
+    s.push("\"bittorrent\":{\"announceList\":")
+    s.push("[[\"https://torrent.ubuntu.com/announce\"]]}}")
+    s
+}
+
+priv fn t05_paused_magnet_job_json() -> str {
+    let s: str = "{\"gid\":\"39f575c29ef05b4f\",\"status\":\"paused\","
+    s.push("\"totalLength\":\"0\",\"completedLength\":\"0\",")
+    s.push("\"downloadSpeed\":\"0\",\"connections\":\"0\",")
+    s.push("\"dir\":\"/tmp/tmp.4FtQf6R2AG\",")
+    s.push("\"bittorrent\":{\"announceList\":")
+    s.push("[[\"https://torrent.ubuntu.com/announce\"]],")
+    s.push("\"info\":{\"name\":\"ubuntu-24.04.5.1-desktop-amd64.iso\"},")
+    s.push("\"mode\":\"single\"},")
+    s.push("\"following\":\"88bafd9c8522ec30\",")
+    s.push("\"files\":[{\"completedLength\":\"0\",\"index\":\"1\",")
+    s.push("\"length\":\"6250332160\",")
+    s.push("\"path\":\"/tmp/tmp.4FtQf6R2AG/")
+    s.push("ubuntu-24.04.5.1-desktop-amd64.iso\"}]}")
+    s
+}
+
+priv fn t05_complete_metadata_job_json() -> str {
+    let s: str = "{\"gid\":\"88bafd9c8522ec30\",\"status\":\"complete\","
+    s.push("\"totalLength\":\"476983\",\"completedLength\":\"476983\",")
+    s.push("\"downloadSpeed\":\"0\",\"connections\":\"0\",")
+    s.push("\"dir\":\"/tmp/tmp.4FtQf6R2AG\",")
+    s.push("\"files\":[{\"completedLength\":\"476983\",\"index\":\"1\",")
+    s.push("\"length\":\"476983\",")
+    s.push("\"path\":\"[METADATA]ubuntu-24.04.5.1-desktop-amd64.iso\"}],")
+    s.push("\"bittorrent\":{\"announceList\":")
+    s.push("[[\"https://torrent.ubuntu.com/announce\"]]},")
+    s.push("\"followedBy\":[\"39f575c29ef05b4f\"]}")
+    s
+}
+
+priv fn t05_error_job_json() -> str {
+    let s: str = "{\"gid\":\"error-1\",\"status\":\"error\","
+    s.push("\"totalLength\":\"0\",\"completedLength\":\"0\",")
+    s.push("\"downloadSpeed\":\"0\",\"connections\":\"0\",")
+    s.push("\"errorCode\":\"3\",\"errorMessage\":\"Resource not found\",")
+    s.push("\"dir\":\"/home/sam/Downloads\",\"files\":[]}")
+    s
+}
+
+priv fn t05_multicall_response_json() -> str {
+    let s: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":["
+    s.push("[[")
+    s.push(t05_http_job_json())
+    s.push(",")
+    s.push(t05_meta_active_job_json())
+    s.push("]],[[")
+    s.push(t05_paused_magnet_job_json())
+    s.push("]],[[")
+    s.push(t05_complete_metadata_job_json())
+    s.push(",")
+    s.push(t05_error_job_json())
+    s.push("]]]}")
+    s
+}
+
+test "rpc_tell_all_multicall_with_real_t05_json" {
+    let secret: str = "t05-rpc-secret-0123456789abcdef"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(
+            "/jsonrpc",
+            200u16,
+            t05_multicall_response_json(),
+        )
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            let jobs: Aria2AllJobs = Aria2.tell_all()?
+
+            let expected_active: Vec<Aria2Job> = Vec.new<Aria2Job>()
+            let http_job: Aria2Job = sample_job("active")
+            http_job.gid = "http-active-1"
+            http_job.total_length = 4096u64
+            http_job.completed_length = 1024u64
+            http_job.download_speed = 512u64
+            http_job.connections = 8u64
+            http_job.dir = "/home/sam/Downloads"
+            http_job.files.push(sample_file(
+                1u64,
+                "/home/sam/Downloads/sample.bin",
+                4096u64,
+                1024u64,
+            ))
+            expected_active.push(http_job)
+
+            let meta_job: Aria2Job = sample_job("active")
+            meta_job.gid = "meta-active-1"
+            meta_job.connections = 1u64
+            meta_job.num_seeders = .Some(0u64)
+            meta_job.dir = "/tmp/tmp.4FtQf6R2AG"
+            meta_job.is_bittorrent = true
+            meta_job.files.push(sample_file(
+                1u64,
+                "[METADATA]ubuntu-24.04.5.1-desktop-amd64.iso",
+                0u64,
+                0u64,
+            ))
+            expected_active.push(meta_job)
+
+            let expected_waiting: Vec<Aria2Job> = Vec.new<Aria2Job>()
+            let paused_job: Aria2Job = sample_job("paused")
+            paused_job.gid = "39f575c29ef05b4f"
+            paused_job.dir = "/tmp/tmp.4FtQf6R2AG"
+            paused_job.is_bittorrent = true
+            paused_job.bt_name = .Some("ubuntu-24.04.5.1-desktop-amd64.iso")
+            paused_job.following = .Some("88bafd9c8522ec30")
+            paused_job.files.push(sample_file(
+                1u64,
+                "/tmp/tmp.4FtQf6R2AG/ubuntu-24.04.5.1-desktop-amd64.iso",
+                6250332160u64,
+                0u64,
+            ))
+            expected_waiting.push(paused_job)
+
+            let expected_stopped: Vec<Aria2Job> = Vec.new<Aria2Job>()
+            let complete_job: Aria2Job = sample_job("complete")
+            complete_job.gid = "88bafd9c8522ec30"
+            complete_job.total_length = 476983u64
+            complete_job.completed_length = 476983u64
+            complete_job.dir = "/tmp/tmp.4FtQf6R2AG"
+            complete_job.is_bittorrent = true
+            complete_job.files.push(sample_file(
+                1u64,
+                "[METADATA]ubuntu-24.04.5.1-desktop-amd64.iso",
+                476983u64,
+                476983u64,
+            ))
+            complete_job.followed_by.push("39f575c29ef05b4f")
+            expected_stopped.push(complete_job)
+
+            let error_job: Aria2Job = sample_job("error")
+            error_job.gid = "error-1"
+            error_job.error_code = .Some(3i64)
+            error_job.error_message = "Resource not found"
+            error_job.dir = "/home/sam/Downloads"
+            expected_stopped.push(error_job)
+
+            let expected: Aria2AllJobs = Aria2AllJobs {
+                active: expected_active,
+                waiting: expected_waiting,
+                stopped: expected_stopped,
+            }
+            assert jobs == expected
+
+            match jobs.active.get_cloned(0u64) {
+                .Some(job) => {
+                    assert map_aria2_status(job) == "downloading"
+                },
+                .None => assert false,
+            }
+            match jobs.active.get_cloned(1u64) {
+                .Some(job) => {
+                    assert is_magnet_metadata_job(job)
+                    assert map_aria2_status(job) == "preparing"
+                },
+                .None => assert false,
+            }
+            match jobs.waiting.get_cloned(0u64) {
+                .Some(job) => {
+                    assert sum_aria2_file_lengths(job.files) == 6250332160u64
+                    assert map_aria2_status(job) == "paused"
+                },
+                .None => assert false,
+            }
+            match jobs.stopped.get_cloned(0u64) {
+                .Some(job) => {
+                    assert map_aria2_status(job) == "completed"
+                    assert job.followed_by.len() == 1u64
+                },
+                .None => assert false,
+            }
+            match jobs.stopped.get_cloned(1u64) {
+                .Some(job) => {
+                    let mapped: DownloadError =
+                        map_aria2_error(job.error_code, job.error_message)
+                    assert mapped.code == "not_found"
+                    assert job.error_message == "Resource not found"
+                },
+                .None => assert false,
+            }
+
+            let raw: str = last_request_text()
+            assert body_is_valid_json(raw)
+            assert raw.contains("\"method\":\"system.multicall\"")
+            assert raw.contains("\"methodName\":\"aria2.tellActive\"")
+            assert raw.contains("\"methodName\":\"aria2.tellWaiting\"")
+            assert raw.contains("\"methodName\":\"aria2.tellStopped\"")
+            assert raw.contains("\"token:$secret\"")
+            assert raw.contains("0,1000")
+            assert raw.contains("\"numSeeders\"")
+            assert raw.contains("\"followedBy\"")
+            assert raw.contains("\"following\"")
+            assert http.ClientStubCtrl.request_count() == 1u64
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_all_methods_with_stub" {
+    let secret: str = "rpc-all-methods-secret-123"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"version\":\"1.37.0\"}}",
+            )
+            let version: str = Aria2.version()?
+            assert version == "1.37.0"
+            let raw_version: str = last_request_text()
+            assert body_is_valid_json(raw_version)
+            assert raw_version.contains("\"method\":\"aria2.getVersion\"")
+            assert raw_version.contains("\"params\":[\"token:$secret\"]")
+            let content_type: Option<str> = last_request_header("Content-Type")
+            assert content_type == .Some("application/json")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"gid-add-1\"}",
+            )
+            let uris: Vec<str> = [
+                "https://example.test/a.bin",
+                "https://example.test/b.bin",
+            ]
+            let options: Vec<Aria2Option> = [
+                Aria2Option { key: "dir", value: "/downloads" },
+                Aria2Option { key: "out", value: "a.bin" },
+            ]
+            let gid: str = Aria2.add_uri(uris, options)?
+            assert gid == "gid-add-1"
+            let raw_add: str = last_request_text()
+            assert body_is_valid_json(raw_add)
+            assert raw_add.contains("\"method\":\"aria2.addUri\"")
+            assert raw_add.contains("\"token:$secret\"")
+            assert raw_add.contains(
+                "[\"https://example.test/a.bin\",\"https://example.test/b.bin\"]",
+            )
+            assert raw_add.contains("{\"dir\":\"/downloads\",\"out\":\"a.bin\"}")
+
+            http.ClientStubCtrl.clear_routes()
+            let status_reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+            status_reply.push("\"gid\":\"g1\",\"status\":\"active\",")
+            status_reply.push("\"totalLength\":\"1000\",")
+            status_reply.push("\"completedLength\":\"250\",")
+            status_reply.push("\"downloadSpeed\":\"50\",")
+            status_reply.push("\"connections\":\"4\",\"numSeeders\":\"2\",")
+            status_reply.push("\"dir\":\"/downloads\",")
+            status_reply.push("\"files\":[{\"index\":\"1\",")
+            status_reply.push("\"path\":\"/downloads/f.bin\",")
+            status_reply.push("\"length\":\"1000\",")
+            status_reply.push("\"completedLength\":\"250\"}]}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, status_reply)
+            let job: Aria2Job = Aria2.tell_status("g1")?
+            assert job.gid == "g1"
+            assert job.status == "active"
+            assert job.total_length == 1000u64
+            assert job.completed_length == 250u64
+            assert job.download_speed == 50u64
+            assert job.connections == 4u64
+            assert job.num_seeders == .Some(2u64)
+            assert job.dir == "/downloads"
+            assert job.files.len() == 1u64
+            let raw_status: str = last_request_text()
+            assert body_is_valid_json(raw_status)
+            assert raw_status.contains("\"method\":\"aria2.tellStatus\"")
+            assert raw_status.contains("\"g1\"")
+            assert raw_status.contains("\"completedLength\"")
+            assert raw_status.contains("\"errorMessage\"")
+            assert raw_status.contains("\"following\"")
+
+            http.ClientStubCtrl.clear_routes()
+            let files_reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":["
+            files_reply.push("{\"index\":\"1\",\"path\":\"/d/a.bin\",")
+            files_reply.push("\"length\":\"4096\",")
+            files_reply.push("\"completedLength\":\"1024\"},")
+            files_reply.push("{\"index\":\"2\",\"path\":\"/d/b.bin\",")
+            files_reply.push("\"length\":\"8192\",\"completedLength\":\"0\"}]}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, files_reply)
+            let files: Vec<Aria2FileEntry> = Aria2.get_files("g1")?
+            assert files.len() == 2u64
+            match files.get_cloned(0u64) {
+                .Some(f) => {
+                    assert f.index == 1u64
+                    assert f.path == "/d/a.bin"
+                    assert f.length == 4096u64
+                    assert f.completed_length == 1024u64
+                },
+                .None => assert false,
+            }
+            match files.get_cloned(1u64) {
+                .Some(f) => {
+                    assert f.index == 2u64
+                    assert f.length == 8192u64
+                },
+                .None => assert false,
+            }
+            let raw_files: str = last_request_text()
+            assert body_is_valid_json(raw_files)
+            assert raw_files.contains("\"method\":\"aria2.getFiles\"")
+            assert raw_files.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"g1\"}",
+            )
+            Aria2.pause("g1")?
+            let raw_pause: str = last_request_text()
+            assert raw_pause.contains("\"method\":\"aria2.pause\"")
+            assert raw_pause.contains("\"token:$secret\"")
+            assert raw_pause.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"g1\"}",
+            )
+            Aria2.unpause("g1")?
+            let raw_unpause: str = last_request_text()
+            assert raw_unpause.contains("\"method\":\"aria2.unpause\"")
+            assert raw_unpause.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"g1\"}",
+            )
+            Aria2.remove("g1", false)?
+            let raw_remove: str = last_request_text()
+            assert raw_remove.contains("\"method\":\"aria2.remove\"")
+            assert !raw_remove.contains("\"aria2.forceRemove\"")
+            assert raw_remove.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"g1\"}",
+            )
+            Aria2.remove("g1", true)?
+            let raw_force: str = last_request_text()
+            assert raw_force.contains("\"method\":\"aria2.forceRemove\"")
+            assert raw_force.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+            )
+            Aria2.remove_result("g1")?
+            let raw_remove_result: str = last_request_text()
+            assert raw_remove_result.contains(
+                "\"method\":\"aria2.removeDownloadResult\"",
+            )
+            assert raw_remove_result.contains("\"g1\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+            )
+            let change_options: Vec<Aria2Option> = [
+                Aria2Option { key: "dir", value: "/new-dir" },
+            ]
+            Aria2.change_option("g1", change_options)?
+            let raw_change: str = last_request_text()
+            assert raw_change.contains("\"method\":\"aria2.changeOption\"")
+            assert raw_change.contains("\"g1\"")
+            assert raw_change.contains("{\"dir\":\"/new-dir\"}")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+            )
+            Aria2.save_session()?
+            let raw_save: str = last_request_text()
+            assert raw_save.contains("\"method\":\"aria2.saveSession\"")
+            assert raw_save.contains("\"params\":[\"token:$secret\"]")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+            )
+            Aria2.shutdown()?
+            let raw_shutdown: str = last_request_text()
+            assert raw_shutdown.contains("\"method\":\"aria2.shutdown\"")
+            assert raw_shutdown.contains("\"params\":[\"token:$secret\"]")
+
+            std.sync.Shared.with_mutex<str, ()>(
+                secret_box,
+                |mut current: str| {
+                    current = "rotated-secret-456"
+                },
+            )
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+            )
+            Aria2.save_session()?
+            let raw_rotated: str = last_request_text()
+            assert raw_rotated.contains("\"token:rotated-secret-456\"")
+            assert !raw_rotated.contains(secret)
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_error_and_malformed_numbers_never_trap_and_never_leak_secret" {
+    let secret: str = "SUPER-SECRET-TOKEN-98765"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            let rpc_err: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            rpc_err.push("\"message\":\"Unauthorized token:$secret\"}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, rpc_err)
+            let err_outcome: Result<str, SangriaError> = try Aria2.version()
+            match err_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.is_empty()
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                500u16,
+                "{\"error\":\"body with $secret\"}",
+            )
+            let http_outcome: Result<str, SangriaError> = try Aria2.version()
+            match http_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_error(
+                http.Method.Post,
+                http.StubMatch.Exact { path: "/jsonrpc" },
+                http.RequestError.Connect {
+                    detail: "connection refused $secret",
+                },
+            )
+            let connect_outcome: Result<str, SangriaError> =
+                try Aria2.version()
+            match connect_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    let expected: SangriaError = sangria_error(
+                        503u16,
+                        "engine_unavailable",
+                        "Download engine is not reachable.",
+                    )
+                    assert err == expected
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "not json and token=$secret",
+            )
+            let bad_json_outcome: Result<str, SangriaError> =
+                try Aria2.version()
+            match bad_json_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let bad_numbers: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+            bad_numbers.push("\"gid\":\"badnums\",\"status\":\"active\",")
+            bad_numbers.push("\"totalLength\":\"bogus\",")
+            bad_numbers.push("\"completedLength\":\"18446744073709551616\",")
+            bad_numbers.push("\"downloadSpeed\":\"-5\",")
+            bad_numbers.push("\"connections\":\"\",")
+            bad_numbers.push("\"numSeeders\":\"abc\",")
+            bad_numbers.push("\"errorCode\":\"notanint\",")
+            bad_numbers.push("\"dir\":\"/downloads\",")
+            bad_numbers.push("\"files\":[{\"index\":\"x\",")
+            bad_numbers.push("\"path\":\"/downloads/f.bin\",")
+            bad_numbers.push("\"length\":\"999999999999999999999999\",")
+            bad_numbers.push("\"completedLength\":\"   \"}]}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, bad_numbers)
+            let job: Aria2Job = Aria2.tell_status("badnums")?
+            assert job.gid == "badnums"
+            assert job.status == "active"
+            assert job.total_length == 0u64
+            assert job.completed_length == 0u64
+            assert job.download_speed == 0u64
+            assert job.connections == 0u64
+            assert job.num_seeders.is_none()
+            assert job.error_code.is_none()
+            assert job.files.len() == 1u64
+            match job.files.get_cloned(0u64) {
+                .Some(file) => {
+                    assert file.index == 0u64
+                    assert file.path == "/downloads/f.bin"
+                    assert file.length == 0u64
+                    assert file.completed_length == 0u64
+                },
+                .None => assert false,
+            }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}

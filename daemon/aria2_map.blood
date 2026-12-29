@@ -1,0 +1,136 @@
+namespace sangria
+
+// aria2 status and error-code mapping (api-contract §5.2, §9.2, §9.3, §9.5).
+
+priv fn map_error_code(aria2_code: Option<i64>) -> (str, str) {
+    match aria2_code {
+        .Some(code) => match code {
+            3i64 | 4i64 => (
+                "not_found",
+                "The server says this file does not exist.",
+            ),
+            2i64 | 5i64 => (
+                "timed_out",
+                "The server did not respond in time.",
+            ),
+            6i64 | 19i64 | 29i64 => (
+                "network",
+                "Could not reach the server.",
+            ),
+            24i64 => (
+                "access_denied",
+                "The server refused access to this file.",
+            ),
+            21i64 | 22i64 | 23i64 => (
+                "bad_response",
+                "The server sent an unexpected response.",
+            ),
+            9i64 => (
+                "no_space",
+                "There is not enough disk space.",
+            ),
+            13i64 | 14i64 | 15i64 | 16i64 | 17i64 | 18i64 => (
+                "file_error",
+                "The file could not be created or written.",
+            ),
+            25i64 | 26i64 | 27i64 => (
+                "bad_link",
+                "The link or torrent data is invalid.",
+            ),
+            7i64 => (
+                "interrupted",
+                "The download was interrupted.",
+            ),
+            _ => (
+                "unknown",
+                "The download failed for an unknown reason.",
+            ),
+        },
+        .None => (
+            "unknown",
+            "The download failed for an unknown reason.",
+        ),
+    }
+}
+
+pub fn map_aria2_error(aria2_code: Option<i64>, raw_message: str) -> DownloadError {
+    let (code, default_message): (str, str) = map_error_code(aria2_code)
+    let trimmed: str = raw_message.trim()
+    let message: str = if trimmed.is_empty() {
+        default_message
+    } else {
+        trimmed
+    }
+    DownloadError { code, message, aria2_code }
+}
+
+pub fn is_magnet_metadata_job(job: Aria2Job) -> bool {
+    if job.is_bittorrent && job.bt_name.is_none() {
+        return true
+    }
+    if job.files.get_view(0u64) is .Some(first) {
+        if first.path.starts_with("[METADATA]") {
+            return true
+        }
+    }
+    false
+}
+
+pub fn map_aria2_status(job: Aria2Job) -> str {
+    if job.status == "waiting" {
+        return "queued"
+    }
+    if job.status == "active" {
+        if is_magnet_metadata_job(job) {
+            return "preparing"
+        }
+        return "downloading"
+    }
+    if job.status == "paused" {
+        return "paused"
+    }
+    if job.status == "complete" {
+        return "completed"
+    }
+    if job.status == "error" {
+        return "failed"
+    }
+    if job.status == "removed" {
+        return "removed"
+    }
+    "failed"
+}
+
+pub fn compute_eta_seconds(
+    total_bytes: Option<u64>,
+    completed_bytes: u64,
+    speed_bps: u64,
+) -> Option<u64> {
+    match total_bytes {
+        .Some(total) => {
+            if speed_bps == 0u64 {
+                return .None
+            }
+            if total <= completed_bytes {
+                return .Some(0u64)
+            }
+            let remaining: u64 = total - completed_bytes
+            let quotient: u64 = remaining / speed_bps
+            let remainder: u64 = remaining % speed_bps
+            if remainder == 0u64 {
+                .Some(quotient)
+            } else {
+                .Some(quotient.saturating_add(1u64))
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn sum_aria2_file_lengths(files: Vec<Aria2FileEntry>) -> u64 {
+    let total: u64 = 0u64
+    for file in files {
+        total = total.saturating_add(file.length)
+    }
+    total
+}
