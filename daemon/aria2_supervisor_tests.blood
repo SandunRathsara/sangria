@@ -1,0 +1,730 @@
+namespace sangria
+
+// Offline unit tests for aria2_supervisor.blood (T-15) with a fake Aria2Proc.
+
+@derive(Copy, std.Eq, std.Show)
+pub struct FakeProc {
+    pub handle: u64,
+    pub alive: bool,
+}
+
+@derive(std.Eq, std.Show)
+pub struct FakeSpawn {
+    pub aria2_path: str,
+    pub conf_path: str,
+    pub parent_pid: u32,
+    pub handle: u64,
+}
+
+pub struct FakeProcState {
+    pub next_handle: u64,
+    pub procs: Vec<FakeProc>,
+    pub spawns: Vec<FakeSpawn>,
+    pub spawn_attempts: u64,
+    pub spawn_fail_code: str,
+    pub new_child_alive: bool,
+    pub kill_count: u64,
+    pub wait_exit_count: u64,
+    pub wait_exit_result: bool,
+    pub last_wait_timeout_ms: u64,
+    pub killed_handles: Vec<u64>,
+    pub waited_handles: Vec<u64>,
+}
+
+pub fn fake_proc_new() -> std.sync.Shared<std.sync.Mutex<FakeProcState>> {
+    std.sync.Shared.new_mutex<FakeProcState>(FakeProcState {
+        next_handle: 1u64,
+        procs: Vec.new<FakeProc>(),
+        spawns: Vec.new<FakeSpawn>(),
+        spawn_attempts: 0u64,
+        spawn_fail_code: "",
+        new_child_alive: true,
+        kill_count: 0u64,
+        wait_exit_count: 0u64,
+        wait_exit_result: true,
+        last_wait_timeout_ms: 0u64,
+        killed_handles: Vec.new<u64>(),
+        waited_handles: Vec.new<u64>(),
+    })
+}
+
+priv fn fake_proc_spawn_locked(
+    mut st: FakeProcState,
+    aria2_path: str,
+    conf_path: str,
+    parent_pid: u32,
+) -> Result<u64, SangriaError> {
+    st.spawn_attempts = std.u64.saturating_add(st.spawn_attempts, 1u64)
+    if !st.spawn_fail_code.is_empty() {
+        let code: str = st.spawn_fail_code.clone()
+        return .Err(sangria_error(503u16, code, "Simulated aria2 start failure."))
+    }
+    let handle: u64 = st.next_handle
+    st.next_handle = std.u64.saturating_add(handle, 1u64)
+    let alive: bool = st.new_child_alive
+    st.procs.push(FakeProc { handle, alive })
+    st.spawns.push(FakeSpawn {
+        aria2_path: aria2_path.clone(),
+        conf_path: conf_path.clone(),
+        parent_pid,
+        handle,
+    })
+    .Ok(handle)
+}
+
+priv fn fake_proc_is_alive_locked(st: FakeProcState, handle: u64) -> bool {
+    for p in st.procs {
+        if p.handle == handle {
+            return p.alive
+        }
+    }
+    false
+}
+
+priv fn fake_proc_kill_locked(mut st: FakeProcState, handle: u64) {
+    st.kill_count = std.u64.saturating_add(st.kill_count, 1u64)
+    st.killed_handles.push(handle)
+    for p in mut st.procs {
+        if p.handle == handle {
+            p.alive = false
+        }
+    }
+}
+
+priv fn fake_proc_wait_exit_locked(
+    mut st: FakeProcState,
+    handle: u64,
+    timeout_ms: u64,
+) -> bool {
+    st.wait_exit_count = std.u64.saturating_add(st.wait_exit_count, 1u64)
+    st.waited_handles.push(handle)
+    st.last_wait_timeout_ms = timeout_ms
+    let result: bool = st.wait_exit_result
+    if result {
+        for p in mut st.procs {
+            if p.handle == handle {
+                p.alive = false
+            }
+        }
+    }
+    result
+}
+
+pub layer Aria2Proc.Fake(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+): Aria2Proc {
+    fn spawn(
+        aria2_path: str,
+        conf_path: str,
+        parent_pid: u32,
+    ) -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<FakeProcState, Result<u64, SangriaError>>(
+                state,
+                |mut st: FakeProcState| -> Result<u64, SangriaError> {
+                    fake_proc_spawn_locked(mut st, aria2_path, conf_path, parent_pid)
+                },
+            )
+        res?
+    }
+
+    fn is_alive(handle: u64) -> bool {
+        std.sync.Shared.with_mutex<FakeProcState, bool>(
+            state,
+            |mut st: FakeProcState| -> bool {
+                fake_proc_is_alive_locked(st, handle)
+            },
+        )
+    }
+
+    fn kill(handle: u64) {
+        std.sync.Shared.with_mutex<FakeProcState, ()>(
+            state,
+            |mut st: FakeProcState| { fake_proc_kill_locked(mut st, handle) },
+        )
+    }
+
+    fn wait_exit(handle: u64, timeout_ms: u64) -> bool {
+        std.sync.Shared.with_mutex<FakeProcState, bool>(
+            state,
+            |mut st: FakeProcState| -> bool {
+                fake_proc_wait_exit_locked(mut st, handle, timeout_ms)
+            },
+        )
+    }
+}
+
+pub fn fake_proc_set_new_child_alive(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+    alive: bool,
+) {
+    std.sync.Shared.with_mutex<FakeProcState, ()>(
+        state,
+        |mut st: FakeProcState| { st.new_child_alive = alive },
+    )
+}
+
+pub fn fake_proc_set_child_alive(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+    handle: u64,
+    alive: bool,
+) {
+    std.sync.Shared.with_mutex<FakeProcState, ()>(
+        state,
+        |mut st: FakeProcState| {
+            for p in mut st.procs {
+                if p.handle == handle {
+                    p.alive = alive
+                }
+            }
+        },
+    )
+}
+
+pub fn fake_proc_set_spawn_fail(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+    code: str,
+) {
+    std.sync.Shared.with_mutex<FakeProcState, ()>(
+        state,
+        |mut st: FakeProcState| { st.spawn_fail_code = code.clone() },
+    )
+}
+
+pub fn fake_proc_set_wait_exit_result(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+    value: bool,
+) {
+    std.sync.Shared.with_mutex<FakeProcState, ()>(
+        state,
+        |mut st: FakeProcState| { st.wait_exit_result = value },
+    )
+}
+
+pub fn fake_proc_spawn_count(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<FakeProcState, u64>(
+        state,
+        |mut st: FakeProcState| -> u64 { st.spawns.len() },
+    )
+}
+
+pub fn fake_proc_spawn_attempts(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<FakeProcState, u64>(
+        state,
+        |mut st: FakeProcState| -> u64 { st.spawn_attempts },
+    )
+}
+
+pub fn fake_proc_last_spawn(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> Option<FakeSpawn> {
+    std.sync.Shared.with_mutex<FakeProcState, Option<FakeSpawn>>(
+        state,
+        |mut st: FakeProcState| -> Option<FakeSpawn> {
+            if st.spawns.is_empty() {
+                return .None
+            }
+            let n: u64 = st.spawns.len()
+            st.spawns.get_cloned(n - 1u64)
+        },
+    )
+}
+
+pub fn fake_proc_kill_count(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<FakeProcState, u64>(
+        state,
+        |mut st: FakeProcState| -> u64 { st.kill_count },
+    )
+}
+
+pub fn fake_proc_killed_handles(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> Vec<u64> {
+    std.sync.Shared.with_mutex<FakeProcState, Vec<u64>>(
+        state,
+        |mut st: FakeProcState| -> Vec<u64> { st.killed_handles.clone() },
+    )
+}
+
+pub fn fake_proc_wait_exit_count(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<FakeProcState, u64>(
+        state,
+        |mut st: FakeProcState| -> u64 { st.wait_exit_count },
+    )
+}
+
+pub fn fake_proc_last_wait_timeout_ms(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+) -> u64 {
+    std.sync.Shared.with_mutex<FakeProcState, u64>(
+        state,
+        |mut st: FakeProcState| -> u64 { st.last_wait_timeout_ms },
+    )
+}
+
+pub fn fake_proc_child_alive(
+    state: std.sync.Shared<std.sync.Mutex<FakeProcState>>,
+    handle: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<FakeProcState, bool>(
+        state,
+        |mut st: FakeProcState| -> bool { fake_proc_is_alive_locked(st, handle) },
+    )
+}
+
+priv fn test_config() -> Config {
+    let cfg: Config = default_config()
+    cfg.aria2_path = "aria2c"
+    cfg.aria2_rpc_port = 7265u16
+    cfg.aria2_max_concurrent_downloads = 3u64
+    cfg.aria2_connections_per_download = 8u64
+    cfg.data_dir = "/data"
+    cfg
+}
+
+priv fn expected_aria2_conf(
+    port: u16,
+    secret: str,
+    max_concurrent: u64,
+    connections: u64,
+    seed_minutes: u64,
+    has_session: bool,
+) -> str {
+    let out: str = "enable-rpc=true\n"
+    out.push("rpc-listen-all=false\n")
+    out.push("rpc-listen-port=$port\n")
+    out.push("rpc-secret=$secret\n")
+    out.push("rpc-allow-origin-all=false\n")
+    out.push("dir=/downloads\n")
+    out.push("save-session=/data/aria2.session\n")
+    out.push("save-session-interval=30\n")
+    if has_session {
+        out.push("input-file=/data/aria2.session\n")
+    }
+    out.push("continue=true\n")
+    out.push("max-concurrent-downloads=$max_concurrent\n")
+    out.push("max-connection-per-server=$connections\n")
+    out.push("split=$connections\n")
+    out.push("min-split-size=8M\n")
+    out.push("auto-file-renaming=true\n")
+    out.push("allow-overwrite=false\n")
+    out.push("file-allocation=none\n")
+    out.push("follow-torrent=false\n")
+    out.push("follow-metalink=false\n")
+    out.push("seed-time=$seed_minutes\n")
+    out.push("enable-dht=true\n")
+    out.push("dht-file-path=/data/dht.dat\n")
+    out.push("max-download-result=200\n")
+    out.push("console-log-level=warn\n")
+    out.push("summary-interval=0\n")
+    out
+}
+
+priv fn has_line(text: str, expected: str) -> bool {
+    let lines: Vec<str> = text.split("\n")
+    for line in lines {
+        if line == expected {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_lower_hex_64(value: str) -> bool {
+    if value.len() != 64u64 {
+        return false
+    }
+    let n: u64 = value.len()
+    for i in 0..n {
+        let b: u8 = value.byte(i)
+        let digit: bool = b >= 48u8 && b <= 57u8
+        let lower: bool = b >= 97u8 && b <= 102u8
+        if !digit && !lower {
+            return false
+        }
+    }
+    true
+}
+
+test "renders_aria2_conf_with_and_without_session_and_extra_options" {
+    let cfg: Config = test_config()
+    cfg.aria2_max_concurrent_downloads = 4u64
+    cfg.aria2_connections_per_download = 6u64
+    cfg.torrent_seed_minutes = 12u64
+    cfg.aria2_extra_options = [
+        "max-tries=5",
+        "",
+        "   ",
+        "user-agent=Sangria/1.0",
+    ]
+    let secret: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let without: str = render_aria2_config(cfg, "/downloads", secret, false)
+    let expected_without: str =
+        expected_aria2_conf(7265u16, secret, 4u64, 6u64, 12u64, false)
+    let expected_without_extra: str = expected_without
+    expected_without_extra.push("max-tries=5\n")
+    expected_without_extra.push("user-agent=Sangria/1.0\n")
+    assert without == expected_without_extra
+    assert !has_line(without, "input-file=/data/aria2.session")
+
+    let with: str = render_aria2_config(cfg, "/downloads", secret, true)
+    let expected_with: str =
+        expected_aria2_conf(7265u16, secret, 4u64, 6u64, 12u64, true)
+    let expected_with_extra: str = expected_with
+    expected_with_extra.push("max-tries=5\n")
+    expected_with_extra.push("user-agent=Sangria/1.0\n")
+    assert with == expected_with_extra
+    assert has_line(with, "input-file=/data/aria2.session")
+}
+
+test "version_check_accepts_1_36_plus_and_rejects_older_or_malformed" {
+    assert aria2_version_supported("1.37.0")
+    assert aria2_version_supported("1.36.0")
+    assert aria2_version_supported("2.0.0")
+    assert aria2_version_supported("1.36")
+    assert !aria2_version_supported("1.35.9")
+    assert !aria2_version_supported("")
+    assert !aria2_version_supported("abc")
+    assert !aria2_version_supported("1.36.x")
+    assert !aria2_version_supported("1.36.0.1")
+    assert !aria2_version_supported("v1.37.0")
+}
+
+test "startup_writes_0600_conf_rotates_secret_and_becomes_running" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("old-secret")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            let initial: EngineInfo = Supervisor.state()
+            assert initial.state == "starting"
+            assert initial.version.is_none()
+
+            let t0: EngineInfo = Supervisor.tick(0u64)
+            assert t0.state == "starting"
+            assert t0.version.is_none()
+            assert fake_proc_spawn_count(proc_state) == 1u64
+            let .Some(spawn0) = fake_proc_last_spawn(proc_state) else {
+                assert false
+                return
+            }
+            assert spawn0.aria2_path == "aria2c"
+            assert spawn0.conf_path == "/data/aria2.conf"
+            assert spawn0.parent_pid == 1u32
+
+            let secret: str = std.sync.Shared.with_mutex<str, str>(
+                secret_box,
+                |mut current: str| -> str { current.clone() },
+            )
+            assert secret != "old-secret"
+            assert is_lower_hex_64(secret)
+            assert std.sys.Fs.exists("/data/aria2.conf")?
+            assert !std.sys.Fs.exists("/data/aria2.conf.tmp")?
+            let conf: str = std.sys.Fs.read_text("/data/aria2.conf")?
+            assert conf.contains("rpc-secret=$secret\n")
+            assert conf.contains("save-session=/data/aria2.session\n")
+            assert !conf.contains("input-file=")
+
+            let t1: EngineInfo = Supervisor.tick(100u64)
+            assert t1.state == "running"
+            assert t1.version == .Some("1.37.0")
+            assert Supervisor.state().state == "running"
+        }
+    }
+}
+
+test "unexpected_exit_triggers_restarting_and_exponential_backoff_1s_to_30s" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            let s0: EngineInfo = Supervisor.tick(0u64)
+            assert s0.state == "starting"
+            let s1: EngineInfo = Supervisor.tick(0u64)
+            assert s1.state == "running"
+            assert fake_proc_spawn_count(proc_state) == 1u64
+
+            // New children die before becoming ready so the backoff sequence is
+            // driven by readiness failures after the initial crash.
+            fake_proc_set_new_child_alive(proc_state, false)
+            fake_proc_set_child_alive(proc_state, 1u64, false)
+            let crash: EngineInfo = Supervisor.tick(1000u64)
+            assert crash.state == "restarting"
+            assert crash.version.is_none()
+            assert fake_proc_spawn_count(proc_state) == 1u64
+
+            // 1 s
+            assert Supervisor.tick(1999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 1u64
+            assert Supervisor.tick(2000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 2u64
+            assert Supervisor.tick(2000u64).state == "restarting"
+
+            // 2 s
+            assert fake_proc_spawn_count(proc_state) == 2u64
+            assert Supervisor.tick(3999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 2u64
+            assert Supervisor.tick(4000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 3u64
+            assert Supervisor.tick(4000u64).state == "restarting"
+
+            // 4 s
+            assert Supervisor.tick(7999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 3u64
+            assert Supervisor.tick(8000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 4u64
+            assert Supervisor.tick(8000u64).state == "restarting"
+
+            // 8 s
+            assert Supervisor.tick(15999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 4u64
+            assert Supervisor.tick(16000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 5u64
+            assert Supervisor.tick(16000u64).state == "restarting"
+
+            // 16 s
+            assert Supervisor.tick(31999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 5u64
+            assert Supervisor.tick(32000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 6u64
+            assert Supervisor.tick(32000u64).state == "restarting"
+
+            // 30 s (capped)
+            assert Supervisor.tick(61999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 6u64
+            assert Supervisor.tick(62000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 7u64
+            assert Supervisor.tick(62000u64).state == "restarting"
+
+            // 30 s (still capped)
+            assert Supervisor.tick(91999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 7u64
+            assert Supervisor.tick(92000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 8u64
+            fake_proc_set_child_alive(proc_state, 8u64, true)
+            let recovered: EngineInfo = Supervisor.tick(92000u64)
+            assert recovered.state == "running"
+            assert recovered.version == .Some("1.37.0")
+
+            // Backoff resets to 1 s after a successful run.
+            fake_proc_set_child_alive(proc_state, 8u64, false)
+            assert Supervisor.tick(100000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 8u64
+            assert Supervisor.tick(100999u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 8u64
+            assert Supervisor.tick(101000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 9u64
+        }
+    }
+}
+
+test "old_aria2_version_transitions_to_unavailable" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+    fake_aria2_set_version(aria2_state, "1.35.0")
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            let old: EngineInfo = Supervisor.tick(100u64)
+            assert old.state == "unavailable"
+            assert old.version == .Some("1.35.0")
+            assert fake_proc_kill_count(proc_state) == 1u64
+            let killed: Vec<u64> = fake_proc_killed_handles(proc_state)
+            assert killed.get_cloned(0u64) == .Some(1u64)
+            assert !fake_proc_child_alive(proc_state, 1u64)
+
+            let later: EngineInfo = Supervisor.tick(1_000_000u64)
+            assert later.state == "unavailable"
+            assert later.version == .Some("1.35.0")
+            assert fake_proc_spawn_count(proc_state) == 1u64
+        }
+    }
+}
+
+test "clean_stop_saves_session_shuts_down_and_kills_stuck_child" {
+    let cfg: Config = test_config()
+
+    // Clean exit: save session, shut down, wait up to 5 s, no kill.
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            assert Supervisor.tick(0u64).state == "running"
+            fake_proc_set_wait_exit_result(proc_state, true)
+            Supervisor.stop()
+            assert fake_aria2_calls(aria2_state).len() == 3u64
+            let calls: Vec<str> = fake_aria2_calls(aria2_state)
+            assert calls.get_cloned(1u64) == .Some("save_session")
+            assert calls.get_cloned(2u64) == .Some("shutdown")
+            assert fake_proc_wait_exit_count(proc_state) == 1u64
+            assert fake_proc_last_wait_timeout_ms(proc_state) == 5000u64
+            assert fake_proc_kill_count(proc_state) == 0u64
+            assert !fake_proc_child_alive(proc_state, 1u64)
+            Supervisor.stop()
+            assert fake_proc_wait_exit_count(proc_state) == 1u64
+            assert fake_proc_kill_count(proc_state) == 0u64
+        }
+    }
+
+    // Stuck child: wait times out, then kill. Aria2 errors are ignored.
+    let secret_box2: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box2.release_mutex()
+    let aria2_state2 = fake_aria2_new()
+    let aria2_layer2 = aria2_state2.share()
+    defer aria2_state2.release_mutex()
+    defer aria2_layer2.release_mutex()
+    let proc_state2 = fake_proc_new()
+    let proc_layer2 = proc_state2.share()
+    defer proc_state2.release_mutex()
+    defer proc_layer2.release_mutex()
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer2), Aria2Proc.Fake(proc_layer2), Supervisor.Process(cfg, "/downloads", secret_box2) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            assert Supervisor.tick(0u64).state == "running"
+            fake_proc_set_wait_exit_result(proc_state2, false)
+            fake_aria2_set_unavailable(aria2_state2, true)
+            Supervisor.stop()
+            assert fake_proc_wait_exit_count(proc_state2) == 1u64
+            assert fake_proc_last_wait_timeout_ms(proc_state2) == 5000u64
+            assert fake_proc_kill_count(proc_state2) == 1u64
+            let killed: Vec<u64> = fake_proc_killed_handles(proc_state2)
+            assert killed.get_cloned(0u64) == .Some(1u64)
+            assert !fake_proc_child_alive(proc_state2, 1u64)
+        }
+    }
+}
+
+test "spawn_not_found_becomes_unavailable_and_retries_after_30s" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+    fake_proc_set_spawn_fail(proc_state, "not_found")
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            let missing: EngineInfo = Supervisor.tick(0u64)
+            assert missing.state == "unavailable"
+            assert missing.version.is_none()
+            assert fake_proc_spawn_attempts(proc_state) == 1u64
+            assert fake_proc_spawn_count(proc_state) == 0u64
+            assert Supervisor.tick(29999u64).state == "unavailable"
+            assert fake_proc_spawn_attempts(proc_state) == 1u64
+            assert Supervisor.tick(30000u64).state == "unavailable"
+            assert fake_proc_spawn_attempts(proc_state) == 2u64
+            assert fake_proc_spawn_count(proc_state) == 0u64
+
+            fake_proc_set_spawn_fail(proc_state, "")
+            let back: EngineInfo = Supervisor.tick(60000u64)
+            assert back.state == "starting"
+            assert fake_proc_spawn_attempts(proc_state) == 3u64
+            assert fake_proc_spawn_count(proc_state) == 1u64
+            let running: EngineInfo = Supervisor.tick(60000u64)
+            assert running.state == "running"
+            assert running.version == .Some("1.37.0")
+        }
+    }
+}
+
+test "readiness_timeout_kills_child_and_restarts" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+    fake_aria2_set_unavailable(aria2_state, true)
+
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            assert Supervisor.tick(100u64).state == "starting"
+            assert Supervisor.tick(9999u64).state == "starting"
+            assert fake_proc_kill_count(proc_state) == 0u64
+            let timeout: EngineInfo = Supervisor.tick(10000u64)
+            assert timeout.state == "restarting"
+            assert fake_proc_kill_count(proc_state) == 1u64
+
+            fake_aria2_set_unavailable(aria2_state, false)
+            assert Supervisor.tick(11000u64).state == "restarting"
+            assert fake_proc_spawn_count(proc_state) == 2u64
+            let running: EngineInfo = Supervisor.tick(11000u64)
+            assert running.state == "running"
+            assert running.version == .Some("1.37.0")
+        }
+    }
+}
