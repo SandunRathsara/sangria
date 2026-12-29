@@ -1,0 +1,52 @@
+# Changelog
+
+All notable changes to Sangria are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - 2026-12-29
+
+Initial release.
+
+### Added
+
+- Blood daemon (`sangria serve`, `sangria version`, `sangria doctor`) pinned
+  to the Blood `0.0.26` toolchain, listening on loopback only and serving the
+  static web app and API from one port with SPA fallback.
+- `aria2c` supervision: loopback RPC with a per-start random secret passed via
+  a `0600` configuration file, `--stop-with-process`, clean session save and
+  shutdown, automatic restart with 1 s–30 s back-off, and session/crash
+  recovery of unfinished downloads.
+- HTTP, HTTPS, FTP, SFTP and magnet link validation and metadata preview
+  without writing target files; probes show name, size, kind, host and magnet
+  file lists, with cancel, retry and 30-minute expiry.
+- Full download lifecycle: preview then start, live progress over server-pushed
+  SSE events with polling fallback, pause, resume, retry, remove with optional
+  safe file deletion, bulk pause/resume/clear-finished, filters, search, detail
+  view, and persistent history.
+- Named download locations with absolute host paths, icons, default location,
+  reordering, and a host folder browser with breadcrumbs, shortcuts, hidden
+  toggle, new folder and typed-path entry.
+- Svelte 5 + Vite + TypeScript PWA: responsive layout, dark-first and light
+  themes, installable manifest and icons derived from `assets/icon.svg`,
+  service worker app-shell caching (never caching `/api/*`), update prompt,
+  clipboard link detection, batch paste, Android share target, and Settings
+  with versions, engine state, theme and per-browser install guidance.
+- Web Push completion and failure notifications with VAPID and RFC 8291 payload
+  encryption, per-device subscriptions, test notifications, automatic pruning
+  of gone subscriptions, non-blocking sender, and `push.enabled = false` to
+  disable the feature.
+- Security hardening: Host and Origin checks, strict same-origin CSP and
+  security headers, 256 KiB body limit, safe state-file writes with `0600`
+  secrets, and trap-free handling of external input.
+- POSIX `sh` installer and updater (`install.sh`) with SHA-256 verification,
+  aria2 provisioning, systemd user unit with linger / launchd LaunchAgent setup,
+  non-destructive `tailscale serve` HTTPS publishing, and `--uninstall` /
+  `--purge`.
+- Release packaging (`scripts/build-release.sh`) for Linux x86_64, Linux arm64
+  and macOS arm64 with `SHA256SUMS.txt`.
+- Automated gates (`scripts/check.sh`), end-to-end harness (`scripts/e2e.sh`),
+  contract fixtures, and CI/release workflows.
+
+[0.1.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.1.0
