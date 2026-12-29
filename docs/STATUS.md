@@ -2,8 +2,8 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 7 almost complete (9/10 done; T-47 running) + **T-29 (O) COMPLETE** (entire Blood daemon T-10..T-29 built and live-verified against real `aria2c 1.37.0` + real `web/dist`!). 33/33 workers passed first try. Running: T-47 (Wave 7) and T-60 (Wave 9 harness). Next: T-48 -> T-52 (O), then Wave 9 (T-61, T-62, T-63, T-64) and Wave 10.
-- **Next action:** Wait for T-47 to complete, verify/merge T-47, wire `<DownloadDetail />` & `<Settings />` into `App.svelte`, dispatch T-48 (`PreviewCard` + `LocationChips`), verify T-60, then run T-52 (O) web polish gate and push Wave 8 boundary.
+- **Current wave:** **Wave 7 COMPLETE (10/10)** + **T-29 (O) COMPLETE**! 34/34 workers passed on the first attempt! Now executing Wave 8 (**T-48** -> **T-52 [O]**) alongside Wave 9 (**T-60** running).
+- **Next action:** Verify and merge T-48 & T-60, run T-52 (O) web polish gate (full Playwright + axe + screenshot comparison), push Wave 8 boundary, then execute Wave 9 (T-61, T-62, T-63, T-64) and Wave 10.
 - **Wave 6 summary:**
   - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
   - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
@@ -74,8 +74,8 @@
 | T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
 | T-45 | Downloads list | W | high | done | t3/downloads-list-route-bulk-actions | `4920a04` | `verify-task T-45 PASS; Playwright 9 passed (grouping, actions, filters/search/empty, bulk, 2000-entry paging); svelte-check 0 err; vitest 97 passed; bundle 62.2/300 KiB; check all OK` |
 | T-46 | Detail and remove | W | high | done | t3/download-detail-remove-confirm | `323f5da` | `verify-task T-46 PASS; CopyRow, DetailRows, FileList (prefix strip + 200-row paging), RemoveDownloadDialog (unfinished/completed/0B-failed defaults), DownloadDetail; 17 new tests; check all OK` |
-| T-47 | Add dialog and link input | W | max | in_progress | — | — | — |
-| T-48 | Previews and start | W | max | pending | — | — | — |
+| T-47 | Add dialog and link input | W | max | done | t3/add-dialog-clipboard-fab-share | `fdead8c` | `verify-task T-47 PASS; Playwright 13 passed (AT-5 batch/invalid/cancel-on-close, AT-6 clipboard granted+denied, 51-line limit, /share, FAB); vitest 162 passed; wired Detail+Settings into App.svelte; check all OK` |
+| T-48 | Previews and start | W | max | in_progress | — | — | — |
 | T-49 | Folder browser and locations | W | high | done | t3/t49-folder-browser-locations | `2d42d73` | `verify-task T-49 PASS; svelte-check 0 err; eslint/prettier ok; vitest 116 passed (IconPicker, FolderBrowser, LocationForm, Locations CRUD/reorder/delete/errors); wired into App.svelte` |
 | T-50 | Settings and notifications UI | W | high | done | t3/settings-page-push-ui | `b9e2a6a` | `verify-task T-50 PASS; push.ts + Settings.svelte (disabled/iOS/unsupported/denied/waiting/subscribed/error, install guides, theme, storage link, About); 9 new tests; check all OK` |
 | T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |

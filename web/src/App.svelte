@@ -8,30 +8,20 @@
   import ToastRegion from './components/ToastRegion.svelte';
   import UpdatePrompt from './components/UpdatePrompt.svelte';
   import DevComponents from './routes/DevComponents.svelte';
+  import DownloadDetail from './routes/DownloadDetail.svelte';
   import Downloads from './routes/Downloads.svelte';
   import Locations from './routes/Locations.svelte';
+  import Settings from './routes/Settings.svelte';
   import Share from './routes/Share.svelte';
   import { eventsClient } from './lib/api/events';
-  import type { Download } from './lib/api/types';
-  import { formatBytes } from './lib/format';
   import { initPwa } from './lib/pwa';
   import { router } from './lib/router.svelte';
   import type { FilterKind } from './lib/router.svelte';
   import { t } from './lib/strings';
-  import type { StringKey } from './lib/strings';
   import { connectionStore } from './lib/stores/connection.svelte';
   import { downloadsStore } from './lib/stores/downloads.svelte';
   import { serverStore } from './lib/stores/server.svelte';
   import { toastsStore } from './lib/stores/toasts.svelte';
-
-  const STATUS_KEYS: Record<Download['status'], StringKey> = {
-    queued: 'status.queued',
-    preparing: 'status.preparing',
-    downloading: 'status.downloading',
-    paused: 'status.paused',
-    completed: 'status.completed',
-    failed: 'status.failed',
-  };
 
   const route = $derived(router.route);
   const isDevComponents = $derived(route.name === 'dev-components');
@@ -42,17 +32,19 @@
   const filter = $derived(
     route.name === 'downloads' || route.name === 'detail' ? route.filter : 'all',
   );
+  const hostName = $derived(serverStore.info?.host_name ?? '');
 
   let sharePrefill = $state('');
   let shareFlow = $state(false);
+  let isWidePanel = $state(
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(min-width: 1100px)').matches
+      : false,
+  );
 
-  const detailDownload = $derived.by(() => {
-    if (!detailRoute) return null;
-    return downloadsStore.items.find((item) => item.id === detailRoute.id) ?? null;
-  });
-
-  function statusLabel(status: Download['status']): string {
-    return t(STATUS_KEYS[status]);
+  function closeDetail(): void {
+    const suffix = filter !== 'all' ? `?filter=${filter}` : '';
+    router.navigate(`/${suffix}`);
   }
 
   function navigate(path: string): void {
@@ -108,9 +100,21 @@
       eventsStarted = true;
       stopPwa = initPwa({ onNavigate: navigate });
     }
+    const mq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(min-width: 1100px)')
+        : null;
+    const onMqChange = (event: MediaQueryListEvent) => {
+      isWidePanel = event.matches;
+    };
+    if (mq) {
+      isWidePanel = mq.matches;
+      mq.addEventListener('change', onMqChange);
+    }
     document.addEventListener('click', handleDocumentClick);
     return () => {
       document.removeEventListener('click', handleDocumentClick);
+      if (mq) mq.removeEventListener('change', onMqChange);
       if (stopPwa) stopPwa();
       if (eventsStarted) eventsClient.stop();
     };
@@ -213,26 +217,19 @@
               <Icon name="close" />
             </a>
           </div>
-          {#if !downloadsStore.hasLoaded}
-            <p class="page__intro">{t('common.loading')}</p>
-          {:else if detailDownload}
-            <p class="shell-detail__name">{detailDownload.name}</p>
-            <p class="page__intro">
-              {statusLabel(detailDownload.status)}
-              {#if detailDownload.total_bytes !== null}
-                · {t('progress.bytes', {
-                  done: formatBytes(detailDownload.completed_bytes),
-                  total: formatBytes(detailDownload.total_bytes),
-                })}
-              {:else}
-                · {t('progress.bytesUnknown', {
-                  done: formatBytes(detailDownload.completed_bytes),
-                })}
-              {/if}
-            </p>
-          {:else}
-            <p class="page__intro">{t('detail.goneTitle')}</p>
-            <p class="page__intro">{t('detail.goneBody')}</p>
+          {#if detailRoute}
+            {#if !downloadsStore.hasLoaded}
+              <p class="page__intro">{t('common.loading')}</p>
+            {:else}
+              <DownloadDetail
+                downloadId={detailRoute.id}
+                isPanel={isWidePanel}
+                disabled={connectionStore.isStale}
+                {hostName}
+                onClose={closeDetail}
+                onRemoved={closeDetail}
+              />
+            {/if}
           {/if}
         </aside>
       </div>
@@ -252,16 +249,7 @@
       </main>
     {:else if route.name === 'settings'}
       <main class="page page--reading" id="main-content">
-        {#if serverStore.info}
-          <p class="page__intro">
-            {t('settings.daemonVersion')}
-            {serverStore.info.version}
-            · {t('settings.host')}
-            {serverStore.info.host_name}
-          </p>
-        {:else}
-          <p class="page__intro">{t('common.loading')}</p>
-        {/if}
+        <Settings onNavigate={navigate} />
       </main>
     {:else}
       {@render listContent('main-content', null)}
@@ -305,12 +293,6 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     margin-bottom: var(--space-4);
-  }
-  .shell-detail__name {
-    font-size: var(--text-lg);
-    line-height: var(--leading-lg);
-    font-weight: var(--weight-semibold);
-    overflow-wrap: anywhere;
   }
   .split__detail-header {
     display: none;
