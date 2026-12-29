@@ -29,7 +29,7 @@
 |---|---|---|---|---|---|---|---|
 | T-00 | Scaffold | O | — | done | main | `b92a7b1` | `ok: check; ok: 0 lint findings; passed=2; built sangria; svelte-check 0 errors; vitest 1 passed; budget 11.1/300 KiB; shellcheck ok; check all OK; hello server served /api/health & /index.html & SIGTERM exit 0` |
 | T-01 | Spike A: server pattern | O | — | done | main | `9917bcb` | `ok: check; ok: 0 lint findings; passed=1 (TestServer); built spike-server; live test: HTTP 403 bad Host, GET/POST JSON, SPA no-cache + security headers, 2 concurrent SSE clients received snapshot + 1s tick frames, SIGTERM SERVER_EXIT=0` |
-| T-02 | Spike B: aria2 link | W | max | in_progress | — | — | — |
+| T-02 | Spike B: aria2 link | W | max | done | t3/spike-aria2-rpc-link | `55da3f4` | `verify-task T-02 PASS; ok: check; ok: 0 lint findings; passed=3 (Client.Stub + malformed nums + kill_stuck_child); aria2 1.37.0 dry-run sample.bin 4096 B + multicall + clean shutdown; check all OK` |
 | T-03 | Spike C: background lane | W | max | done | t3/background-worker-lane-spike | `fa2342c` | `verify-task T-03 PASS; ok: check; ok: 0 lint findings; passed=2; POST /jobs 202 in 2.23 ms; GET /ping while 5s job in flight 0.70 ms; job done http_status=200 body_len=10; SIGTERM exit 0; check all OK` |
 | T-04 | Spike D: Web Push cryptography | W* | max | done | t3/spike-web-push-crypto | `aa6b2bd` | `verify-task T-04 PASS; ok: check; ok: 0 lint findings; passed=4 (RFC 8291 Appendix A byte-for-byte + VAPID ES256 + DER/raw + keygen); check all OK` |
 | T-05 | Spike E: magnet flow | W | high | in_progress | — | — | — |
