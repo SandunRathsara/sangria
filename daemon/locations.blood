@@ -1,0 +1,459 @@
+namespace sangria
+
+// Saved download locations and the folder-browser service (LOC-1..LOC-7,
+// SEC-5, api-contract §2.4 and §3.4).
+
+priv fn loc_bad_name_error() -> SangriaError {
+    sangria_error(422u16, "bad_name", "The name is not valid.")
+}
+
+priv fn loc_bad_icon_error() -> SangriaError {
+    sangria_error(422u16, "bad_icon", "Unknown location icon.")
+}
+
+priv fn loc_name_taken_error() -> SangriaError {
+    sangria_error(409u16, "name_taken", "Another location already uses this name.")
+}
+
+priv fn loc_not_found_error() -> SangriaError {
+    sangria_error(404u16, "location_not_found", "Location not found.")
+}
+
+priv fn loc_last_error() -> SangriaError {
+    sangria_error(409u16, "last_location", "The last remaining location cannot be deleted.")
+}
+
+priv fn loc_bad_order_error() -> SangriaError {
+    sangria_error(422u16, "bad_order", "Order must list every location ID exactly once.")
+}
+
+priv fn loc_bad_request_error() -> SangriaError {
+    sangria_error(400u16, "bad_request", "Invalid request.")
+}
+
+priv fn loc_dir_unavailable_error(path: str) -> SangriaError {
+    sangria_error(422u16, "dir_unavailable", "The folder $path is not writable.")
+}
+
+pub fn is_valid_location_icon(icon: str) -> bool {
+    icon == "folder"
+        || icon == "download"
+        || icon == "film"
+        || icon == "tv"
+        || icon == "music"
+        || icon == "image"
+        || icon == "book"
+        || icon == "document"
+        || icon == "package"
+        || icon == "game"
+        || icon == "archive"
+        || icon == "drive"
+}
+
+pub fn is_valid_location_name(name: str) -> bool {
+    let trimmed: str = name.trim()
+    let count: u64 = 0u64
+    for c: u32 in trimmed.chars() {
+        let _ = c
+        count = count + 1u64
+    }
+    count >= 1u64 && count <= 40u64
+}
+
+priv fn normalized_location_name(raw: str) -> str {
+    raw.trim().clone()
+}
+
+priv fn loc_name_taken(
+    locations: Vec<StoredLocation>,
+    name: str,
+    except_id: u64,
+) -> bool {
+    for loc in locations {
+        let include: bool = if except_id == 0u64 {
+            true
+        } else {
+            loc.id != except_id
+        }
+        if include && std.text.eq_fold(loc.name, name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn loc_find_index(locations: Vec<StoredLocation>, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    for loc in locations {
+        if loc.id == id {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn loc_id_exists(locations: Vec<StoredLocation>, id: u64) -> bool {
+    for loc in locations {
+        if loc.id == id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn loc_id_position(ids: Vec<u64>, id: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    for item in ids {
+        if item == id {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn loc_build_list(file: LocationsFile) -> Vec<Location> needs { std.sys.Fs } {
+    let stored: Vec<StoredLocation> = file.locations.clone()
+    stored.sort_by(|a: StoredLocation, b: StoredLocation| -> Ordering {
+        match std.Ord.cmp(a.position, b.position) {
+            .Equal => std.Ord.cmp(a.id, b.id),
+            other => other,
+        }
+    })
+    let out: Vec<Location> = Vec.new<Location>()
+    for loc in stored {
+        out.push(Location {
+            id: loc.id,
+            name: loc.name.clone(),
+            path: loc.path.clone(),
+            icon: loc.icon.clone(),
+            is_default: loc.is_default,
+            position: loc.position,
+            available: is_dir_writable(loc.path),
+        })
+    }
+    out
+}
+
+priv fn loc_load_or_bootstrap(
+    default_dir: str,
+) -> LocationsFile needs { Store, std.sys.Fs } fails { SangriaError } {
+    let file: LocationsFile = Store.load_locations()?
+    if !file.locations.is_empty() {
+        return file
+    }
+    let made: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(default_dir)
+    match made {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    let canon_res: Result<str, SangriaError> = try canonicalize_existing_dir(default_dir)
+    let canon: str = match canon_res {
+        .Ok(v) => v,
+        .Err(_) => default_dir.clone(),
+    }
+    let locations: Vec<StoredLocation> = Vec.new<StoredLocation>()
+    locations.push(StoredLocation {
+        id: 1u64,
+        name: "Downloads",
+        path: canon,
+        icon: "download",
+        is_default: true,
+        position: 0u64,
+    })
+    let fresh: LocationsFile = LocationsFile {
+        schema: SCHEMA_VERSION,
+        next_id: 2u64,
+        locations,
+    }
+    Store.save_locations(fresh)?
+    fresh
+}
+
+priv fn loc_validate_directory_path(
+    raw: str,
+) -> str needs { std.sys.Fs } fails { SangriaError } {
+    let canon_res: Result<str, SangriaError> = try canonicalize_existing_dir(raw)
+    let canonical: str = match canon_res {
+        .Ok(v) => v,
+        .Err(_) => fail loc_dir_unavailable_error(raw),
+    }
+    if !is_dir_writable(canonical) {
+        fail loc_dir_unavailable_error(canonical)
+    }
+    canonical
+}
+
+pub layer Locations.Live(
+    home_dir: str,
+    default_dir: str,
+    user_name: str,
+): Locations needs { Store, Events, std.sys.Fs } {
+    fn list() -> Vec<Location> fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        loc_build_list(file)
+    }
+
+    fn create(req: CreateLocationRequest) -> Location fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        if !is_valid_location_name(req.name) {
+            fail loc_bad_name_error()
+        }
+        let name: str = normalized_location_name(req.name)
+        if loc_name_taken(file.locations, name, 0u64) {
+            fail loc_name_taken_error()
+        }
+        if !is_valid_location_icon(req.icon) {
+            fail loc_bad_icon_error()
+        }
+        let canonical_path: str = loc_validate_directory_path(req.path)?
+        let id: u64 = next_location_id(mut file)
+        let position: u64 = file.locations.len()
+        if req.is_default {
+            for item in mut file.locations {
+                item.is_default = false
+            }
+        }
+        let created: StoredLocation = StoredLocation {
+            id,
+            name: name.clone(),
+            path: canonical_path.clone(),
+            icon: req.icon.clone(),
+            is_default: req.is_default,
+            position,
+        }
+        file.locations.push(created)
+        Store.save_locations(file)?
+        let snapshot: Vec<Location> = loc_build_list(file)
+        Events.publish(SseEvent.Locations(snapshot.clone()))
+        let available: bool = is_dir_writable(canonical_path)
+        Location {
+            id,
+            name,
+            path: canonical_path,
+            icon: req.icon.clone(),
+            is_default: req.is_default,
+            position,
+            available,
+        }
+    }
+
+    fn update(id: u64, req: UpdateLocationRequest) -> Location fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        let idx_opt: Option<u64> = loc_find_index(file.locations, id)
+        let idx: u64 = match idx_opt {
+            .Some(v) => v,
+            .None => fail loc_not_found_error(),
+        }
+        let old_opt: Option<StoredLocation> = file.locations.get_cloned(idx)
+        let old: StoredLocation = match old_opt {
+            .Some(v) => v,
+            .None => fail loc_not_found_error(),
+        }
+
+        let new_name: Option<str> = match req.name {
+            .Some(raw) => {
+                if !is_valid_location_name(raw) {
+                    fail loc_bad_name_error()
+                }
+                let nm: str = normalized_location_name(raw)
+                if loc_name_taken(file.locations, nm, id) {
+                    fail loc_name_taken_error()
+                }
+                .Some(nm)
+            },
+            .None => .None,
+        }
+        let new_icon: Option<str> = match req.icon {
+            .Some(ic) => {
+                if !is_valid_location_icon(ic) {
+                    fail loc_bad_icon_error()
+                }
+                .Some(ic.clone())
+            },
+            .None => .None,
+        }
+        let new_path: Option<str> = match req.path {
+            .Some(raw_path) => .Some(loc_validate_directory_path(raw_path)?),
+            .None => .None,
+        }
+        let make_default: bool = match req.is_default {
+            .Some(flag) => {
+                if !flag {
+                    fail loc_bad_request_error()
+                }
+                true
+            },
+            .None => false,
+        }
+
+        let final_name: str = match new_name {
+            .Some(v) => v,
+            .None => old.name.clone(),
+        }
+        let final_icon: str = match new_icon {
+            .Some(v) => v,
+            .None => old.icon.clone(),
+        }
+        let final_path: str = match new_path {
+            .Some(v) => v,
+            .None => old.path.clone(),
+        }
+        let final_default: bool = if make_default { true } else { old.is_default }
+        let final_position: u64 = old.position
+
+        for item in mut file.locations {
+            if item.id == id {
+                item.name = final_name.clone()
+                item.icon = final_icon.clone()
+                item.path = final_path.clone()
+            }
+        }
+        if make_default {
+            for item in mut file.locations {
+                item.is_default = item.id == id
+            }
+        }
+        Store.save_locations(file)?
+        let snapshot: Vec<Location> = loc_build_list(file)
+        Events.publish(SseEvent.Locations(snapshot.clone()))
+        let available: bool = is_dir_writable(final_path)
+        Location {
+            id,
+            name: final_name,
+            path: final_path,
+            icon: final_icon,
+            is_default: final_default,
+            position: final_position,
+            available,
+        }
+    }
+
+    fn delete(id: u64) fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        let idx_opt: Option<u64> = loc_find_index(file.locations, id)
+        let idx: u64 = match idx_opt {
+            .Some(v) => v,
+            .None => fail loc_not_found_error(),
+        }
+        if file.locations.len() <= 1u64 {
+            fail loc_last_error()
+        }
+        let removed_res: Result<StoredLocation, std.NotFound> =
+            try std.Vec.remove(mut file.locations, idx)
+        let removed: StoredLocation = match removed_res {
+            .Ok(v) => v,
+            .Err(_) => fail loc_not_found_error(),
+        }
+        let was_default: bool = removed.is_default
+        file.locations.sort_by(|a: StoredLocation, b: StoredLocation| -> Ordering {
+            match std.Ord.cmp(a.position, b.position) {
+                .Equal => std.Ord.cmp(a.id, b.id),
+                other => other,
+            }
+        })
+        let pos: u64 = 0u64
+        for item in mut file.locations {
+            item.position = pos
+            if was_default {
+                item.is_default = pos == 0u64
+            }
+            pos = pos + 1u64
+        }
+        Store.save_locations(file)?
+        let snapshot: Vec<Location> = loc_build_list(file)
+        Events.publish(SseEvent.Locations(snapshot.clone()))
+    }
+
+    fn reorder(ids: Vec<u64>) -> Vec<Location> fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        if ids.len() != file.locations.len() {
+            fail loc_bad_order_error()
+        }
+        let seen: Set<u64> = Set.new<u64>()
+        for id in ids {
+            if seen.contains(id) {
+                fail loc_bad_order_error()
+            }
+            if !loc_id_exists(file.locations, id) {
+                fail loc_bad_order_error()
+            }
+            seen.insert(id)
+        }
+        for item in mut file.locations {
+            match loc_id_position(ids, item.id) {
+                .Some(p) => item.position = p,
+                .None => fail loc_bad_order_error(),
+            }
+        }
+        Store.save_locations(file)?
+        let snapshot: Vec<Location> = loc_build_list(file)
+        Events.publish(SseEvent.Locations(snapshot.clone()))
+        snapshot
+    }
+
+    fn fs_list(path: Option<str>, show_hidden: bool) -> FsListResponse fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        fs_list_dir(path, show_hidden, home_dir, file.locations, user_name)?
+    }
+
+    fn mkdir(parent: str, name: str) -> MkdirResponse fails { SangriaError } {
+        fs_mkdir_single(parent, name)?
+    }
+
+    fn resolve(location_id: Option<u64>, dir: Option<str>) -> ResolvedDir fails { SangriaError } {
+        let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
+        match location_id {
+            .Some(lid) => {
+                let idx_opt: Option<u64> = loc_find_index(file.locations, lid)
+                let idx: u64 = match idx_opt {
+                    .Some(v) => v,
+                    .None => fail loc_not_found_error(),
+                }
+                let loc_opt: Option<StoredLocation> = file.locations.get_cloned(idx)
+                let loc: StoredLocation = match loc_opt {
+                    .Some(v) => v,
+                    .None => fail loc_not_found_error(),
+                }
+                if !is_dir_writable(loc.path) {
+                    fail loc_dir_unavailable_error(loc.path)
+                }
+                ResolvedDir {
+                    dir: loc.path.clone(),
+                    location_id: .Some(loc.id),
+                    location_name: loc.name.clone(),
+                }
+            },
+            .None => {
+                match dir {
+                    .Some(d) => {
+                        let canon_res: Result<str, SangriaError> = try canonicalize_existing_dir(d)
+                        let canonical: str = match canon_res {
+                            .Ok(v) => v,
+                            .Err(_) => fail loc_dir_unavailable_error(d),
+                        }
+                        if !is_dir_writable(canonical) {
+                            fail loc_dir_unavailable_error(canonical)
+                        }
+                        let location_name: str = if canonical == "/" {
+                            "/"
+                        } else {
+                            let base_res: Result<str, std.NotFound> = try std.path.file_name(canonical)
+                            match base_res {
+                                .Ok(v) => if v.is_empty() { canonical.clone() } else { v },
+                                .Err(_) => canonical.clone(),
+                            }
+                        }
+                        ResolvedDir {
+                            dir: canonical,
+                            location_id: .None,
+                            location_name,
+                        }
+                    },
+                    .None => fail loc_bad_request_error(),
+                }
+            },
+        }
+    }
+}
