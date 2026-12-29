@@ -2,13 +2,16 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 4 Pilot complete & PASSED (T-11, T-12, T-40 all merged first try); widening parallelism 3 -> 5 and launching Wave 5 (T-10, T-13, T-14, T-22, T-41, then T-42).
-- **Next action:** Verify and merge Wave 5 (T-10, T-13, T-14, T-22, T-41, T-42), then proceed to Wave 6 (T-15, T-16, T-19, T-21, T-23..T-27, T-43, T-44).
-- **Wave 4 Pilot review (§9.6):**
-  - T-12 (Blood Store): ~5 min, 1st attempt, 0 lint findings, 0 invented APIs, 7/7 MemFs tests passed.
-  - T-11 (Blood Links): ~6 min, 1st attempt, 0 lint findings, 0 invented APIs, 70+5 fixture vectors + 600-input fuzz passed.
-  - T-40 (Web Tokens & 15 base components): ~14 min, 1st attempt, 35/35 tests, 43.9/300 KiB gzip, 0 inline styles/scripts, visual check of `/dev/components` matches `docs/design/screens/components.*`.
-  - **Pilot decision:** Keep task sizing and brief format; widen parallelism to 5 workers; added Vitest browser resolve condition to `web/vite.config.ts` and kept `src/tokens.css` in `web/.prettierignore`.
+- **Current wave:** Wave 5 complete & PASSED (T-10, T-13, T-14, T-22, T-41, T-42 all merged on first try; 13/13 workers passed first attempt). Now executing Wave 6 (5 parallel workers: T-15, T-16, T-19, T-21, T-43; next up: T-23..T-27, T-44).
+- **Next action:** Verify and merge Wave 6 workers (with full W* line-by-line review + adversarial tests on T-15, T-21, T-26, T-27), dispatch remaining Wave 6 tasks, then proceed to Wave 7.
+- **Wave 5 summary:**
+  - T-10 (`5fc4e50`): `daemon/paths.blood`, `daemon/config.blood` (strict TOML, XDG/env overrides, 0700 dirs).
+  - T-13 (`54bb0a8`): `daemon/aria2_map.blood`, `daemon/aria2_rpc.blood` (`Aria2.Rpc`, multicall, error mapping, secret redaction).
+  - T-14 (`efba38f`): `daemon/aria2_fake.blood` (scriptable `Aria2.Fake` mirroring T-05 magnet behavior).
+  - T-22 (`2e2e7e7`, W*): `daemon/api_guard.blood`, `daemon/api_static.blood` + orchestrator hardening (bare `/api`, traversal check, adversarial tests).
+  - T-41 (`5c3a0d2`): Web links, formatters, typed API client, SSE/polling fallback, 7 Svelte 5 rune stores (50/50 Vitest passing).
+  - T-42 (`91e751f`): Dependency-free `web/mock/server.mjs` + `web/mock/verify-mock.mjs` (all endpoints, fixtures, SSE live ticks, scenarios).
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 38 daemon tests (0 lint), 50 web tests (0 svelte-check/eslint/prettier errors, 43.9/300 KiB gzip), `shellcheck` clean.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -65,8 +68,8 @@
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
-| T-42 | Mock daemon | W | high | in_progress | — | — | — |
-| T-43 | App shell | W | high | pending | — | — | — |
+| T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
+| T-43 | App shell | W | high | in_progress | — | — | — |
 | T-44 | Download card and progress bar | W | max | pending | — | — | — |
 | T-45 | Downloads list | W | high | pending | — | — | — |
 | T-46 | Detail and remove | W | high | pending | — | — | — |
