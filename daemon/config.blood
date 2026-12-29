@@ -1,0 +1,267 @@
+namespace sangria
+
+// config.toml loading with defaults, strict unknown-key checks and range
+// validation (api-contract §8; DMN-6, INS-3).
+
+pub fn default_config() -> Config {
+    Config {
+        server_port: 7264u16,
+        server_allowed_hosts: Vec.new<str>(),
+        aria2_path: "aria2c",
+        aria2_rpc_port: 7265u16,
+        aria2_max_concurrent_downloads: 3u64,
+        aria2_connections_per_download: 8u64,
+        aria2_extra_options: Vec.new<str>(),
+        downloads_default_dir: "~/Downloads",
+        downloads_history_limit: 2000u64,
+        torrent_seed_minutes: 0u64,
+        push_enabled: true,
+        push_contact: "https://github.com/SandunRathsara/sangria",
+        config_path: "",
+        data_dir: "",
+        web_dir: "",
+        home_dir: "",
+    }
+}
+
+priv fn config_error(message: str) -> SangriaError {
+    sangria_error(400u16, "bad_config", message)
+}
+
+priv fn unknown_key(dotted: str) -> SangriaError {
+    config_error("unknown config key: $dotted")
+}
+
+priv fn invalid_value(dotted: str, reason: str) -> SangriaError {
+    config_error("invalid config value for $dotted: $reason")
+}
+
+priv fn as_int(dotted: str, value: toml.Value) -> i64 fails { SangriaError } {
+    if value is toml.Value.Int { v: n } {
+        n
+    } else {
+        fail invalid_value(dotted, "must be an integer")
+    }
+}
+
+priv fn int_in_range(
+    dotted: str,
+    value: toml.Value,
+    lo: i64,
+    hi: i64,
+    range_text: str,
+) -> i64 fails { SangriaError } {
+    let n: i64 = as_int(dotted, value)?
+    if n < lo || n > hi {
+        fail invalid_value(dotted, "must be $range_text")
+    }
+    n
+}
+
+priv fn string_array(dotted: str, value: toml.Value) -> Vec<str> fails { SangriaError } {
+    if value is toml.Value.Array { items } {
+        let out: Vec<str> = Vec.with_capacity<str>(items.len())
+        for item in items {
+            if item is toml.Value.Str { v: s } {
+                out.push(s.clone())
+            } else {
+                fail invalid_value(dotted, "must be an array of strings")
+            }
+        }
+        out
+    } else {
+        fail invalid_value(dotted, "must be an array of strings")
+    }
+}
+
+priv fn apply_section(
+    mut cfg: Config,
+    section: str,
+    value: toml.Value,
+    home_dir: str,
+) fails { SangriaError } {
+    let entries: Vec<toml.Entry> = match value {
+        toml.Value.Table { entries } => entries,
+        _ => fail invalid_value(section, "must be a table"),
+    }
+    for entry in entries {
+        let dotted: str = "$section.${entry.key}"
+        if section == "server" {
+            if entry.key == "port" {
+                let n: i64 = int_in_range(dotted, entry.value, 1i64, 65535i64, "1..65535")?
+                cfg.server_port = n.to_u16()
+            } else if entry.key == "allowed_hosts" {
+                cfg.server_allowed_hosts = string_array(dotted, entry.value)?
+            } else {
+                fail unknown_key(dotted)
+            }
+        } else if section == "aria2" {
+            if entry.key == "path" {
+                if entry.value is toml.Value.Str { v: s } {
+                    if s.is_empty() {
+                        fail invalid_value(dotted, "must be non-empty")
+                    }
+                    cfg.aria2_path = s.clone()
+                } else {
+                    fail invalid_value(dotted, "must be a string")
+                }
+            } else if entry.key == "rpc_port" {
+                let n: i64 = int_in_range(dotted, entry.value, 1i64, 65535i64, "1..65535")?
+                cfg.aria2_rpc_port = n.to_u16()
+            } else if entry.key == "max_concurrent_downloads" {
+                let n: i64 = int_in_range(dotted, entry.value, 1i64, 20i64, "1..20")?
+                cfg.aria2_max_concurrent_downloads = n.to_u64()
+            } else if entry.key == "connections_per_download" {
+                let n: i64 = int_in_range(dotted, entry.value, 1i64, 16i64, "1..16")?
+                cfg.aria2_connections_per_download = n.to_u64()
+            } else if entry.key == "extra_options" {
+                cfg.aria2_extra_options = string_array(dotted, entry.value)?
+            } else {
+                fail unknown_key(dotted)
+            }
+        } else if section == "downloads" {
+            if entry.key == "default_dir" {
+                if entry.value is toml.Value.Str { v: s } {
+                    cfg.downloads_default_dir = expand_tilde(s, home_dir)
+                } else {
+                    fail invalid_value(dotted, "must be a string")
+                }
+            } else if entry.key == "history_limit" {
+                let n: i64 = int_in_range(dotted, entry.value, 100i64, 100000i64, "100..100000")?
+                cfg.downloads_history_limit = n.to_u64()
+            } else {
+                fail unknown_key(dotted)
+            }
+        } else if section == "torrent" {
+            if entry.key == "seed_minutes" {
+                let n: i64 = as_int(dotted, entry.value)?
+                if n < 0i64 {
+                    fail invalid_value(dotted, "must be >= 0")
+                }
+                cfg.torrent_seed_minutes = n.to_u64()
+            } else {
+                fail unknown_key(dotted)
+            }
+        } else if section == "push" {
+            if entry.key == "enabled" {
+                if entry.value is toml.Value.Bool { v: b } {
+                    cfg.push_enabled = b
+                } else {
+                    fail invalid_value(dotted, "must be a boolean")
+                }
+            } else if entry.key == "contact" {
+                if entry.value is toml.Value.Str { v: s } {
+                    if !s.starts_with("https:") && !s.starts_with("mailto:") {
+                        fail invalid_value(dotted, "must start with https: or mailto:")
+                    }
+                    cfg.push_contact = s.clone()
+                } else {
+                    fail invalid_value(dotted, "must be a string")
+                }
+            } else {
+                fail unknown_key(dotted)
+            }
+        } else {
+            fail unknown_key(section)
+        }
+    }
+}
+
+pub fn parse_config_toml(text: str, home_dir: str) -> Config fails { SangriaError } {
+    let parsed: toml.Value = toml.parse(text) catch {
+        toml.Error { line, col, offset, msg } => {
+            fail config_error(
+                "invalid config syntax at line $line, column $col (byte $offset): $msg",
+            )
+        },
+    }
+    let cfg: Config = default_config()
+    cfg.downloads_default_dir = expand_tilde("~/Downloads", home_dir)
+    let entries: Vec<toml.Entry> = match parsed {
+        toml.Value.Table { entries } => entries,
+        _ => fail config_error("invalid config: top-level must be a table"),
+    }
+    for entry in entries {
+        if entry.key == "server"
+            || entry.key == "aria2"
+            || entry.key == "downloads"
+            || entry.key == "torrent"
+            || entry.key == "push"
+        {
+            let section: str = entry.key.clone()
+            apply_section(mut cfg, section, entry.value, home_dir)?
+        } else {
+            fail config_error("unknown config key: ${entry.key}")
+        }
+    }
+    if cfg.server_port == cfg.aria2_rpc_port {
+        fail config_error(
+            "invalid config value for server.port: must differ from aria2.rpc_port",
+        )
+    }
+    cfg
+}
+
+pub fn load_config() -> Config
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { SangriaError } {
+    let paths: ResolvedPaths = resolve_paths()
+    let present: bool = std.sys.Fs.exists(paths.config_path) catch {
+        err => fail config_error("cannot access config file ${paths.config_path}: $err"),
+    }
+    let cfg: Config = if present {
+        let raw: str = std.sys.Fs.read_text(paths.config_path) catch {
+            std.sys.IoError { .. } => {
+                fail config_error("cannot read config file ${paths.config_path}")
+            },
+            std.Malformed { .. } => {
+                fail config_error("config file ${paths.config_path} is not valid UTF-8")
+            },
+        }
+        parse_config_toml(raw, paths.home_dir)?
+    } else {
+        let defaults: Config = default_config()
+        defaults.downloads_default_dir = expand_tilde("~/Downloads", paths.home_dir)
+        defaults
+    }
+    cfg.server_port = apply_port_override(cfg.server_port)?
+    if cfg.server_port == cfg.aria2_rpc_port {
+        fail config_error(
+            "invalid config value for SANGRIA_PORT: must differ from aria2.rpc_port",
+        )
+    }
+    cfg.config_path = paths.config_path.clone()
+    cfg.data_dir = paths.data_dir.clone()
+    cfg.web_dir = paths.web_dir.clone()
+    cfg.home_dir = paths.home_dir.clone()
+    ensure_secure_data_dir(cfg.data_dir)?
+    cfg
+}
+
+priv fn apply_port_override(current: u16) -> Result<u16, SangriaError> needs { std.sys.Env } {
+    let raw: Option<str> = std.sys.Env.var_non_empty("SANGRIA_PORT")
+    match raw {
+        .Some(text) => {
+            let trimmed: str = text.trim()
+            let port: u64 = std.num.parse_u64(trimmed) catch {
+                std.Malformed { .. } => {
+                    return .Err(config_error(
+                        "invalid config value for SANGRIA_PORT: must be 1..65535",
+                    ))
+                },
+                std.Overflow { .. } => {
+                    return .Err(config_error(
+                        "invalid config value for SANGRIA_PORT: must be 1..65535",
+                    ))
+                },
+            }
+            if port < 1u64 || port > 65535u64 {
+                return .Err(config_error(
+                    "invalid config value for SANGRIA_PORT: must be 1..65535",
+                ))
+            }
+            .Ok(port.to_u16())
+        },
+        .None => .Ok(current),
+    }
+}

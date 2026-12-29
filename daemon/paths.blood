@@ -1,0 +1,116 @@
+namespace sangria
+
+// Resolved filesystem paths, environment overrides and secure data directory
+// creation (api-contract §8, §10; INS-3, SEC-7).
+
+@derive(std.Eq, std.Show)
+pub struct ResolvedPaths {
+    pub home_dir: str,
+    pub config_path: str,
+    pub data_dir: str,
+    pub web_dir: str,
+}
+
+priv fn path_error(msg: str) -> SangriaError {
+    sangria_error(500u16, "internal", msg)
+}
+
+pub fn expand_tilde(path: str, home_dir: str) -> str {
+    if path == "~" {
+        return home_dir.clone()
+    }
+    if path.starts_with("~/") {
+        let rest: str = path[2u64..].clone()
+        return std.path.join(home_dir, rest)
+    }
+    path.clone()
+}
+
+priv fn env_value(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}
+
+pub fn resolve_paths() -> ResolvedPaths needs { std.sys.Env, std.sys.Process } {
+    let home_dir: str = match env_value("HOME") {
+        .Some(v) => v,
+        .None => "/tmp",
+    }
+
+    let config_path: str = match env_value("SANGRIA_CONFIG") {
+        .Some(v) => expand_tilde(v, home_dir),
+        .None => match env_value("XDG_CONFIG_HOME") {
+            .Some(xdg) => std.path.join(xdg, "sangria/config.toml"),
+            .None => std.path.join(home_dir, ".config/sangria/config.toml"),
+        },
+    }
+
+    let data_dir: str = match env_value("SANGRIA_DATA_DIR") {
+        .Some(v) => expand_tilde(v, home_dir),
+        .None => match env_value("XDG_DATA_HOME") {
+            .Some(xdg) => std.path.join(xdg, "sangria/data"),
+            .None => std.path.join(home_dir, ".local/share/sangria/data"),
+        },
+    }
+
+    let web_dir: str = match env_value("SANGRIA_WEB_DIR") {
+        .Some(v) => expand_tilde(v, home_dir),
+        .None => {
+            let self_path: Option<str> = try {
+                .Some(std.sys.Process.self_path()?)
+            } catch {
+                std.sys.IoError { .. } => .None,
+            }
+            match self_path {
+                .Some(sp) => match std.path.parent_view(sp) {
+                    .Some(base) => {
+                        if base.is_empty() {
+                            "./web"
+                        } else {
+                            std.path.join(base, "web")
+                        }
+                    },
+                    .None => "./web",
+                },
+                .None => "./web",
+            }
+        },
+    }
+
+    ResolvedPaths { home_dir, config_path, data_dir, web_dir }
+}
+
+priv fn ensure_dir(path: str) -> Result<(), SangriaError> needs { std.sys.Fs } {
+    let present: bool = std.sys.Fs.exists(path) catch {
+        err => return .Err(path_error("cannot access directory $path: $err")),
+    }
+    if present {
+        return .Ok(())
+    }
+    match std.path.parent_view(path) {
+        .Some(parent) => {
+            let parent_path: str = parent.to_owned()
+            if !parent_path.is_empty() {
+                let made_parents: Result<(), std.sys.IoError> =
+                    try std.sys.Fs.make_dir_all(parent_path)
+                match made_parents {
+                    .Ok(()) => (),
+                    .Err(err) => {
+                        return .Err(path_error("cannot create directory $parent_path: $err"))
+                    },
+                }
+            }
+        },
+        .None => (),
+    }
+    let created: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(path, 0o700u32)
+    match created {
+        .Ok(()) => .Ok(()),
+        .Err(err) => .Err(path_error("cannot create directory $path: $err")),
+    }
+}
+
+pub fn ensure_secure_data_dir(data_dir: str) needs { std.sys.Fs } fails { SangriaError } {
+    ensure_dir(data_dir)?
+    let probe: str = std.path.join(data_dir, "probe")
+    ensure_dir(probe)?
+}
