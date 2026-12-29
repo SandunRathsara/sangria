@@ -1,17 +1,33 @@
+<script lang="ts" module>
+  let addDialogId = 0;
+</script>
+
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { ApiError, createProbes, deleteProbe } from '../lib/api/client';
+  import {
+    ApiError,
+    createLocation,
+    createProbes,
+    deleteProbe,
+    retryProbe,
+    startDownload,
+  } from '../lib/api/client';
   import type { RejectedLink } from '../lib/api/types';
   import { readClipboardLinks, readClipboardRaw, type ClipboardReadResult } from '../lib/clipboard';
   import { parseLinkBatch } from '../lib/links';
   import { t } from '../lib/strings';
+  import { downloadsStore } from '../lib/stores/downloads.svelte';
+  import { locationsStore } from '../lib/stores/locations.svelte';
   import { probesStore } from '../lib/stores/probes.svelte';
+  import { serverStore } from '../lib/stores/server.svelte';
   import { toastsStore } from '../lib/stores/toasts.svelte';
   import Button from './Button.svelte';
   import Dialog from './Dialog.svelte';
-  import IconButton from './IconButton.svelte';
+  import FolderBrowser from './FolderBrowser.svelte';
   import InvalidLineList from './InvalidLineList.svelte';
   import LinkInput from './LinkInput.svelte';
+  import LocationChips, { type LocationSelection } from './LocationChips.svelte';
+  import PreviewCard from './PreviewCard.svelte';
 
   interface Props {
     open: boolean;
@@ -29,6 +45,9 @@
     onClose,
   }: Props = $props();
 
+  const instanceId = ++addDialogId;
+  const saveAllLabelId = `add-save-all-${instanceId}`;
+
   let step = $state<'links' | 'preview'>('links');
   let text = $state('');
   let badge = $state<'clipboard' | 'share' | null>(null);
@@ -39,6 +58,20 @@
   let probeIds = $state<number[]>([]);
   let submitting = $state(false);
   let cancelling = $state(false);
+
+  let batchLayout = $state(false);
+  let folderOpen = $state(false);
+  let folderTarget = $state<number | 'shared' | null>(null);
+  let savingLocation = $state(false);
+  let sharedSelection = $state<LocationSelection | null>(null);
+  let overrides = $state<Record<number, LocationSelection>>({});
+  let oneOffDir = $state<string | null>(null);
+  let startErrors = $state<Record<number, string>>({});
+  let nameOverrides = $state<Record<number, string>>({});
+  let startingIds = $state<number[]>([]);
+  let startingAll = $state(false);
+  let retryingIds = $state<number[]>([]);
+  let nowMs = $state(Date.now());
 
   let wasOpen = false;
   let sessionToken = 0;
@@ -54,6 +87,62 @@
       return probe ? [probe] : [];
     }),
   );
+  const readyCount = $derived(activeProbes.filter((probe) => probe.status === 'ready').length);
+  const hasProbingMagnet = $derived(
+    step === 'preview' &&
+      activeProbes.some((probe) => probe.kind === 'magnet' && probe.status === 'probing'),
+  );
+
+  function withoutKey<T>(record: Record<number, T>, key: number): Record<number, T> {
+    if (!(key in record)) return record;
+    const next = { ...record };
+    delete next[key];
+    return next;
+  }
+
+  function resetPreviewState(): void {
+    batchLayout = false;
+    folderOpen = false;
+    folderTarget = null;
+    savingLocation = false;
+    sharedSelection = null;
+    overrides = {};
+    oneOffDir = null;
+    startErrors = {};
+    nameOverrides = {};
+    startingIds = [];
+    startingAll = false;
+    retryingIds = [];
+    nowMs = Date.now();
+  }
+
+  function defaultSelection(): LocationSelection | null {
+    const location =
+      locationsStore.items.find((item) => item.is_default) ?? locationsStore.items[0];
+    return location ? { kind: 'location', locationId: location.id } : null;
+  }
+
+  function effectiveSelection(probeId: number): LocationSelection | null {
+    if (batchLayout) return overrides[probeId] ?? sharedSelection;
+    return sharedSelection;
+  }
+
+  function selectionPath(selection: LocationSelection): string {
+    if (selection.kind === 'dir') return selection.dir;
+    const location = locationsStore.items.find((item) => item.id === selection.locationId);
+    return location?.path ?? '';
+  }
+
+  function mapStartError(error: unknown, selection: LocationSelection): string {
+    const code = error instanceof ApiError ? error.code : '';
+    if (code === 'dir_unavailable') {
+      return t('startError.dir_unavailable', { path: selectionPath(selection) });
+    }
+    if (code === 'probe_not_found') return t('startError.probe_not_found');
+    if (code === 'location_not_found') return t('startError.location_not_found');
+    if (code === 'engine_unavailable') return t('startError.engine_unavailable');
+    return t('startError.unknown');
+  }
 
   async function loadClipboard(token: number): Promise<void> {
     let result: ClipboardReadResult;
@@ -85,6 +174,7 @@
     submitting = false;
     cancelling = false;
     edited = false;
+    resetPreviewState();
     const token = ++sessionToken;
     const initial = initialText ?? '';
     if (initial !== '') {
@@ -128,6 +218,7 @@
     if (cancelling) return;
     sessionToken += 1;
     if (probeIds.length === 0) {
+      resetPreviewState();
       onClose();
       return;
     }
@@ -137,6 +228,7 @@
     } finally {
       cancelling = false;
     }
+    resetPreviewState();
     onClose();
   }
 
@@ -148,6 +240,7 @@
     } finally {
       cancelling = false;
     }
+    resetPreviewState();
     step = 'links';
     batchRejected = [];
     serverRejected = [];
@@ -157,6 +250,9 @@
   async function handleCancelProbe(id: number): Promise<void> {
     probeIds = probeIds.filter((value) => value !== id);
     probesStore.remove(id);
+    overrides = withoutKey(overrides, id);
+    startErrors = withoutKey(startErrors, id);
+    nameOverrides = withoutKey(nameOverrides, id);
     try {
       await deleteProbe(id);
     } catch {
@@ -200,6 +296,9 @@
       for (const probe of response.probes) probesStore.upsert(probe);
       probeIds = response.probes.map((probe) => probe.id);
       batchRejected = response.rejected;
+      resetPreviewState();
+      batchLayout = response.probes.length >= 2;
+      sharedSelection = defaultSelection();
       step = 'preview';
     } catch (error) {
       if (error instanceof ApiError && error.code === 'too_many_links') {
@@ -209,6 +308,162 @@
       }
     } finally {
       submitting = false;
+    }
+  }
+
+  function handleSharedSelect(next: LocationSelection): void {
+    sharedSelection = next;
+    startErrors = {};
+  }
+
+  function handlePreviewSelect(probeId: number, next: LocationSelection): void {
+    if (batchLayout) {
+      overrides = { ...overrides, [probeId]: next };
+      startErrors = withoutKey(startErrors, probeId);
+    } else {
+      sharedSelection = next;
+      startErrors = {};
+    }
+  }
+
+  function handleNameChange(probeId: number, overrideName: string | null): void {
+    if (overrideName === null) {
+      nameOverrides = withoutKey(nameOverrides, probeId);
+    } else {
+      nameOverrides = { ...nameOverrides, [probeId]: overrideName };
+    }
+  }
+
+  function openOther(target: number | 'shared'): void {
+    folderTarget = target;
+    folderOpen = true;
+  }
+
+  function exitFolderBrowser(): void {
+    folderOpen = false;
+    folderTarget = null;
+  }
+
+  function applySelection(target: number | 'shared' | null, next: LocationSelection): void {
+    if (target === 'shared' || target === null || !batchLayout) {
+      sharedSelection = next;
+      startErrors = {};
+    } else {
+      overrides = { ...overrides, [target]: next };
+      startErrors = withoutKey(startErrors, target);
+    }
+  }
+
+  async function handleFolderPick(dir: string, saveAsName?: string): Promise<void> {
+    if (savingLocation) return;
+    const target = folderTarget;
+    if (saveAsName !== undefined && saveAsName !== null) {
+      savingLocation = true;
+      try {
+        const created = await createLocation({
+          name: saveAsName,
+          path: dir,
+          icon: 'folder',
+          is_default: false,
+        });
+        locationsStore.replaceAll([
+          ...locationsStore.items.filter((item) => item.id !== created.id),
+          created,
+        ]);
+        applySelection(target, { kind: 'location', locationId: created.id });
+        toastsStore.push({
+          tone: 'success',
+          title: t('toast.locationSaved', { name: created.name }),
+        });
+        folderOpen = false;
+        folderTarget = null;
+      } catch (error) {
+        const code = error instanceof ApiError ? error.code : '';
+        let title = t('toast.actionFailed');
+        if (code === 'name_taken') title = t('loc.errNameTaken');
+        else if (code === 'bad_name') title = t('loc.errNameEmpty');
+        else if (code === 'dir_unavailable') title = t('loc.errFolderUnavailable');
+        toastsStore.push({ tone: 'danger', title });
+      } finally {
+        savingLocation = false;
+      }
+      return;
+    }
+    oneOffDir = dir;
+    applySelection(target, { kind: 'dir', dir });
+    folderOpen = false;
+    folderTarget = null;
+  }
+
+  async function performStart(probeId: number, overrideName: string | null): Promise<boolean> {
+    if (startingIds.includes(probeId)) return false;
+    const probe = probesStore.items.find((item) => item.id === probeId);
+    if (!probe) return false;
+    const selection = effectiveSelection(probeId);
+    if (!selection) {
+      startErrors = { ...startErrors, [probeId]: t('startError.unknown') };
+      return false;
+    }
+    startErrors = withoutKey(startErrors, probeId);
+    startingIds = [...startingIds, probeId];
+    let started = false;
+    try {
+      const download = await startDownload({
+        probe_id: probeId,
+        location_id: selection.kind === 'location' ? selection.locationId : null,
+        dir: selection.kind === 'dir' ? selection.dir : null,
+        name: probe.kind === 'magnet' ? null : overrideName,
+      });
+      downloadsStore.upsert(download);
+      probeIds = probeIds.filter((id) => id !== probeId);
+      probesStore.remove(probeId);
+      overrides = withoutKey(overrides, probeId);
+      startErrors = withoutKey(startErrors, probeId);
+      nameOverrides = withoutKey(nameOverrides, probeId);
+      started = true;
+    } catch (error) {
+      startErrors = { ...startErrors, [probeId]: mapStartError(error, selection) };
+    } finally {
+      startingIds = startingIds.filter((id) => id !== probeId);
+    }
+    return started;
+  }
+
+  async function handleStart(probeId: number, overrideName: string | null): Promise<void> {
+    if (startingAll || startingIds.includes(probeId)) return;
+    const started = await performStart(probeId, overrideName);
+    if (started && probeIds.length === 0) await handleClose();
+  }
+
+  async function handleStartAll(): Promise<void> {
+    if (startingAll || startingIds.length > 0) return;
+    const ids = activeProbes.filter((probe) => probe.status === 'ready').map((probe) => probe.id);
+    if (ids.length === 0) return;
+    startingAll = true;
+    try {
+      for (const id of ids) {
+        if (!probeIds.includes(id)) continue;
+        const probe = probesStore.items.find((item) => item.id === id);
+        if (!probe || probe.status !== 'ready') continue;
+        await performStart(id, nameOverrides[id] ?? null);
+      }
+    } finally {
+      startingAll = false;
+    }
+    if (probeIds.length === 0) await handleClose();
+  }
+
+  async function handleRetry(probeId: number): Promise<void> {
+    if (retryingIds.includes(probeId)) return;
+    retryingIds = [...retryingIds, probeId];
+    try {
+      const updated = await retryProbe(probeId);
+      probesStore.upsert(updated);
+      startErrors = withoutKey(startErrors, probeId);
+    } catch {
+      toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+    } finally {
+      retryingIds = retryingIds.filter((id) => id !== probeId);
     }
   }
 
@@ -222,8 +477,18 @@
       untrack(() => {
         sessionToken += 1;
         void cancelRemaining();
+        resetPreviewState();
       });
     }
+  });
+
+  $effect(() => {
+    if (!hasProbingMagnet) return;
+    nowMs = Date.now();
+    const handle = setInterval(() => {
+      nowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(handle);
   });
 
   onDestroy(() => {
@@ -244,14 +509,32 @@
   </Button>
 {/snippet}
 
+{#snippet previewFooter()}
+  <p class="dialog__footer-text" role="status">
+    {t('add.readyCount', { ready: readyCount, total: activeProbes.length })}
+  </p>
+  <Button
+    variant="primary"
+    busy={startingAll}
+    disabled={readyCount === 0 || startingAll || startingIds.length > 0}
+    onclick={() => void handleStartAll()}
+  >
+    {t('add.startAll')}
+  </Button>
+{/snippet}
+
 <Dialog
   {open}
-  size="md"
-  title={step === 'links' ? t('add.title') : t('add.previewTitle')}
-  onback={step === 'preview' ? () => void handleBack() : undefined}
+  size={folderOpen ? 'lg' : 'md'}
+  title={folderOpen ? t('folder.title') : step === 'links' ? t('add.title') : t('add.previewTitle')}
+  onback={folderOpen ? exitFolderBrowser : step === 'preview' ? () => void handleBack() : undefined}
   onclose={() => void handleClose()}
-  backdropClosable={step === 'links' && text.trim() === ''}
-  footer={step === 'links' ? linksFooter : undefined}
+  backdropClosable={!folderOpen && step === 'links' && text.trim() === ''}
+  footer={step === 'links'
+    ? linksFooter
+    : step === 'preview' && batchLayout && !folderOpen
+      ? previewFooter
+      : undefined}
 >
   {#if step === 'links'}
     <LinkInput
@@ -266,23 +549,53 @@
       onPasteClick={handlePasteClick}
       onSubmit={() => void handleSubmit()}
     />
+  {:else if folderOpen}
+    <FolderBrowser
+      embedded
+      mode="one-off"
+      startPath={serverStore.info?.home_dir ?? ''}
+      disabled={savingLocation}
+      onpick={(dir, saveAsName) => void handleFolderPick(dir, saveAsName)}
+      onback={exitFolderBrowser}
+      onclose={() => void handleClose()}
+    />
   {:else}
     <div class="add-preview">
+      {#if batchLayout}
+        <div class="save-to save-to--shared">
+          <span class="save-to__label" id={saveAllLabelId}>{t('add.saveAllTo')}</span>
+          <LocationChips
+            labelId={saveAllLabelId}
+            locations={locationsStore.items}
+            selected={sharedSelection}
+            {oneOffDir}
+            onSelect={handleSharedSelect}
+            onOther={() => openOther('shared')}
+          />
+        </div>
+      {/if}
       {#if activeProbes.length > 0}
         <ul class="add-preview__list">
           {#each activeProbes as probe (probe.id)}
             <li class="add-preview__probe" data-probe-id={probe.id} data-status={probe.status}>
-              <div class="add-preview__head">
-                <div class="add-preview__text">
-                  <p class="add-preview__name">{probe.name}</p>
-                  <p class="add-preview__status">{probe.kind} · {probe.status}</p>
-                </div>
-                <IconButton
-                  icon="close"
-                  label={t('preview.cancelNamed', { name: probe.name })}
-                  onclick={() => void handleCancelProbe(probe.id)}
-                />
-              </div>
+              <PreviewCard
+                {probe}
+                batchMode={batchLayout}
+                locations={locationsStore.items}
+                selection={batchLayout ? (overrides[probe.id] ?? sharedSelection) : sharedSelection}
+                {oneOffDir}
+                overriddenLocation={batchLayout && overrides[probe.id] !== undefined}
+                starting={startingIds.includes(probe.id)}
+                retrying={retryingIds.includes(probe.id)}
+                startError={startErrors[probe.id] ?? null}
+                {nowMs}
+                onSelectLocation={(next) => handlePreviewSelect(probe.id, next)}
+                onOpenOther={() => openOther(probe.id)}
+                onStart={(overrideName) => void handleStart(probe.id, overrideName)}
+                onNameChange={(overrideName) => handleNameChange(probe.id, overrideName)}
+                onRetry={() => void handleRetry(probe.id)}
+                onCancel={() => void handleCancelProbe(probe.id)}
+              />
             </li>
           {/each}
         </ul>
@@ -304,33 +617,11 @@
   }
   .add-preview__list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-3);
   }
   .add-preview__probe {
-    padding: var(--space-4);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: var(--color-surface-2);
-  }
-  .add-preview__head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-3);
-  }
-  .add-preview__text {
-    flex: 1;
     min-width: 0;
-  }
-  .add-preview__name {
-    font-weight: var(--weight-semibold);
-    line-height: var(--leading-sm);
-    overflow-wrap: anywhere;
-  }
-  .add-preview__status {
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    color: var(--color-text-2);
   }
   .add-preview__skipped {
     display: grid;
@@ -340,5 +631,15 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     font-weight: var(--weight-semibold);
+  }
+  .save-to__label {
+    display: block;
+    margin-bottom: var(--space-2);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-semibold);
+  }
+  .save-to--shared {
+    margin-bottom: var(--space-1);
   }
 </style>
