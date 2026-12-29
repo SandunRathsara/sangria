@@ -1,0 +1,198 @@
+namespace spike_aria2
+
+priv fn body_is_valid_json(raw: str) -> bool {
+    let parsed: Result<std.json.Value, std.json.Bad> = try std.json.Value.parse(raw)
+    parsed.is_ok()
+}
+
+priv fn last_request_text() -> str needs { http.ClientStubCtrl } {
+    let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+    if requests.is_empty() {
+        return ""
+    }
+    let n: u64 = requests.len()
+    let last: http.ClientRequest = match requests.get_cloned(n - 1u64) {
+        .Some(r) => r,
+        .None => return "",
+    }
+    match last.body {
+        http.ClientBody.Json { data } => data,
+        _ => "",
+    }
+}
+
+test "rpc_get_version_and_dry_run_with_stub" {
+    let port: u16 = 19999u16
+    let secret: str =
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        // aria2.getVersion
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(
+            "/jsonrpc",
+            200u16,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"version\":\"1.37.0\"}}",
+        )
+        let version: str = rpc_get_version(port, secret)?
+        assert version == "1.37.0"
+        let raw: str = last_request_text()
+        assert body_is_valid_json(raw)
+        assert raw.contains("\"jsonrpc\":\"2.0\"")
+        assert raw.contains("\"method\":\"aria2.getVersion\"")
+        assert raw.contains("\"params\":[\"token:$secret\"]")
+
+        // aria2.addUri with dry-run and probe dir
+        let url: str = "https://example.test/sample.bin"
+        let probe_dir: str = "/tmp/sangria-probe"
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(
+            "/jsonrpc",
+            200u16,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"gid-dry-1\"}",
+        )
+        let gid: str = rpc_add_uri_dry_run(port, secret, url, probe_dir)?
+        assert gid == "gid-dry-1"
+        let raw_add: str = last_request_text()
+        assert body_is_valid_json(raw_add)
+        assert raw_add.contains("\"method\":\"aria2.addUri\"")
+        assert raw_add.contains("\"$url\"")
+        assert raw_add.contains("\"dry-run\":\"true\"")
+        assert raw_add.contains("\"dir\":\"$probe_dir\"")
+        assert raw_add.contains("\"token:$secret\"")
+
+        // aria2.tellStatus with string totalLength and files[0].path
+        http.ClientStubCtrl.clear_routes()
+        let status_reply: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+        status_reply.push("\"gid\":\"gid-dry-1\",\"status\":\"complete\",")
+        status_reply.push("\"totalLength\":\"4096\",")
+        status_reply.push("\"files\":[{\"path\":\"/tmp/probe/sample.bin\"}]}}")
+        http.ClientStubCtrl.on_post("/jsonrpc", 200u16, status_reply)
+        let st: ProbeStatus = rpc_tell_status(port, secret, gid, "fallback.bin")?
+        assert st.status == "complete"
+        assert st.total_bytes == 4096u64
+        assert st.file_name == "sample.bin"
+        let raw_status: str = last_request_text()
+        assert body_is_valid_json(raw_status)
+        assert raw_status.contains("\"method\":\"aria2.tellStatus\"")
+        assert raw_status.contains("\"gid-dry-1\"")
+
+        // system.multicall: three wrapped result arrays
+        http.ClientStubCtrl.clear_routes()
+        let mc_reply: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":["
+        mc_reply.push("[[{\"gid\":\"gid-dry-1\",\"status\":\"active\"}]],")
+        mc_reply.push("[[]],[[]]]}")
+        http.ClientStubCtrl.on_post("/jsonrpc", 200u16, mc_reply)
+        let mc: MulticallSummary = rpc_multicall(port, secret)?
+        assert mc.active == 1u64
+        assert mc.waiting == 0u64
+        assert mc.stopped == 0u64
+        let raw_mc: str = last_request_text()
+        assert body_is_valid_json(raw_mc)
+        assert raw_mc.contains("\"method\":\"system.multicall\"")
+        assert raw_mc.contains("\"methodName\":\"aria2.tellActive\"")
+        assert raw_mc.contains("\"methodName\":\"aria2.tellWaiting\"")
+        assert raw_mc.contains("\"methodName\":\"aria2.tellStopped\"")
+
+        // aria2.removeDownloadResult
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(
+            "/jsonrpc",
+            200u16,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+        )
+        rpc_remove_download_result(port, secret, gid)?
+        let raw_remove: str = last_request_text()
+        assert body_is_valid_json(raw_remove)
+        assert raw_remove.contains("\"method\":\"aria2.removeDownloadResult\"")
+        assert raw_remove.contains("\"gid-dry-1\"")
+
+        // aria2.shutdown
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(
+            "/jsonrpc",
+            200u16,
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+        )
+        rpc_shutdown(port, secret)?
+        let raw_shutdown: str = last_request_text()
+        assert body_is_valid_json(raw_shutdown)
+        assert raw_shutdown.contains("\"method\":\"aria2.shutdown\"")
+        assert raw_shutdown.contains("\"token:$secret\"")
+
+        assert http.ClientStubCtrl.request_count() == 6u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "rpc_handles_malformed_numbers_without_trapping" {
+    let bad_values: Vec<str> = [
+        "",
+        "   ",
+        "abc",
+        "-1",
+        "4096x",
+        "18446744073709551616",
+    ]
+    for raw in bad_values {
+        let rejected: bool = match try parse_total_length(raw) {
+            .Ok(_) => false,
+            .Err(SpikeError.BadNumber { .. }) => true,
+            .Err(_) => false,
+        }
+        assert rejected
+    }
+    assert parse_total_length("4096")? == 4096u64
+    assert parse_total_length(" 42 ")? == 42u64
+
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        let bad_reply: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+        bad_reply.push("\"gid\":\"g1\",\"status\":\"complete\",")
+        bad_reply.push("\"totalLength\":\"bogus\",")
+        bad_reply.push("\"files\":[{\"path\":\"/tmp/x.bin\"}]}}")
+        http.ClientStubCtrl.on_post("/jsonrpc", 200u16, bad_reply)
+        let outcome: Result<ProbeStatus, SpikeError> =
+            try rpc_tell_status(19999u16, "secret", "g1", "fallback.bin")
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(SpikeError.BadNumber { .. }) => (),
+            .Err(_) => assert false,
+        }
+
+        http.ClientStubCtrl.clear_routes()
+        let empty_reply: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+        empty_reply.push("\"gid\":\"g2\",\"status\":\"complete\",")
+        empty_reply.push("\"totalLength\":\"0\",\"files\":[]}}")
+        http.ClientStubCtrl.on_post("/jsonrpc", 200u16, empty_reply)
+        let st: ProbeStatus =
+            rpc_tell_status(19999u16, "secret", "g2", "fallback.bin")?
+        assert st.total_bytes == 0u64
+        assert st.file_name == "fallback.bin"
+    }
+}
+
+@timeout(ms: 5000)
+test "kill_stuck_child" {
+    provide { std.sys.Host } {
+        let cmd: std.sys.Command = std.sys.command("sleep")
+        std.sys.arg(mut cmd, "30")
+        let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+            stdin: std.sys.StdinMode.Null,
+            stdout: std.sys.Stream.Null,
+            stderr: std.sys.Stream.Null,
+            own_group: true,
+            reset_sigpipe: false,
+            detached: false,
+        }
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, opts)?
+        let pid: u64 = child.pid().to_u64()
+        assert pid != 0u64
+        let timer: std.time.Timer = std.time.Timer.start()
+        let exit: Option<std.sys.Exit> = kill_stuck_process(move child, 2_000_000_000u64)
+        let elapsed_ms: u64 = timer.elapsed_ms()
+        assert elapsed_ms < 3000u64
+        assert exit.is_some()
+        assert !process_alive(pid)
+    }
+}
