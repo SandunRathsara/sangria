@@ -1,0 +1,82 @@
+<!doctype html>
+<!--
+  State:        Every install variant side by side. The app shows only the one that matches the browser
+  Components:   InstallSection
+  Requirements: PWA-4, PWA-6
+  Theme:        press T, or add ?theme=light to the address
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Sangria mockup: install-instructions</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="mockup.css">
+<script src="mockup.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="app-header">
+    <div class="app-header__inner app-header__inner--page">
+      <a class="icon-button" href="#/" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"></use></svg></a>
+      <h1 class="app-header__title">Install app</h1>
+    </div>
+  </header>
+  <main class="page page--reading">
+    <section class="settings-section"><div class="card">
+      <div class="install-steps">
+        <h3 class="install-steps__title">iPhone and iPad (Safari)</h3>
+        <ol>
+          <li class="install-steps__item"><span>Tap the Share button in Safari.</span><svg class="icon" aria-hidden="true"><use href="#i-share"></use></svg></li>
+          <li class="install-steps__item"><span>Choose “Add to Home Screen”.</span><svg class="icon" aria-hidden="true"><use href="#i-add-to-home"></use></svg></li>
+          <li class="install-steps__item"><span>Tap “Add”, then open Sangria from your Home Screen.</span></li>
+        </ol>
+      </div>
+    </div></section>
+    <section class="settings-section"><div class="card">
+      <div class="install-steps">
+        <h3 class="install-steps__title">Android (Chrome)</h3>
+        <ol>
+          <li class="install-steps__item"><span>Open the Chrome menu (three dots).</span><svg class="icon" aria-hidden="true"><use href="#i-more"></use></svg></li>
+          <li class="install-steps__item"><span>Choose “Add to Home screen”, then “Install”.</span><svg class="icon" aria-hidden="true"><use href="#i-add-to-home"></use></svg></li>
+          <li class="install-steps__item"><span>Open Sangria from your home screen.</span></li>
+        </ol>
+      </div>
+    </div></section>
+    <section class="settings-section"><div class="card">
+      <div class="install-steps">
+        <h3 class="install-steps__title">Chrome and Edge on a computer</h3>
+        <ol>
+          <li class="install-steps__item"><span>Click the install icon at the right end of the address bar.</span><svg class="icon" aria-hidden="true"><use href="#i-install"></use></svg></li>
+          <li class="install-steps__item"><span>Click “Install”.</span></li>
+        </ol>
+      </div>
+    </div></section>
+    <section class="settings-section"><div class="card">
+      <div class="install-steps">
+        <h3 class="install-steps__title">Safari on Mac</h3>
+        <ol>
+          <li class="install-steps__item"><span>Open the File menu.</span></li>
+          <li class="install-steps__item"><span>Choose “Add to Dock”, then click “Add”.</span></li>
+        </ol>
+      </div>
+    </div></section>
+    <section class="settings-section"><div class="card">
+      <div class="install-steps">
+        <h3 class="install-steps__title">This browser cannot install apps</h3>
+        <p class="settings-section__lead">Open this address in Chrome, Edge or Safari to install Sangria. Everything else works here too.</p>
+      </div>
+    </div></section>
+  </main>
+</div>
+
+<!-- Icon sprite: only the icons this file uses -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 2v13" /><path d="m16 6-4-4-4 4" /><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" /></symbol>
+  <symbol id="i-add-to-home" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2" /><path d="M8 12h8" /><path d="M12 8v8" /></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1" /><circle cx="12" cy="5" r="1" /><circle cx="12" cy="19" r="1" /></symbol>
+  <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 13V7" /><path d="m15 10-3 3-3-3" /><rect width="20" height="14" x="2" y="3" rx="2" /><path d="M12 17v4" /><path d="M8 21h8" /></symbol>
+</svg>
+</body>
+</html>

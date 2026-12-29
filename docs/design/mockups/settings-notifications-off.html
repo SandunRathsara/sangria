@@ -1,0 +1,79 @@
+<!doctype html>
+<!--
+  State:        Notifications off; install button for browsers that offer the native prompt
+  Components:   SettingsPage, NotificationSettings, ThemeChoice, InstallSection, AboutSection
+  Requirements: PWA-4, PWA-6, NTF-1
+  Theme:        press T, or add ?theme=light to the address
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Sangria mockup: settings-notifications-off</title>
+<link rel="stylesheet" href="../tokens.css">
+<link rel="stylesheet" href="mockup.css">
+<script src="mockup.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="app-header">
+    <div class="app-header__inner app-header__inner--page">
+      <a class="icon-button" href="#/" aria-label="Back"><svg class="icon" aria-hidden="true"><use href="#i-back"></use></svg></a>
+      <h1 class="app-header__title">Settings</h1>
+    </div>
+  </header>
+  <main class="page page--reading">
+    <section class="settings-section" aria-labelledby="s-notify">
+      <h2 class="settings-section__title" id="s-notify">Notifications</h2>
+      <div class="card">
+        <div class="switch-row">
+          <div class="switch-row__text"><span id="notify">Notify this device</span><p class="switch-row__hint" id="notify-hint">Get a message when a download completes or fails, even when the app is closed.</p></div>
+          <button class="switch" type="button" role="switch" aria-checked="false" aria-labelledby="notify" aria-describedby="notify-hint"></button>
+        </div>
+      </div>
+    </section>
+    <section class="settings-section" aria-labelledby="s-install">
+      <h2 class="settings-section__title" id="s-install">Install app</h2>
+      <div class="card">
+        <p class="settings-section__lead">Open Sangria from your home screen or dock, in its own window.</p>
+        <button class="button button--primary button--block-narrow" type="button"><svg class="icon" aria-hidden="true"><use href="#i-install"></use></svg>Install app</button>
+      </div>
+    </section>
+    <section class="settings-section" aria-labelledby="s-look">
+      <h2 class="settings-section__title" id="s-look">Appearance</h2>
+      <div class="segmented" role="radiogroup" aria-label="Theme">
+        <button class="segmented__option" type="button" role="radio" aria-checked="true" tabindex="0"><svg class="icon" aria-hidden="true"><use href="#i-theme-system"></use></svg>System</button>
+        <button class="segmented__option" type="button" role="radio" aria-checked="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-theme-dark"></use></svg>Dark</button>
+        <button class="segmented__option" type="button" role="radio" aria-checked="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-theme-light"></use></svg>Light</button>
+      </div>
+    </section>
+    <section class="settings-section" aria-labelledby="s-storage">
+      <h2 class="settings-section__title" id="s-storage">Storage</h2>
+      <div class="card card--rows"><a class="settings-link" href="#/locations"><svg class="icon" aria-hidden="true"><use href="#i-loc-folder"></use></svg>Download locations<span class="settings-link__value num">4 saved</span><svg class="icon icon--sm" aria-hidden="true"><use href="#i-chevron-right"></use></svg></a></div>
+    </section>
+    <section class="settings-section" aria-labelledby="s-about">
+      <h2 class="settings-section__title" id="s-about">About</h2>
+      <div class="card card--rows">
+        <dl class="rows">
+          <div class="rows__row"><dt class="rows__label">App version</dt><dd class="rows__value">1.0.0</dd></div>
+          <div class="rows__row"><dt class="rows__label">Daemon version</dt><dd class="rows__value">1.0.0</dd></div>
+          <div class="rows__row"><dt class="rows__label">Download engine</dt><dd class="rows__value">aria2 1.37.0 · Running</dd></div>
+          <div class="rows__row"><dt class="rows__label">Host</dt><dd class="rows__value">homeserver</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Icon sprite: only the icons this file uses -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7" /><path d="M19 12H5" /></symbol>
+  <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 13V7" /><path d="m15 10-3 3-3-3" /><rect width="20" height="14" x="2" y="3" rx="2" /><path d="M12 17v4" /><path d="M8 21h8" /></symbol>
+  <symbol id="i-theme-system" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2" /><line x1="8" x2="16" y1="21" y2="21" /><line x1="12" x2="12" y1="17" y2="21" /></symbol>
+  <symbol id="i-theme-dark" viewBox="0 0 24 24"><path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401" /></symbol>
+  <symbol id="i-theme-light" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" /><path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" /></symbol>
+  <symbol id="i-loc-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6" /></symbol>
+</svg>
+</body>
+</html>

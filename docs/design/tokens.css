@@ -1,0 +1,290 @@
+/* ==========================================================================
+   Sangria design tokens. Copy this file into the web app UNCHANGED
+   (suggested path: web/src/styles/tokens.css) and import it once, first.
+
+   Theme selection
+     System : no data-theme attribute on <html>; follows prefers-color-scheme
+     Dark   : <html data-theme="dark">
+     Light  : <html data-theme="light">
+
+   The light palette appears twice (media query + attribute) because
+   light-dark() needs Safari 17.5 and the app must run on Safari 16.4.
+   If you change a light value, change it in BOTH blocks.
+   ========================================================================== */
+
+:root {
+  /* ---------- Theme-independent ---------- */
+
+  /* Typography: system fonts only, zero font bytes */
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", "Noto Sans Mono", Menlo, Consolas, monospace;
+
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-md: 1rem;         /* 16px */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.375rem;     /* 22px */
+  --text-display: 2.75rem; /* 44px */
+
+  --leading-xs: 1rem;        /* 16px */
+  --leading-sm: 1.25rem;     /* 20px */
+  --leading-md: 1.5rem;      /* 24px */
+  --leading-lg: 1.5rem;      /* 24px */
+  --leading-xl: 1.75rem;     /* 28px */
+  --leading-display: 3rem;   /* 48px */
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* Spacing: 4px base */
+  --space-1: 0.25rem;  /*  4px */
+  --space-2: 0.5rem;   /*  8px */
+  --space-3: 0.75rem;  /* 12px */
+  --space-4: 1rem;     /* 16px */
+  --space-5: 1.25rem;  /* 20px */
+  --space-6: 1.5rem;   /* 24px */
+  --space-8: 2rem;     /* 32px */
+  --space-10: 2.5rem;  /* 40px */
+  --space-12: 3rem;    /* 48px */
+  --space-16: 4rem;    /* 64px */
+
+  /* Radii */
+  --radius-sm: 0.5rem;   /*  8px: badges, inner boxes */
+  --radius-md: 0.75rem;  /* 12px: buttons, inputs, tiles */
+  --radius-lg: 1rem;     /* 16px: cards, panels, toasts */
+  --radius-xl: 1.5rem;   /* 24px: dialogs, top corners of sheets */
+  --radius-full: 999px;  /* chips, pills, progress bars */
+
+  /* Sizes */
+  --size-touch: 2.75rem;       /* 44px: minimum interactive height and width */
+  --size-fab: 3.5rem;          /* 56px */
+  --size-header: 3.75rem;      /* 60px, excluding the safe-area inset */
+  --size-tile: 2.5rem;         /* 40px: kind / location icon tile */
+  --size-icon: 1.25rem;        /* 20px: default icon */
+  --size-icon-sm: 1rem;        /* 16px: icon inside a text line */
+  --size-icon-lg: 2rem;        /* 32px: empty states */
+  --size-progress-md: 0.625rem;/* 10px: bar in the list */
+  --size-progress-lg: 1.25rem; /* 20px: bar in the detail view */
+  --size-content: 55rem;       /* 880px: centred column */
+  --size-reading: 40rem;       /* 640px: settings column */
+  --size-panel: 27.5rem;       /* 440px: detail side panel */
+  --size-dialog: 37.5rem;      /* 600px: add dialog, location form */
+  --size-dialog-sm: 27.5rem;   /* 440px: confirmations */
+  --size-dialog-lg: 47.5rem;   /* 760px: folder browser */
+
+  /* Safe areas (0 outside standalone mode; needs viewport-fit=cover) */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+
+  /* Layers */
+  --z-card-action: 1;
+  --z-header: 10;
+  --z-fab: 20;
+  --z-menu: 30;
+  --z-dialog: 40;
+  --z-toast: 50;
+
+  /* Motion */
+  --duration-fast: 120ms;      /* hover, press, focus */
+  --duration-base: 200ms;      /* menus, chips, toasts out */
+  --duration-slow: 320ms;      /* sheets, side panel, completion fill */
+  --duration-progress: 1000ms; /* bar movement between two server updates */
+  --duration-sheen: 2200ms;    /* one sheen pass */
+  --duration-pulse: 1600ms;    /* tip glow, skeleton */
+  --duration-slide: 1800ms;    /* indeterminate segment */
+  --duration-spin: 900ms;      /* spinner turn */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.8, 0.3);
+  --ease-in-out: cubic-bezier(0.6, 0, 0.3, 1);
+  --ease-pop: cubic-bezier(0.3, 1.6, 0.5, 1);
+
+  /* Breakpoints. Custom properties do NOT work inside @media; write the pixel
+     values literally: 640px, 1100px. Listed here for reference only.
+     --bp-wide: 640px;  --bp-panel: 1100px; */
+
+  /* ---------- Dark theme (default) ---------- */
+  color-scheme: dark;
+
+  --color-bg: #140b0f;
+  --color-surface: #1f1318;
+  --color-surface-2: #2a1a21;
+  --color-surface-3: #38232c;
+  --color-border: #402a34;
+  --color-border-strong: #8f6b79;
+
+  --color-text: #f8eef1;
+  --color-text-2: #d3bfc7;
+  --color-text-3: #ad95a0;
+
+  --color-accent: #9e2145;
+  --color-accent-hover: #b32a52;
+  --color-accent-active: #861a39;
+  --color-on-accent: #ffffff;
+  --color-accent-text: #f591ab;
+  --color-accent-soft: #451524;
+  --color-focus: #ffb454;
+
+  --color-success: #63d199;
+  --color-success-soft: #14301f;
+  --color-warning: #f3b95f;
+  --color-warning-soft: #38260c;
+  --color-danger: #ff9a87;
+  --color-danger-soft: #431a12;
+  --color-danger-fill: #c2341b;
+  --color-danger-fill-hover: #a92b15;
+  --color-on-danger: #ffffff;
+  --color-preparing: #c9acf7;
+
+  --color-backdrop: rgb(8 3 5 / 0.72);
+  --color-skeleton: #38232c;
+  --color-skeleton-shine: #4a303b;
+
+  --progress-track: #38232c;
+  --progress-fill: linear-gradient(90deg, #8e1f3f 0%, #c42c56 45%, #ee5a4f 78%, #ffab3d 100%);
+  --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.5) 50%, rgb(255 255 255 / 0) 100%);
+  --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.28) 0%, rgb(255 255 255 / 0) 55%);
+  --progress-tip: radial-gradient(closest-side, rgb(255 178 74 / 0.75) 0%, rgb(255 178 74 / 0) 100%);
+  --progress-fizz: rgb(255 255 255 / 0.32);
+  --progress-paused: #9a7484;
+  --progress-completed: linear-gradient(90deg, #2c9a64 0%, #63d199 100%);
+  --progress-failed: #e0604a;
+  --progress-preparing: linear-gradient(90deg, rgb(201 172 247 / 0) 0%, #a57be8 50%, #c9acf7 100%);
+
+  --gradient-page: radial-gradient(60rem 24rem at 50% -8rem, #3a1220 0%, rgb(58 18 32 / 0) 100%);
+
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.45);
+  --shadow-3: 0 24px 64px rgb(0 0 0 / 0.6);
+  --shadow-accent: 0 8px 24px rgb(158 33 69 / 0.45);
+}
+
+/* ---------- Light theme: system preference, unless Dark is forced ---------- */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
+
+    --color-bg: #fbf5f3;
+    --color-surface: #ffffff;
+    --color-surface-2: #f7eeed;
+    --color-surface-3: #efe1e1;
+    --color-border: #e6d4d6;
+    --color-border-strong: #94747f;
+
+    --color-text: #2b1119;
+    --color-text-2: #573c46;
+    --color-text-3: #715660;
+
+    --color-accent: #8e1f3f;
+    --color-accent-hover: #a5264c;
+    --color-accent-active: #741632;
+    --color-on-accent: #ffffff;
+    --color-accent-text: #8e1f3f;
+    --color-accent-soft: #fbe3e8;
+    --color-focus: #b34700;
+
+    --color-success: #17693f;
+    --color-success-soft: #e0f3e7;
+    --color-warning: #7f4b00;
+    --color-warning-soft: #fdeed2;
+    --color-danger: #ab2a14;
+    --color-danger-soft: #fde6e1;
+    --color-danger-fill: #b8301a;
+    --color-danger-fill-hover: #9a2612;
+    --color-on-danger: #ffffff;
+    --color-preparing: #6a3cab;
+
+    --color-backdrop: rgb(43 17 25 / 0.45);
+    --color-skeleton: #efe1e1;
+    --color-skeleton-shine: #f9f0f0;
+
+    --progress-track: #f0dfe1;
+    --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #dc4537 78%, #c25a00 100%);
+    --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.6) 50%, rgb(255 255 255 / 0) 100%);
+    --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.35) 0%, rgb(255 255 255 / 0) 55%);
+    --progress-tip: radial-gradient(closest-side, rgb(224 122 16 / 0.45) 0%, rgb(224 122 16 / 0) 100%);
+    --progress-fizz: rgb(255 255 255 / 0.4);
+    --progress-paused: #94747f;
+    --progress-completed: linear-gradient(90deg, #17693f 0%, #1f8a55 100%);
+    --progress-failed: #c9402a;
+    --progress-preparing: linear-gradient(90deg, rgb(106 60 171 / 0) 0%, #8a5bd0 50%, #6a3cab 100%);
+
+    --gradient-page: radial-gradient(60rem 24rem at 50% -8rem, #f8d9df 0%, rgb(248 217 223 / 0) 100%);
+
+    --shadow-1: 0 1px 2px rgb(74 24 40 / 0.08);
+    --shadow-2: 0 8px 24px rgb(74 24 40 / 0.14);
+    --shadow-3: 0 24px 64px rgb(74 24 40 / 0.26);
+    --shadow-accent: 0 8px 24px rgb(142 31 63 / 0.3);
+  }
+}
+
+/* ---------- Light theme: forced ---------- */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --color-bg: #fbf5f3;
+  --color-surface: #ffffff;
+  --color-surface-2: #f7eeed;
+  --color-surface-3: #efe1e1;
+  --color-border: #e6d4d6;
+  --color-border-strong: #94747f;
+
+  --color-text: #2b1119;
+  --color-text-2: #573c46;
+  --color-text-3: #715660;
+
+  --color-accent: #8e1f3f;
+  --color-accent-hover: #a5264c;
+  --color-accent-active: #741632;
+  --color-on-accent: #ffffff;
+  --color-accent-text: #8e1f3f;
+  --color-accent-soft: #fbe3e8;
+  --color-focus: #b34700;
+
+  --color-success: #17693f;
+  --color-success-soft: #e0f3e7;
+  --color-warning: #7f4b00;
+  --color-warning-soft: #fdeed2;
+  --color-danger: #ab2a14;
+  --color-danger-soft: #fde6e1;
+  --color-danger-fill: #b8301a;
+  --color-danger-fill-hover: #9a2612;
+  --color-on-danger: #ffffff;
+  --color-preparing: #6a3cab;
+
+  --color-backdrop: rgb(43 17 25 / 0.45);
+  --color-skeleton: #efe1e1;
+  --color-skeleton-shine: #f9f0f0;
+
+  --progress-track: #f0dfe1;
+  --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #dc4537 78%, #c25a00 100%);
+  --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.6) 50%, rgb(255 255 255 / 0) 100%);
+  --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.35) 0%, rgb(255 255 255 / 0) 55%);
+  --progress-tip: radial-gradient(closest-side, rgb(224 122 16 / 0.45) 0%, rgb(224 122 16 / 0) 100%);
+  --progress-fizz: rgb(255 255 255 / 0.4);
+  --progress-paused: #94747f;
+  --progress-completed: linear-gradient(90deg, #17693f 0%, #1f8a55 100%);
+  --progress-failed: #c9402a;
+  --progress-preparing: linear-gradient(90deg, rgb(106 60 171 / 0) 0%, #8a5bd0 50%, #6a3cab 100%);
+
+  --gradient-page: radial-gradient(60rem 24rem at 50% -8rem, #f8d9df 0%, rgb(248 217 223 / 0) 100%);
+
+  --shadow-1: 0 1px 2px rgb(74 24 40 / 0.08);
+  --shadow-2: 0 8px 24px rgb(74 24 40 / 0.14);
+  --shadow-3: 0 24px 64px rgb(74 24 40 / 0.26);
+  --shadow-accent: 0 8px 24px rgb(142 31 63 / 0.3);
+}
+
+/* ---------- Reduced motion: durations collapse; looping animations are
+   switched off in the component CSS (see design-spec.md, section 5) ---------- */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0.01ms;
+    --duration-base: 0.01ms;
+    --duration-slow: 0.01ms;
+    --duration-progress: 0.01ms;
+  }
+}
