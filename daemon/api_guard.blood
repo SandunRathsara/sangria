@@ -1,0 +1,399 @@
+namespace sangria
+
+// Request guard (SEC-2, SEC-3, SEC-10), error envelope (§5.1), and security
+// headers (SEC-9). All parsing is fallible; no operation traps on request data.
+
+pub const MAX_REQUEST_BODY_BYTES: u64 = 262_144u64
+
+pub const SANGRIA_CSP: str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
+pub fn api_error_response(status: u16, code: str, message: str) -> http.Response {
+    http.Response.json(
+        status,
+        ApiErrorEnvelope {
+            error: ApiErrorDetail {
+                code: code.clone(),
+                message: message.clone(),
+            },
+        },
+    )
+}
+
+pub fn sangria_error_response(err: SangriaError) -> http.Response {
+    api_error_response(err.status, err.code, err.message)
+}
+
+priv fn guard_is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn guard_is_ascii_letter(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn guard_is_ascii_alnum(b: u8) -> bool {
+    guard_is_ascii_letter(b) || guard_is_ascii_digit(b)
+}
+
+priv fn guard_all_digits(b: [u8], start: u64, end: u64) -> bool {
+    if start >= end || end > b.len {
+        return false
+    }
+    let i: u64 = start
+    while i < end {
+        if !guard_is_ascii_digit(b[i]) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn guard_slice_opt(s: str, start: u64, end: u64) -> Option<str> {
+    if start > end || end > s.len() {
+        return .None
+    }
+    if !s.is_char_boundary(start) || !s.is_char_boundary(end) {
+        return .None
+    }
+    .Some(s[start..end].clone())
+}
+
+priv fn guard_valid_port(raw: str, start: u64, end: u64) -> bool {
+    let part: str = match guard_slice_opt(raw, start, end) {
+        .Some(p) => p,
+        .None => return false,
+    }
+    let digits: bool = guard_all_digits(raw, start, end)
+    if !digits {
+        return false
+    }
+    try {
+        let port: u64 = std.num.parse_u64(part)?
+        port >= 1u64 && port <= 65535u64
+    } catch {
+        std.Malformed { .. } => false,
+        std.Overflow { .. } => false,
+    }
+}
+
+priv fn guard_valid_hostname(host: str) -> bool {
+    let b: [u8] = host
+    let n: u64 = b.len
+    if n == 0u64 || n > 253u64 {
+        return false
+    }
+    let label_len: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = b[i]
+        if c == 46u8 {
+            if label_len == 0u64 || label_len > 63u64 || b[i - 1u64] == 45u8 {
+                return false
+            }
+            label_len = 0u64
+        } else if guard_is_ascii_alnum(c) || c == 45u8 {
+            if label_len == 0u64 && c == 45u8 {
+                return false
+            }
+            label_len = label_len + 1u64
+        } else {
+            return false
+        }
+        i = i + 1u64
+    }
+    if label_len == 0u64 || label_len > 63u64 {
+        return false
+    }
+    // A label may not end with a hyphen.
+    if b[n - 1u64] == 45u8 {
+        return false
+    }
+    true
+}
+
+priv fn guard_valid_bracketed_ipv6(inner: str) -> bool {
+    let b: [u8] = inner
+    try {
+        let _ = std.sys.Ipv6Addr.parse_bytes(b)?
+        true
+    } catch {
+        std.Malformed { .. } => false,
+    }
+}
+
+/// Validates and normalizes an authority (`host[:port]`, or bracketed IPv6) to
+/// its lowercase host without a port. Returns `None` on any malformed input.
+priv fn guard_normalize_host(raw: str) -> Option<str> {
+    let trimmed: str = raw.trim()
+    let b: [u8] = trimmed
+    let n: u64 = b.len
+    if n == 0u64 {
+        return .None
+    }
+    // Hosts are printable ASCII with no whitespace or control bytes.
+    let i: u64 = 0u64
+    while i < n {
+        let c: u8 = b[i]
+        if c <= 32u8 || c >= 127u8 {
+            return .None
+        }
+        i = i + 1u64
+    }
+
+    if b[0] == 91u8 {
+        // Bracketed IPv6 literal, optional :port after ']'.
+        let close: Option<u64> = .None
+        let j: u64 = 1u64
+        while j < n {
+            if b[j] == 93u8 {
+                close = .Some(j)
+                break
+            }
+            j = j + 1u64
+        }
+        let close_pos: u64 = match close {
+            .Some(p) => p,
+            .None => return .None,
+        }
+        if close_pos <= 1u64 {
+            return .None
+        }
+        if close_pos + 1u64 < n {
+            if b[close_pos + 1u64] != 58u8 {
+                return .None
+            }
+            if !guard_valid_port(trimmed, close_pos + 2u64, n) {
+                return .None
+            }
+        }
+        let inner: str = match guard_slice_opt(trimmed, 1u64, close_pos) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        if !guard_valid_bracketed_ipv6(inner) {
+            return .None
+        }
+        let lower_inner: str = std.text.ascii_lower_str(inner)
+        return .Some("[$lower_inner]")
+    }
+
+    let colon: Option<u64> = .None
+    let k: u64 = 0u64
+    while k < n {
+        if b[k] == 58u8 {
+            colon = .Some(k)
+            break
+        }
+        k = k + 1u64
+    }
+    let host_end: u64 = match colon {
+        .Some(c) => {
+            if !guard_valid_port(trimmed, c + 1u64, n) {
+                return .None
+            }
+            c
+        },
+        .None => n,
+    }
+    if host_end == 0u64 {
+        return .None
+    }
+    let host: str = match guard_slice_opt(trimmed, 0u64, host_end) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let lower: str = std.text.ascii_lower_str(host)
+    if !guard_valid_hostname(lower) {
+        return .None
+    }
+    .Some(lower)
+}
+
+pub fn is_host_allowed(raw_host: str, extra_allowed_hosts: Vec<str>) -> bool {
+    let host: str = match guard_normalize_host(raw_host) {
+        .Some(h) => h,
+        .None => return false,
+    }
+    if host == "127.0.0.1" || host == "localhost" {
+        return true
+    }
+    if host.ends_with(".ts.net") && host.len() > 7u64 {
+        return true
+    }
+    for extra in extra_allowed_hosts {
+        let allowed: Option<str> = guard_normalize_host(extra)
+        if allowed is .Some(a) && a == host {
+            return true
+        }
+    }
+    false
+}
+
+priv fn guard_starts_with_ci(s: str, prefix: str) -> bool {
+    if prefix.len() > s.len() {
+        return false
+    }
+    let p: [u8] = prefix
+    let i: u64 = 0u64
+    while i < p.len {
+        let sb: [u8] = s
+        if std.text.ascii_lower(sb[i]) != std.text.ascii_lower(p[i]) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Parses an `Origin` header value (`http://host[:port]` or
+/// `https://host[:port]`, no path, query, fragment, or userinfo) into its
+/// lowercase host. Returns `None` for `"null"` or any malformed value.
+priv fn guard_origin_host(raw_origin: str) -> Option<str> {
+    let origin: str = raw_origin.trim()
+    let rest_start: u64 = if guard_starts_with_ci(origin, "https://") {
+        8u64
+    } else if guard_starts_with_ci(origin, "http://") {
+        7u64
+    } else {
+        return .None
+    }
+    let authority: str = match guard_slice_opt(origin, rest_start, origin.len()) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    guard_normalize_host(authority)
+}
+
+priv fn guard_media_type_is_json(raw_ct: str) -> bool {
+    let b: [u8] = raw_ct
+    let semi: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < b.len {
+        if b[i] == 59u8 {
+            semi = .Some(i)
+            break
+        }
+        i = i + 1u64
+    }
+    let end: u64 = match semi {
+        .Some(p) => p,
+        .None => raw_ct.len(),
+    }
+    let part: str = match guard_slice_opt(raw_ct, 0u64, end) {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let trimmed: str = part.trim()
+    let lower: str = std.text.ascii_lower_str(trimmed)
+    lower == "application/json"
+}
+
+pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> http.ExchangeHeadVerdict {
+    // SEC-2: require a Host header that matches the allow-list.
+    let raw_host: str = match req.header("host") {
+        .Some(h) => h,
+        .None => {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(403u16, "forbidden_host", "Host header is not allowed."),
+            )
+        },
+    }
+    if !is_host_allowed(raw_host, extra_allowed_hosts) {
+        return http.ExchangeHeadVerdict.Reply(
+            api_error_response(403u16, "forbidden_host", "Host header is not allowed."),
+        )
+    }
+    let request_host: str = match guard_normalize_host(raw_host) {
+        .Some(h) => h,
+        .None => {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(403u16, "forbidden_host", "Host header is not allowed."),
+            )
+        },
+    }
+
+    // SEC-10: reject malformed or oversized declared request bodies.
+    if req.header("content-length") is .Some(raw_len) {
+        let trimmed_len: str = raw_len.trim()
+        let digits: bool = guard_all_digits(trimmed_len, 0u64, trimmed_len.len())
+        if !digits {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(400u16, "bad_request", "Content-Length header is invalid."),
+            )
+        }
+        let parsed_len: u64 = try {
+            std.num.parse_u64(trimmed_len)?
+        } catch {
+            std.Malformed { .. } => {
+                return http.ExchangeHeadVerdict.Reply(
+                    api_error_response(400u16, "bad_request", "Content-Length header is invalid."),
+                )
+            },
+            std.Overflow { .. } => {
+                return http.ExchangeHeadVerdict.Reply(
+                    api_error_response(400u16, "bad_request", "Content-Length header is invalid."),
+                )
+            },
+        }
+        if parsed_len > MAX_REQUEST_BODY_BYTES {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(413u16, "body_too_large", "Request body exceeds 256 KiB."),
+            )
+        }
+    }
+
+    // SEC-3: state-changing methods need a JSON Content-Type and, when Origin
+    // is present, an Origin host equal to the request's Host host.
+    let state_changing: bool = match req.method() {
+        http.Method.Get | http.Method.Head => false,
+        _ => true,
+    }
+    if state_changing {
+        let ct_ok: bool = match req.header("content-type") {
+            .Some(raw_ct) => guard_media_type_is_json(raw_ct),
+            .None => false,
+        }
+        if !ct_ok {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(403u16, "bad_content_type", "Content-Type must be application/json."),
+            )
+        }
+        if req.header("origin") is .Some(raw_origin) {
+            let origin_host: str = match guard_origin_host(raw_origin) {
+                .Some(h) => h,
+                .None => {
+                    return http.ExchangeHeadVerdict.Reply(
+                        api_error_response(403u16, "forbidden_origin", "Cross-origin request is not allowed."),
+                    )
+                },
+            }
+            if origin_host != request_host {
+                return http.ExchangeHeadVerdict.Reply(
+                    api_error_response(403u16, "forbidden_origin", "Cross-origin request is not allowed."),
+                )
+            }
+        }
+    }
+
+    http.ExchangeHeadVerdict.Proceed
+}
+
+pub fn apply_security_headers(mut head: http.ResponseHead) needs { std.sys.Stdio } {
+    head.headers.set("X-Content-Type-Options", "nosniff") catch {
+        err => std.sys.Stdio.eprintln("header error: $err"),
+    }
+    head.headers.set("Referrer-Policy", "no-referrer") catch {
+        err => std.sys.Stdio.eprintln("header error: $err"),
+    }
+    head.headers.set("Content-Security-Policy", SANGRIA_CSP) catch {
+        err => std.sys.Stdio.eprintln("header error: $err"),
+    }
+    head.headers.set("X-Frame-Options", "DENY") catch {
+        err => std.sys.Stdio.eprintln("header error: $err"),
+    }
+}
+
+pub fn server_http_config() -> http.Config {
+    http.Config { max_body: MAX_REQUEST_BODY_BYTES }
+}

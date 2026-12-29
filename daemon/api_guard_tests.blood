@@ -1,0 +1,474 @@
+namespace sangria
+
+// T-22 security tests: Host allow-list (SEC-2), CSRF guard (SEC-3), body cap
+// (SEC-10), security headers (SEC-9), and static/SPA serving (DMN-8, §3.6).
+
+priv const T22_ROUTE_HEALTH: u32 = 1u32
+priv const T22_ROUTE_ACTION_POST: u32 = 2u32
+priv const T22_ROUTE_INDEX: u32 = 3u32
+priv const T22_ROUTE_STATIC: u32 = 4u32
+priv const T22_ROUTE_ACTION_PUT: u32 = 5u32
+priv const T22_ROUTE_ACTION_PATCH: u32 = 6u32
+priv const T22_ROUTE_ACTION_DELETE: u32 = 7u32
+
+priv layer T22GuardExchange(
+    web_dir: str,
+    extra_allowed_hosts: Vec<str>,
+): http.Exchange needs { http.SseHub, std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/api/health", T22_ROUTE_HEALTH)?
+        b.add(http.Method.Post, "/api/action", T22_ROUTE_ACTION_POST)?
+        b.add(http.Method.Put, "/api/action", T22_ROUTE_ACTION_PUT)?
+        b.add(http.Method.Patch, "/api/action", T22_ROUTE_ACTION_PATCH)?
+        b.add(http.Method.Delete, "/api/action", T22_ROUTE_ACTION_DELETE)?
+        b.add(http.Method.Get, "/", T22_ROUTE_INDEX)?
+        b.add(http.Method.Get, "/*path", T22_ROUTE_STATIC)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        check_request_guard(req, extra_allowed_hosts)
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        apply_security_headers(mut head)
+    }
+
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            return http.Outcome.Reply(resp)
+        }
+        if req.route_id == T22_ROUTE_HEALTH {
+            return http.Outcome.Reply(
+                http.Response.json(
+                    200u16,
+                    HealthResponse {
+                        ok: true,
+                        version: VERSION.clone(),
+                        engine_state: "running",
+                    },
+                ),
+            )
+        }
+        if req.route_id == T22_ROUTE_ACTION_POST
+            || req.route_id == T22_ROUTE_ACTION_PUT
+            || req.route_id == T22_ROUTE_ACTION_PATCH
+            || req.route_id == T22_ROUTE_ACTION_DELETE
+        {
+            let raw_body: str = std.text.from_utf8_slice(req.body_bytes()) catch {
+                std.Malformed { .. } => {
+                    return http.Outcome.Reply(
+                        api_error_response(400u16, "bad_json", "Body is not valid UTF-8."),
+                    )
+                },
+            }
+            let parsed: CreateProbesRequest = std.json.decode<CreateProbesRequest>(raw_body) catch {
+                std.json.Bad { .. } => {
+                    return http.Outcome.Reply(
+                        api_error_response(400u16, "bad_json", "Body is not valid JSON."),
+                    )
+                },
+            }
+            return http.Outcome.Reply(
+                http.Response.json(200u16, AffectedResponse { affected: parsed.text.len() }),
+            )
+        }
+
+        let raw_path: str = if req.route_id == T22_ROUTE_INDEX {
+            "/"
+        } else {
+            std.text.from_utf8_slice(req.path()) catch {
+                std.Malformed { .. } => "/",
+            }
+        }
+        http.Outcome.Reply(serve_static_or_spa(web_dir, raw_path, req))
+    }
+}
+
+priv fn t22_setup_web() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/web/assets")?
+    std.sys.write_text("/web/index.html", "<!doctype html><title>T22 Sangria</title>")?
+    std.sys.write_text("/web/assets/app.js", "console.log('t22-ok');")?
+    std.sys.write_text("/web/sw.js", "self.addEventListener('fetch', () => {});")?
+    std.sys.write_text("/secret.txt", "TOPSECRET")?
+}
+
+priv fn t22_no_extra_hosts() -> Vec<str> {
+    let none: Vec<str> = []
+    none
+}
+
+test "host_guard_accepts_allowed_and_rejects_rebinding" {
+    // Pure helper checks for odd authorities the HTTP test harness rejects.
+    let none: Vec<str> = t22_no_extra_hosts()
+    assert is_host_allowed("127.0.0.1", none)
+    assert is_host_allowed("127.0.0.1:7264", none)
+    assert is_host_allowed("localhost", none)
+    assert is_host_allowed("  LOCALHOST  ", none)
+    assert is_host_allowed("mybox.tailnet.ts.net", none)
+    assert is_host_allowed("MyBox.Tailnet.TS.NET:443", none)
+    assert !is_host_allowed("evil.com", none)
+    assert !is_host_allowed("evil.ts.net.attacker.com", none)
+    assert !is_host_allowed(".ts.net", none)
+    assert !is_host_allowed("127.0.0.1.evil.com", none)
+    assert !is_host_allowed("", none)
+    assert !is_host_allowed("localhost:0", none)
+    assert !is_host_allowed("localhost:65536", none)
+    assert !is_host_allowed("localhost:abc", none)
+    assert !is_host_allowed("local host", none)
+    let extras: Vec<str> = ["files.example.com"]
+    assert is_host_allowed("files.example.com", extras)
+    assert is_host_allowed("FILES.Example.COM:8080", extras)
+    assert !is_host_allowed("other.example.com", extras)
+    let ipv6_extras: Vec<str> = ["[::1]"]
+    assert is_host_allowed("[::1]:7264", ipv6_extras)
+    assert !is_host_allowed("[::1]", none)
+
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let extra: Vec<str> = ["files.example.com"]
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", extra) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                let r1: http.TestRes = srv.call(http.TestReq.get("/api/health").host("127.0.0.1"))
+                assert r1.status == 200u16
+                let r2: http.TestRes = srv.call(http.TestReq.get("/api/health").host("127.0.0.1:7264"))
+                assert r2.status == 200u16
+                let r3: http.TestRes = srv.call(http.TestReq.get("/api/health").host("localhost"))
+                assert r3.status == 200u16
+                let r4: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").host("mybox.tailnet.ts.net"),
+                )
+                assert r4.status == 200u16
+                let r5: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").host("files.example.com:8080"),
+                )
+                assert r5.status == 200u16
+
+                let bad_names: Vec<str> = [
+                    "evil.com",
+                    "evil.ts.net.attacker.com",
+                    "127.0.0.1.evil.com",
+                ]
+                for bad_name in bad_names {
+                    let res: http.TestRes = srv.call(
+                        http.TestReq.get("/api/health").header("Host", bad_name),
+                    )
+                    assert res.status == 403u16
+                    let env: ApiErrorEnvelope = res.json<ApiErrorEnvelope>()?
+                    assert env.error.code == "forbidden_host"
+                }
+
+                let bare_ts: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").header("Host", ".ts.net"),
+                )
+                assert bare_ts.status == 403u16
+                let bare_env: ApiErrorEnvelope = bare_ts.json<ApiErrorEnvelope>()?
+                assert bare_env.error.code == "forbidden_host"
+
+                // The HTTP/1.1 test client always supplies Host; exercise the
+                // missing-Host branch directly on an unheaded Request.
+                let none: Vec<str> = t22_no_extra_hosts()
+                let head: http.RequestHead = http.RequestHead {
+                    method: http.Method.Get,
+                    target: std.bytes.Span { off: 0u32, len: 0u32 },
+                    path_len: 0u32,
+                    minor: 1u8,
+                    headers: std.bytes.Span { off: 0u32, len: 0u32 },
+                    header_count: 0u32,
+                    content_length: 0u64,
+                    chunked: false,
+                    keep_alive: true,
+                }
+                let wire: http.WireRequest = http.WireRequest {
+                    head: head,
+                    body: std.bytes.Span { off: 0u32, len: 0u32 },
+                    trailers: std.bytes.Span { off: 0u32, len: 0u32 },
+                }
+                let empty_rx: std.bytes.Bytes = std.bytes.Bytes.new()
+                let bare_req: http.Request = http.Request.from_wire(wire, move empty_rx)
+                match check_request_guard(bare_req, none) {
+                    http.ExchangeHeadVerdict.Reply(resp) => assert resp.status == 403u16,
+                    _ => assert false,
+                }
+            }
+        }
+    }
+}
+
+test "csrf_guard_checks_content_type_and_origin" {
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                let no_ct_post: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action").host("localhost").body_text("{}"),
+                )
+                assert no_ct_post.status == 403u16
+                let post_env: ApiErrorEnvelope = no_ct_post.json<ApiErrorEnvelope>()?
+                assert post_env.error.code == "bad_content_type"
+
+                let no_ct_del: http.TestRes = srv.call(
+                    http.TestReq.delete("/api/action").host("localhost"),
+                )
+                assert no_ct_del.status == 403u16
+                let del_env: ApiErrorEnvelope = no_ct_del.json<ApiErrorEnvelope>()?
+                assert del_env.error.code == "bad_content_type"
+
+                let no_ct_patch: http.TestRes = srv.call(
+                    http.TestReq.patch("/api/action").host("localhost").body_text("{}"),
+                )
+                assert no_ct_patch.status == 403u16
+                let patch_env: ApiErrorEnvelope = no_ct_patch.json<ApiErrorEnvelope>()?
+                assert patch_env.error.code == "bad_content_type"
+
+                let no_ct_put: http.TestRes = srv.call(
+                    http.TestReq.put("/api/action").host("localhost").body_text("{}"),
+                )
+                assert no_ct_put.status == 403u16
+                let put_env: ApiErrorEnvelope = no_ct_put.json<ApiErrorEnvelope>()?
+                assert put_env.error.code == "bad_content_type"
+
+                let bad_ct: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "text/plain")
+                        .body_text("{}"),
+                )
+                assert bad_ct.status == 403u16
+                let bad_ct_env: ApiErrorEnvelope = bad_ct.json<ApiErrorEnvelope>()?
+                assert bad_ct_env.error.code == "bad_content_type"
+
+                let charset_ct: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json; charset=utf-8")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert charset_ct.status == 200u16
+
+                let cross_origin: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "https://evil.com")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert cross_origin.status == 403u16
+                let cross_env: ApiErrorEnvelope = cross_origin.json<ApiErrorEnvelope>()?
+                assert cross_env.error.code == "forbidden_origin"
+
+                let null_origin: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "null")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert null_origin.status == 403u16
+                let null_env: ApiErrorEnvelope = null_origin.json<ApiErrorEnvelope>()?
+                assert null_env.error.code == "forbidden_origin"
+
+                let path_origin: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "https://mybox.tailnet.ts.net/path")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert path_origin.status == 403u16
+                let path_env: ApiErrorEnvelope = path_origin.json<ApiErrorEnvelope>()?
+                assert path_env.error.code == "forbidden_origin"
+
+                let same_origin: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "https://mybox.tailnet.ts.net")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert same_origin.status == 200u16
+
+                let same_origin_port: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("mybox.tailnet.ts.net:7264")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "https://mybox.tailnet.ts.net:443")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert same_origin_port.status == 200u16
+
+                let plain_get: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").host("localhost"),
+                )
+                assert plain_get.status == 200u16
+            }
+        }
+    }
+}
+
+test "body_limit_256kib_enforced" {
+    let cfg: http.Config = server_http_config()
+    assert cfg.max_body == MAX_REQUEST_BODY_BYTES
+    assert MAX_REQUEST_BODY_BYTES == 262_144u64
+
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                // Default TestServer limit is 1 MiB, so the guard's own check_head
+                // sees the declared Content-Length and returns the JSON envelope.
+                let srv: http.TestServer = http.TestServer.new()?
+                let big: str = "{\"text\":\""
+                while big.len() < 262_145u64 {
+                    big.push("a")
+                }
+                assert big.len() >= 262_145u64
+                let oversized: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json")
+                        .body_text(big),
+                )
+                assert oversized.status == 413u16
+                let too_big_env: ApiErrorEnvelope = oversized.json<ApiErrorEnvelope>()?
+                assert too_big_env.error.code == "body_too_large"
+
+                let small: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert small.status == 200u16
+
+                let malformed: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json")
+                        .body_text("{\"text\":"),
+                )
+                assert malformed.status == 400u16
+                let bad_json_env: ApiErrorEnvelope = malformed.json<ApiErrorEnvelope>()?
+                assert bad_json_env.error.code == "bad_json"
+
+                let alive: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").host("localhost"),
+                )
+                assert alive.status == 200u16
+
+                let err_resp: http.Response = sangria_error_response(
+                    sangria_error(422u16, "bad_name", "Name is not valid."),
+                )
+                assert err_resp.status == 422u16
+                assert err_resp.content_type == "application/json"
+            }
+        }
+    }
+}
+
+test "security_headers_present_on_all_responses" {
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                let ok: http.TestRes = srv.call(http.TestReq.get("/api/health").host("localhost"))
+                assert ok.status == 200u16
+                assert ok.header("X-Content-Type-Options") == .Some("nosniff")
+                assert ok.header("Referrer-Policy") == .Some("no-referrer")
+                assert ok.header("X-Frame-Options") == .Some("DENY")
+                let csp_ok: str = match ok.header("Content-Security-Policy") {
+                    .Some(v) => v.to_owned(),
+                    .None => "",
+                }
+                assert csp_ok == SANGRIA_CSP
+                assert csp_ok.contains("frame-ancestors 'none'")
+                assert !csp_ok.contains("unsafe-inline")
+                assert csp_ok.contains("default-src 'self'")
+
+                let forbidden: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .body_text("{}"),
+                )
+                assert forbidden.status == 403u16
+                assert forbidden.header("X-Content-Type-Options") == .Some("nosniff")
+                assert forbidden.header("Referrer-Policy") == .Some("no-referrer")
+                assert forbidden.header("X-Frame-Options") == .Some("DENY")
+                let csp_bad: str = match forbidden.header("Content-Security-Policy") {
+                    .Some(v) => v.to_owned(),
+                    .None => "",
+                }
+                assert csp_bad == SANGRIA_CSP
+            }
+        }
+    }
+}
+
+test "static_serving_cache_headers_and_spa_fallback" {
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                let asset: http.TestRes = srv.call(
+                    http.TestReq.get("/assets/app.js").host("localhost"),
+                )
+                assert asset.status == 200u16
+                assert asset.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
+                assert asset.body_text()?.contains("t22-ok")
+
+                let sw: http.TestRes = srv.call(http.TestReq.get("/sw.js").host("localhost"))
+                assert sw.status == 200u16
+                assert sw.header("Cache-Control") == .Some("no-cache")
+
+                let index: http.TestRes = srv.call(http.TestReq.get("/").host("localhost"))
+                assert index.status == 200u16
+                assert index.header("Cache-Control") == .Some("no-cache")
+                assert index.body_text()?.contains("T22 Sangria")
+
+                let spa: http.TestRes = srv.call(
+                    http.TestReq.get("/downloads/42").host("localhost"),
+                )
+                assert spa.status == 200u16
+                assert spa.header("Cache-Control") == .Some("no-cache")
+                assert spa.body_text()?.contains("T22 Sangria")
+
+                let missing_asset: http.TestRes = srv.call(
+                    http.TestReq.get("/assets/nope.css").host("localhost"),
+                )
+                assert missing_asset.status == 404u16
+
+                let missing_file: http.TestRes = srv.call(
+                    http.TestReq.get("/missing.js").host("localhost"),
+                )
+                assert missing_file.status == 404u16
+                assert !missing_file.body_text()?.contains("T22 Sangria")
+
+                let api_unknown: http.TestRes = srv.call(
+                    http.TestReq.get("/api/unknown").host("localhost"),
+                )
+                assert api_unknown.status == 404u16
+                let api_env: ApiErrorEnvelope = api_unknown.json<ApiErrorEnvelope>()?
+                assert api_env.error.code == "not_found"
+                assert api_unknown.header("Content-Type") == .Some("application/json")
+
+                let traversal: http.TestRes = srv.call(
+                    http.TestReq.get("/../secret.txt").host("localhost"),
+                )
+                assert traversal.status != 200u16
+                let traversal_status: u16 = traversal.status
+                assert traversal_status == 404u16
+            }
+        }
+    }
+}
