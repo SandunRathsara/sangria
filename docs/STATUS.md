@@ -61,7 +61,7 @@
 | T-22 | API: guard, errors, static | W* | high | done | t3/api-guard-static-serving | `2e2e7e7` | `verify-task T-22 PASS + W* hardening (bare /api, traversal check, adversarial tests); ok: check; ok: 0 lint findings; passed=28; check all OK` |
 | T-23 | API: state, probes, downloads | W | high | in_progress | — | — | — |
 | T-24 | API: locations, folders, push endpoints | W | high | done | t3/locations-fs-push-handlers | `e260214` | `verify-task T-24 PASS; ok: check; ok: 0 lint findings; passed=77 (locations CRUD/reorder/errors, fs list/mkdir/%-encoding/NUL, push subscribe/test/unsubscribe/off); check all OK` |
-| T-25 | API: events | W | max | in_progress | — | — | — |
+| T-25 | API: events | W | max | done | t3/sse-events-hub | `db04706` | `verify-task T-25 PASS; ok: check; ok: 0 lint findings; passed=81 (all 7 SSE frame types, snapshot-on-connect + broadcast, engine-error isolation, close unsubscribe); check all OK` |
 | T-26 | Push: VAPID | W* | high | done | t3/web-push-vapid-keys-jwt | `a8462b0` | `verify-task T-26 PASS + W* full review; ok: check; ok: 0 lint findings; passed=62 (keygen/reload, corrupt/mismatch reject, ES256 JWT sign/verify, origin/auth header, DER<->raw); check all OK` |
 | T-27 | Push: encryption | W* | high | done | t3/0455e77b | `7b3ff5d` | `verify-task T-27 PASS + W* full review; ok: check; ok: 0 lint findings; passed=74 (RFC 8291 Appendix A exact 144B, padded/unpadded key validation, payload builders, 1000B UTF-8 truncation); check all OK` |
 | T-28 | Push: sender | W | max | in_progress | — | — | — |
@@ -71,7 +71,7 @@
 | T-42 | Mock daemon | W | high | done | t3/mock-daemon-web-tests | `91e751f` | `verify-task T-42 PASS; verify-mock all checks passed (endpoints, fixtures, links, SSE live ticks, scenarios, SIGTERM exit 0); check all OK` |
 | T-43 | App shell | W | high | done | t3/app-shell-router | `37d0e2b` | `verify-task T-43 PASS; Playwright 5 passed (360/768/1280 breakpoints, screenshots visually verified, banner/stale, themes); vitest 97 passed; bundle 53.5/300 KiB; added SVG favicon in 1866852; check all OK` |
 | T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
-| T-45 | Downloads list | W | high | pending | — | — | — |
+| T-45 | Downloads list | W | high | in_progress | — | — | — |
 | T-46 | Detail and remove | W | high | pending | — | — | — |
 | T-47 | Add dialog and link input | W | max | pending | — | — | — |
 | T-48 | Previews and start | W | max | pending | — | — | — |
