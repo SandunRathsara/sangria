@@ -15,6 +15,7 @@
 - `shellcheck` shim in `mise` was activated globally (`mise use -g shellcheck@0.11.0`).
 - `daemon/package.blood` includes direct deps `http`, `toml`, `schedule`, `tls` and grant `["http", "tls.io"]` with `toolchain: "0.0.26"`.
 - `BLOOD_DB` isolation policy: **leave `BLOOD_DB` unset**. Verified in T-00 that Blood 0.0.26 rejects `BLOOD_DB` inside a checkout and automatically isolates stores per checkout path under `~/.cache/blood/v1/ws/` (parallel divergent builds both exited 0).
+- **T-04 Web Push crypto gate (R-3): GO.** RFC 8291 Appendix A matched byte-for-byte (144 bytes, all intermediates verified), ES256 VAPID JWT sign/verify passes, 4/4 tests & 0 lint findings.
 
 ## Open Questions for Owner
 
@@ -30,8 +31,8 @@
 | T-01 | Spike A: server pattern | O | — | done | main | `9917bcb` | `ok: check; ok: 0 lint findings; passed=1 (TestServer); built spike-server; live test: HTTP 403 bad Host, GET/POST JSON, SPA no-cache + security headers, 2 concurrent SSE clients received snapshot + 1s tick frames, SIGTERM SERVER_EXIT=0` |
 | T-02 | Spike B: aria2 link | W | max | in_progress | — | — | — |
 | T-03 | Spike C: background lane | W | max | in_progress | — | — | — |
-| T-04 | Spike D: Web Push cryptography | W* | max | in_progress | — | — | — |
-| T-05 | Spike E: magnet flow | W | high | pending | — | — | — |
+| T-04 | Spike D: Web Push cryptography | W* | max | done | t3/spike-web-push-crypto | `aa6b2bd` | `verify-task T-04 PASS; ok: check; ok: 0 lint findings; passed=4 (RFC 8291 Appendix A byte-for-byte + VAPID ES256 + DER/raw + keygen); check all OK` |
+| T-05 | Spike E: magnet flow | W | high | in_progress | — | — | — |
 | T-06 | Cookbook | O | — | pending | — | — | — |
 | T-07 | Contracts | O | — | pending | — | — | — |
 | T-10 | Config and paths | W | high | pending | — | — | — |
