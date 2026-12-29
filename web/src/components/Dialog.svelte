@@ -80,12 +80,12 @@
     if (!layer || !dialog) return;
 
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const previousOverflow = document.body.style.overflow;
+    const hadLock = document.body.classList.contains('dialog-open');
     const app = document.querySelector<HTMLElement>('.app');
     const appHadInert = app?.hasAttribute('inert') ?? false;
     let cancelled = false;
 
-    document.body.style.overflow = 'hidden';
+    document.body.classList.add('dialog-open');
     if (app && !appHadInert) app.setAttribute('inert', '');
 
     const handleKeydown = (event: KeyboardEvent) => {
@@ -125,7 +125,7 @@
       window.visualViewport?.removeEventListener('scroll', updateKeyboardInset);
       window.removeEventListener('resize', updateKeyboardInset);
       layer.style.removeProperty('padding-bottom');
-      document.body.style.overflow = previousOverflow;
+      if (!hadLock) document.body.classList.remove('dialog-open');
       if (app && !appHadInert) app.removeAttribute('inert');
       if (opener && opener.isConnected) opener.focus();
     };
@@ -165,6 +165,9 @@
 {/if}
 
 <style>
+  :global(body.dialog-open) {
+    overflow: hidden;
+  }
   .dialog-layer {
     position: fixed;
     inset: 0;

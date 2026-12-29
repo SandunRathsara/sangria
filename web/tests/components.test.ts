@@ -323,14 +323,14 @@ describe('Dialog and ConfirmDialog', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Add download' });
     expect(dialog.getAttribute('aria-modal')).toBe('true');
     expect(dialog.getAttribute('tabindex')).toBe('-1');
-    expect(document.body.style.overflow).toBe('hidden');
+    expect(document.body.classList.contains('dialog-open')).toBe(true);
 
     await fireEvent.keyDown(document, { key: 'Escape' });
     expect(onclose).toHaveBeenCalledTimes(1);
 
     await rerender({ open: false });
     expect(screen.queryByRole('dialog')).toBeNull();
-    expect(document.body.style.overflow).toBe('');
+    expect(document.body.classList.contains('dialog-open')).toBe(false);
     expect(document.activeElement).toBe(opener);
     unmount();
     opener.remove();

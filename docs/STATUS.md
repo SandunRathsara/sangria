@@ -2,8 +2,8 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** **Wave 7 COMPLETE (10/10)** + **T-29 (O) COMPLETE**! 34/34 workers passed on the first attempt! Now executing Wave 8 (**T-48** -> **T-52 [O]**) alongside Wave 9 (**T-60** running).
-- **Next action:** Verify and merge T-48 & T-60, run T-52 (O) web polish gate (full Playwright + axe + screenshot comparison), push Wave 8 boundary, then execute Wave 9 (T-61, T-62, T-63, T-64) and Wave 10.
+- **Current wave:** **Wave 8 COMPLETE (Phases 0, 1, and 2 100% DONE: T-00..T-52)**! 36/36 workers passed on the first attempt! Now executing Wave 9 (**T-60** done; dispatching **T-61** real-daemon E2E and **T-62** packaging in parallel, followed by **T-63** & **T-64** installer `W*`).
+- **Next action:** Verify and merge T-61 (`scripts/e2e.sh` green 3x in a row) and T-62 (release tarball + unit files), then dispatch T-63 (`install.sh` install/update `W*`) and T-64 (`--uninstall`/`--purge` + container smoke `W*`), then Wave 10 (T-65..T-69).
 - **Wave 6 summary:**
   - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
   - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
@@ -12,7 +12,7 @@
   - T-23 (`9aa7b37`), T-24 (`e260214`), T-25 (`db04706`): Complete §3.1–§3.5 & §4 HTTP/SSE handler modules tested through `http.TestServer` / `http.SseHub.Memory`.
   - T-26 (`a8462b0`, W*), T-27 (`7b3ff5d`, W*): VAPID keypair/JWT signing + RFC 8291 `aes128gcm` encryption & 1000-byte UTF-8-safe payload builder.
   - T-43 (`37d0e2b` + favicon `1866852`), T-44 (`a97250a`): App shell, router, header, toolbar, connection banner (Playwright verified at 360/768/1280px), and DownloadCard/ProgressBar/StatusLabel/Skeleton.
-- **Baseline gate (`main`):** `./scripts/check.sh all` green — 103 daemon tests (0 lint; strict `allow: []` confirmed 0 unwired production exports; live real-`aria2c` end-to-end smoke test passed with 0 orphans), 162 web Vitest tests + 9 Playwright mock tests (PWA build + icons + sw.js verified), `shellcheck` clean.
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 103 daemon tests (0 lint), 162 web Vitest tests + 19 Playwright mock/polish tests (20 route/viewport/theme states audited for a11y/CSP/overflow + visually verified; 93.0/300 KiB gzip), `shellcheck` clean.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -75,14 +75,14 @@
 | T-45 | Downloads list | W | high | done | t3/downloads-list-route-bulk-actions | `4920a04` | `verify-task T-45 PASS; Playwright 9 passed (grouping, actions, filters/search/empty, bulk, 2000-entry paging); svelte-check 0 err; vitest 97 passed; bundle 62.2/300 KiB; check all OK` |
 | T-46 | Detail and remove | W | high | done | t3/download-detail-remove-confirm | `323f5da` | `verify-task T-46 PASS; CopyRow, DetailRows, FileList (prefix strip + 200-row paging), RemoveDownloadDialog (unfinished/completed/0B-failed defaults), DownloadDetail; 17 new tests; check all OK` |
 | T-47 | Add dialog and link input | W | max | done | t3/add-dialog-clipboard-fab-share | `fdead8c` | `verify-task T-47 PASS; Playwright 13 passed (AT-5 batch/invalid/cancel-on-close, AT-6 clipboard granted+denied, 51-line limit, /share, FAB); vitest 162 passed; wired Detail+Settings into App.svelte; check all OK` |
-| T-48 | Previews and start | W | max | in_progress | — | — | — |
+| T-48 | Previews and start | W | max | done | t3/t48-previews-location-chips | `0eaba0d` | `verify-task T-48 PASS (--workers=1 fixed shared Vite cache race); Playwright 17 passed (HTTP rename/start, magnet probing->ready+duplicate, failed retry/start-anyway, batch+one-off FolderBrowser+Start all); 93.0/300 KiB; check all OK` |
 | T-49 | Folder browser and locations | W | high | done | t3/t49-folder-browser-locations | `2d42d73` | `verify-task T-49 PASS; svelte-check 0 err; eslint/prettier ok; vitest 116 passed (IconPicker, FolderBrowser, LocationForm, Locations CRUD/reorder/delete/errors); wired into App.svelte` |
 | T-50 | Settings and notifications UI | W | high | done | t3/settings-page-push-ui | `b9e2a6a` | `verify-task T-50 PASS; push.ts + Settings.svelte (disabled/iOS/unsupported/denied/waiting/subscribed/error, install guides, theme, storage link, About); 9 new tests; check all OK` |
 | T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |
-| T-52 | Web polish gate | O | — | pending | — | — | — |
+| T-52 | Web polish gate | O | — | done | main | `bb66d8d` | `Playwright 19 passed (shell+downloads+add+previews+polish); 20 states (5 routes x mobile/desktop x dark/light) 0 a11y/overflow/CSP/console errors; Dialog scroll-lock moved to CSS class; screenshots visually verified; bundle 93.0/300 KiB; check all OK` |
 | T-60 | End-to-end harness | W | high | done | t3/e2e-test-harness | `2fafaa6` | `verify-task T-60 PASS; shellcheck scripts/e2e.sh ok; ./scripts/e2e.sh ran twice cleanly (65536B byte-verified download + delete + SIGTERM exit 0 + 0 orphan aria2c); check all OK` |
-| T-61 | End-to-end tests | W | max | pending | — | — | — |
-| T-62 | Packaging | W | high | pending | — | — | — |
+| T-61 | End-to-end tests | W | max | in_progress | — | — | — |
+| T-62 | Packaging | W | high | in_progress | — | — | — |
 | T-63 | Installer: install and update | W* | max | pending | — | — | — |
 | T-64 | Installer: uninstall and smoke test | W* | high | pending | — | — | — |
 | T-65 | CI workflow | W | high | pending | — | — | — |
