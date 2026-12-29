@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import AddButton from './components/AddButton.svelte';
+  import AddDialog from './components/AddDialog.svelte';
   import AppHeader from './components/AppHeader.svelte';
   import ConnectionBanner from './components/ConnectionBanner.svelte';
   import Icon from './components/Icon.svelte';
@@ -8,6 +10,7 @@
   import DevComponents from './routes/DevComponents.svelte';
   import Downloads from './routes/Downloads.svelte';
   import Locations from './routes/Locations.svelte';
+  import Share from './routes/Share.svelte';
   import { eventsClient } from './lib/api/events';
   import type { Download } from './lib/api/types';
   import { formatBytes } from './lib/format';
@@ -35,18 +38,17 @@
   const isDetail = $derived(route.name === 'detail');
   const detailRoute = $derived(route.name === 'detail' ? route : null);
   const shareRoute = $derived(route.name === 'share' ? route : null);
+  const addDialogOpen = $derived(route.name === 'downloads' && route.addOpen);
   const filter = $derived(
     route.name === 'downloads' || route.name === 'detail' ? route.filter : 'all',
   );
 
+  let sharePrefill = $state('');
+  let shareFlow = $state(false);
+
   const detailDownload = $derived.by(() => {
     if (!detailRoute) return null;
     return downloadsStore.items.find((item) => item.id === detailRoute.id) ?? null;
-  });
-
-  const shareValue = $derived.by(() => {
-    if (!shareRoute) return '';
-    return shareRoute.url || shareRoute.text || shareRoute.title;
   });
 
   function statusLabel(status: Download['status']): string {
@@ -60,6 +62,18 @@
   function handleAddClick(): void {
     if (route.name === 'downloads') router.openAdd();
     else router.navigate('/?add=1');
+  }
+
+  function handleShareResolve(prefill: string): void {
+    sharePrefill = prefill;
+    shareFlow = true;
+    router.navigate('/?add=1', { replace: true });
+  }
+
+  function handleCloseAdd(): void {
+    sharePrefill = '';
+    shareFlow = false;
+    router.closeAdd();
   }
 
   function handleFilterChange(next: FilterKind): void {
@@ -222,17 +236,15 @@
           {/if}
         </aside>
       </div>
-    {:else if route.name === 'share'}
+    {:else if shareRoute}
       <main class="page" id="main-content">
         <h1 class="visually-hidden">{t('app.name')}</h1>
-        <div class="stale" data-stale={connectionStore.isStale ? 'true' : undefined}>
-          <section class="shell-summary" aria-label={t('add.fromShare')}>
-            <p class="page__intro">{t('add.fromShare')}</p>
-            {#if shareValue !== ''}
-              <p class="mono shell-summary__value">{shareValue}</p>
-            {/if}
-          </section>
-        </div>
+        <Share
+          title={shareRoute.title}
+          text={shareRoute.text}
+          url={shareRoute.url}
+          onResolve={handleShareResolve}
+        />
       </main>
     {:else if route.name === 'locations'}
       <main class="page page--reading" id="main-content">
@@ -254,7 +266,19 @@
     {:else}
       {@render listContent('main-content', null)}
     {/if}
+    <AddButton
+      visible={route.name === 'downloads'}
+      disabled={connectionStore.isStale}
+      onclick={handleAddClick}
+    />
   </div>
+  <AddDialog
+    open={addDialogOpen}
+    initialText={sharePrefill}
+    initialBadge={sharePrefill !== '' ? 'share' : null}
+    skipClipboard={shareFlow || sharePrefill !== ''}
+    onClose={handleCloseAdd}
+  />
   <ToastRegion toasts={toastsStore.toasts}>
     <UpdatePrompt />
   </ToastRegion>
@@ -287,16 +311,6 @@
     line-height: var(--leading-lg);
     font-weight: var(--weight-semibold);
     overflow-wrap: anywhere;
-  }
-  .shell-summary {
-    padding: var(--space-4);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-  }
-  .shell-summary__value {
-    overflow-wrap: anywhere;
-    color: var(--color-text-2);
   }
   .split__detail-header {
     display: none;
