@@ -1,0 +1,9 @@
+Package {
+    name: "spike_push"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    entry: "spike_push.main"
+    deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+    ]
+}
