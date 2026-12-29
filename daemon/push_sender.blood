@@ -1,0 +1,545 @@
+namespace sangria
+
+// Web Push sender service (`Push.Live`), background worker and retries
+// (api-contract §3.5, §7, §10; NTF-1..NTF-7; SEC-7, SEC-8).
+
+pub struct PushJob {
+    pub endpoint: str,
+    pub p256dh: str,
+    pub auth: str,
+    pub payload_json: str,
+}
+
+pub struct PushState {
+    pub enabled: bool,
+    pub contact: str,
+    pub keypair: Option<VapidKeyPair>,
+    pub subscriptions: Vec<StoredPushSubscription>,
+}
+
+priv struct PushAuthMaterial {
+    key: VapidKeyPair,
+    contact: str,
+}
+
+priv const PUSH_MAX_SUBSCRIPTIONS: u64 = 50u64
+priv const PUSH_TTL_SECONDS: str = "86400"
+priv const PUSH_URGENCY: str = "normal"
+
+priv fn push_disabled_error() -> SangriaError {
+    sangria_error(404u16, "push_disabled", "Push notifications are disabled.")
+}
+
+priv fn push_not_found_error() -> SangriaError {
+    sangria_error(
+        404u16,
+        "subscription_not_found",
+        "Push subscription was not found.",
+    )
+}
+
+// --- Sink linear helpers (see spikes/background/main.blood) ---
+
+priv fn push_hold_sink(
+    move s: std.sync.Sink<PushJob>,
+) -> std.sync.Sink<PushJob> {
+    s
+}
+
+priv fn push_release_sink(move s: std.sync.Sink<PushJob>) {
+    std.sync.Sink.release(move s)
+}
+
+// --- State creation ---
+
+// Create shared PushState; when `enabled` is true, loads/creates the VAPID keypair via
+// `vapid_load_or_create()` and loads persisted subscriptions via `Store.load_push()`.
+// When `enabled` is false, does NOT generate VAPID keys.
+pub fn push_state_init(
+    enabled: bool,
+    contact: str,
+) -> std.sync.Shared<std.sync.Mutex<PushState>>
+    needs { Store, std.sys.Random }
+    fails { SangriaError } {
+    let file: PushFile = Store.load_push()?
+    let subscriptions: Vec<StoredPushSubscription> = file.subscriptions.clone()
+    let keypair: Option<VapidKeyPair> = if enabled {
+        let key: VapidKeyPair = vapid_load_or_create()?
+        .Some(key)
+    } else {
+        .None
+    }
+    std.sync.Shared.new_mutex<PushState>(PushState {
+        enabled,
+        contact: contact.clone(),
+        keypair,
+        subscriptions,
+    })
+}
+
+// --- Pure state helpers (no service calls inside mutex closures) ---
+
+priv fn push_is_enabled(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> bool {
+    std.sync.Shared.with_mutex<PushState, bool>(
+        state,
+        |mut st: PushState| -> bool { st.enabled },
+    )
+}
+
+priv fn push_config_snapshot(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> PushInfo {
+    std.sync.Shared.with_mutex<PushState, PushInfo>(
+        state,
+        |mut st: PushState| -> PushInfo {
+            if !st.enabled {
+                PushInfo { enabled: false, public_key: .None }
+            } else {
+                match st.keypair.clone() {
+                    .Some(kp) => PushInfo {
+                        enabled: true,
+                        public_key: .Some(kp.public_key_b64.clone()),
+                    },
+                    .None => PushInfo { enabled: false, public_key: .None },
+                }
+            }
+        },
+    )
+}
+
+priv fn push_cap_subscriptions(
+    mut subs: Vec<StoredPushSubscription>,
+) {
+    while subs.len() > PUSH_MAX_SUBSCRIPTIONS {
+        let n: u64 = subs.len()
+        let first_at: u64 = match subs.get_view(0u64) {
+            .Some(item) => item.added_at_ms,
+            .None => break,
+        }
+        let oldest_idx: u64 = 0u64
+        let oldest_at: u64 = first_at
+        let i: u64 = 1u64
+        while i < n {
+            match subs.get_view(i) {
+                .Some(item) => {
+                    if item.added_at_ms < oldest_at {
+                        oldest_at = item.added_at_ms
+                        oldest_idx = i
+                    }
+                },
+                .None => (),
+            }
+            i = i + 1u64
+        }
+        let removed: Result<StoredPushSubscription, std.NotFound> =
+            try subs.remove(oldest_idx)
+        match removed {
+            .Ok(_) => (),
+            .Err(_) => break,
+        }
+    }
+}
+
+priv fn push_add_subscription(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    endpoint: str,
+    p256dh: str,
+    auth: str,
+    now_ms: u64,
+) -> Vec<StoredPushSubscription> {
+    std.sync.Shared.with_mutex<PushState, Vec<StoredPushSubscription>>(
+        state,
+        |mut st: PushState| -> Vec<StoredPushSubscription> {
+            let updated: bool = for item in mut st.subscriptions {
+                if item.endpoint == endpoint {
+                    item.p256dh = p256dh.clone()
+                    item.auth = auth.clone()
+                    item.added_at_ms = now_ms
+                    break true
+                }
+            } else {
+                false
+            }
+            if !updated {
+                st.subscriptions.push(StoredPushSubscription {
+                    endpoint: endpoint.clone(),
+                    p256dh: p256dh.clone(),
+                    auth: auth.clone(),
+                    added_at_ms: now_ms,
+                })
+            }
+            push_cap_subscriptions(mut st.subscriptions)
+            st.subscriptions.clone()
+        },
+    )
+}
+
+priv fn push_remove_subscription(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    endpoint: str,
+) -> Option<Vec<StoredPushSubscription>> {
+    std.sync.Shared.with_mutex<PushState, Option<Vec<StoredPushSubscription>>>(
+        state,
+        |mut st: PushState| -> Option<Vec<StoredPushSubscription>> {
+            let before: u64 = st.subscriptions.len()
+            let kept: Vec<StoredPushSubscription> =
+                Vec.with_capacity<StoredPushSubscription>(before)
+            for item in st.subscriptions {
+                if item.endpoint != endpoint {
+                    kept.push(item.clone())
+                }
+            }
+            if kept.len() == before {
+                .None
+            } else {
+                st.subscriptions = kept
+                .Some(st.subscriptions.clone())
+            }
+        },
+    )
+}
+
+priv fn push_find_subscription(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    endpoint: str,
+) -> Option<StoredPushSubscription> {
+    std.sync.Shared.with_mutex<PushState, Option<StoredPushSubscription>>(
+        state,
+        |mut st: PushState| -> Option<StoredPushSubscription> {
+            let found: Option<StoredPushSubscription> = .None
+            for item in st.subscriptions {
+                if item.endpoint == endpoint {
+                    found = .Some(item.clone())
+                    break
+                }
+            }
+            found
+        },
+    )
+}
+
+priv fn push_subscriptions_snapshot(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> Vec<StoredPushSubscription> {
+    std.sync.Shared.with_mutex<PushState, Vec<StoredPushSubscription>>(
+        state,
+        |mut st: PushState| -> Vec<StoredPushSubscription> {
+            st.subscriptions.clone()
+        },
+    )
+}
+
+priv fn push_enqueue(
+    job_sink: std.sync.Sink<PushJob>,
+    job: PushJob,
+) {
+    let result: Result<(), std.sync.SendError<PushJob>> =
+        job_sink.try_send(job.clone())
+    match result {
+        .Ok(()) => (),
+        .Err(.Full { .. }) => (),
+        .Err(.Closed { .. }) => (),
+    }
+}
+
+// --- Live Push service layer ---
+
+pub layer Push.Live(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    move sink: std.sync.Sink<PushJob>,
+): Push needs { Store } {
+    let job_sink: std.sync.Sink<PushJob> = push_hold_sink(move sink)
+    defer push_release_sink(move job_sink)
+
+    fn config() -> PushInfo {
+        push_config_snapshot(state)
+    }
+
+    fn subscribe(req: PushSubscribeRequest, now_ms: u64) fails { SangriaError } {
+        if !push_is_enabled(state) {
+            fail push_disabled_error()
+        }
+        let _origin: str = vapid_endpoint_origin(req.endpoint)?
+        push_validate_keys(req.keys.p256dh, req.keys.auth)?
+        let subs: Vec<StoredPushSubscription> = push_add_subscription(
+            state,
+            req.endpoint,
+            req.keys.p256dh,
+            req.keys.auth,
+            now_ms,
+        )
+        Store.save_push(PushFile {
+            schema: SCHEMA_VERSION,
+            subscriptions: subs,
+        })?
+    }
+
+    fn unsubscribe(endpoint: str) fails { SangriaError } {
+        match push_remove_subscription(state, endpoint) {
+            .Some(subs) => {
+                Store.save_push(PushFile {
+                    schema: SCHEMA_VERSION,
+                    subscriptions: subs,
+                })?
+            },
+            .None => (),
+        }
+    }
+
+    fn test_push(endpoint: str) fails { SangriaError } {
+        if !push_is_enabled(state) {
+            fail push_disabled_error()
+        }
+        let sub: StoredPushSubscription = match push_find_subscription(state, endpoint) {
+            .Some(s) => s,
+            .None => fail push_not_found_error(),
+        }
+        let encoded: str = push_encode_payload(push_payload_test())
+        push_enqueue(job_sink, PushJob {
+            endpoint: sub.endpoint.clone(),
+            p256dh: sub.p256dh.clone(),
+            auth: sub.auth.clone(),
+            payload_json: encoded,
+        })
+    }
+
+    fn notify(download: Download) {
+        if !push_is_enabled(state) {
+            return
+        }
+        let subs: Vec<StoredPushSubscription> = push_subscriptions_snapshot(state)
+        if subs.is_empty() {
+            return
+        }
+        let payload: PushPayload = if download.status == "completed" {
+            push_payload_completed(download)
+        } else if download.status == "failed" {
+            push_payload_failed(download)
+        } else {
+            return
+        }
+        let encoded: str = push_encode_payload(payload)
+        for sub in subs {
+            push_enqueue(job_sink, PushJob {
+                endpoint: sub.endpoint.clone(),
+                p256dh: sub.p256dh.clone(),
+                auth: sub.auth.clone(),
+                payload_json: encoded.clone(),
+            })
+        }
+    }
+}
+
+// --- Delivery ---
+
+priv fn push_build_request(
+    endpoint: str,
+    auth_header: str,
+    encrypted: Vec<u8>,
+) -> Result<http.ClientRequest, SangriaError> {
+    let built: Result<http.ClientRequest, http.InvalidHeader> = try {
+        http.ClientRequest.post(endpoint)
+            .with_header("Authorization", auth_header)?
+            .with_header("TTL", PUSH_TTL_SECONDS)?
+            .with_header("Urgency", PUSH_URGENCY)?
+            .with_header("Content-Encoding", "aes128gcm")?
+            .with_header("Content-Type", "application/octet-stream")?
+            .with_bytes_body(encrypted.clone())
+    }
+    match built {
+        .Ok(req) => .Ok(req),
+        .Err(_) => .Err(sangria_error(
+            500u16,
+            "internal",
+            "Push request header is invalid.",
+        )),
+    }
+}
+
+priv fn push_prune_subscription(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    endpoint: str,
+) needs { Store, std.sys.Stdio } {
+    let removed: Option<Vec<StoredPushSubscription>> =
+        push_remove_subscription(state, endpoint)
+    match removed {
+        .Some(subs) => {
+            let saved: Result<(), SangriaError> = try Store.save_push(PushFile {
+                schema: SCHEMA_VERSION,
+                subscriptions: subs,
+            })
+            match saved {
+                .Ok(()) => (),
+                .Err(err) => {
+                    std.sys.Stdio.eprintln(
+                        "sangria push: failed to persist pruned subscription (${err.code})",
+                    )
+                },
+            }
+        },
+        .None => (),
+    }
+}
+
+// Deliver a single PushJob synchronously with RFC 8292 Authorization, TTL/Urgency/
+// Content-Encoding headers, RFC 8291 encrypted body, 404/410 pruning, and retries on
+// 429/5xx or transport error with delays `retry_delays_ms`.
+pub fn push_deliver_job(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    job: PushJob,
+    now_sec: u64,
+    retry_delays_ms: Vec<u64>,
+) -> bool
+    needs { http.Client, Store, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let material_opt: Option<PushAuthMaterial> =
+        std.sync.Shared.with_mutex<PushState, Option<PushAuthMaterial>>(
+            state,
+            |mut st: PushState| -> Option<PushAuthMaterial> {
+                if !st.enabled {
+                    .None
+                } else {
+                    match st.keypair.clone() {
+                        .Some(kp) => .Some(PushAuthMaterial {
+                            key: kp,
+                            contact: st.contact.clone(),
+                        }),
+                        .None => .None,
+                    }
+                }
+            },
+        )
+    let material: PushAuthMaterial = match material_opt {
+        .Some(m) => m,
+        .None => return false,
+    }
+
+    let plain: Vec<u8> = std.bytes.of_str(job.payload_json)
+    let encrypted_res: Result<Vec<u8>, SangriaError> =
+        try push_encrypt_for_subscription(job.p256dh, job.auth, plain.view_of())
+    let encrypted: Vec<u8> = match encrypted_res {
+        .Ok(v) => v,
+        .Err(err) => {
+            std.sys.Stdio.eprintln(
+                "sangria push: encryption failed (${err.code})",
+            )
+            return false
+        },
+    }
+
+    let auth_res: Result<str, SangriaError> = try vapid_auth_header(
+        material.key,
+        job.endpoint,
+        now_sec,
+        material.contact,
+    )
+    let auth_header: str = match auth_res {
+        .Ok(v) => v,
+        .Err(err) => {
+            std.sys.Stdio.eprintln(
+                "sangria push: signing failed (${err.code})",
+            )
+            return false
+        },
+    }
+
+    let max_attempts: u64 =
+        std.u64.saturating_add(1u64, retry_delays_ms.len())
+    let attempt: u64 = 0u64
+    loop {
+        let request_res: Result<http.ClientRequest, SangriaError> =
+            push_build_request(
+                job.endpoint,
+                auth_header,
+                encrypted,
+            )
+        let req: http.ClientRequest = match request_res {
+            .Ok(r) => r,
+            .Err(err) => {
+                std.sys.Stdio.eprintln(
+                    "sangria push: request build failed (${err.code})",
+                )
+                return false
+            },
+        }
+        let response_res: Result<http.ClientResponse, http.ClientError> =
+            try http.Client.execute(req)
+        match response_res {
+            .Ok(resp) => {
+                let status: u16 = resp.status
+                if status == 200u16 || status == 201u16 || status == 202u16 {
+                    return true
+                }
+                if status == 404u16 || status == 410u16 {
+                    push_prune_subscription(state, job.endpoint)
+                    return false
+                }
+                let retryable: bool =
+                    status == 429u16 || (status >= 500u16 && status <= 599u16)
+                if !retryable {
+                    std.sys.Stdio.eprintln(
+                        "sangria push: delivery rejected, status $status",
+                    )
+                    return false
+                }
+                let next_attempt: u64 =
+                    std.u64.saturating_add(attempt, 1u64)
+                if next_attempt >= max_attempts {
+                    std.sys.Stdio.eprintln(
+                        "sangria push: delivery failed after retries, status $status",
+                    )
+                    return false
+                }
+                let delay_ms: u64 =
+                    retry_delays_ms.get_cloned(attempt) ?? 0u64
+                if delay_ms > 0u64 {
+                    std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
+                }
+                attempt = next_attempt
+            },
+            .Err(err) => {
+                let next_attempt: u64 =
+                    std.u64.saturating_add(attempt, 1u64)
+                let status_opt: Option<u16> = http.ClientError.status(err)
+                if next_attempt >= max_attempts {
+                    match status_opt {
+                        .Some(status) => std.sys.Stdio.eprintln(
+                            "sangria push: delivery failed after retries, status $status",
+                        ),
+                        .None => std.sys.Stdio.eprintln(
+                            "sangria push: delivery failed after retries, transport error",
+                        ),
+                    }
+                    return false
+                }
+                let delay_ms: u64 =
+                    retry_delays_ms.get_cloned(attempt) ?? 0u64
+                if delay_ms > 0u64 {
+                    std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
+                }
+                attempt = next_attempt
+            },
+        }
+    }
+}
+
+// Background worker loop reading PushJobs from `ch` until the channel closes.
+pub fn push_run_worker(
+    ch: std.sync.Channel<PushJob>,
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+    retry_delays_ms: Vec<u64>,
+) needs { http.Client, Store, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    loop {
+        let job: PushJob = ch.recv() catch {
+            std.sync.ChannelClosed {} => break,
+        }
+        let now_sec: u64 = std.sys.Clock.now() / 1_000_000_000u64
+        let _delivered: bool = push_deliver_job(
+            state,
+            job,
+            now_sec,
+            retry_delays_ms,
+        )
+    }
+}
