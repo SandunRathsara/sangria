@@ -1,0 +1,667 @@
+namespace spike_aria2
+
+@derive(std.Eq, std.Show)
+pub enum SpikeError {
+    Io { detail: str },
+    Http { detail: str },
+    Json { detail: str },
+    Rpc { code: i64, message: str },
+    Protocol { detail: str },
+    BadNumber { raw: str },
+    ProbeFailed { status: str, message: str },
+    TimedOut { what: str },
+    ChildExit { detail: str },
+}
+
+@derive(std.Json)
+priv struct RpcErrorBody {
+    code: i64 = 0i64,
+    message: str = "",
+}
+
+@derive(std.Json)
+priv struct VersionResult {
+    version: str = "",
+}
+
+@derive(std.Json)
+priv struct VersionEnvelope {
+    result: Option<VersionResult>,
+    error: Option<RpcErrorBody>,
+}
+
+@derive(std.Json)
+priv struct StringEnvelope {
+    result: Option<str>,
+    error: Option<RpcErrorBody>,
+}
+
+@derive(std.Json)
+pub struct Aria2File {
+    pub path: str = "",
+}
+
+@derive(std.Json)
+pub struct TellStatusResult {
+    pub gid: str = "",
+    pub status: str = "",
+    @std.Json(rename: "totalLength")
+    pub total_length: str = "",
+    @std.Json(rename: "errorMessage")
+    pub error_message: str = "",
+    pub files: Vec<Aria2File> = [],
+}
+
+@derive(std.Json)
+priv struct TellStatusEnvelope {
+    result: Option<TellStatusResult>,
+    error: Option<RpcErrorBody>,
+}
+
+@derive(std.Json)
+pub struct MulticallEntry {
+    pub gid: str = "",
+    pub status: str = "",
+}
+
+@derive(std.Json)
+priv struct MulticallEnvelope {
+    result: Option<Vec<Vec<Vec<MulticallEntry>>>>,
+    error: Option<RpcErrorBody>,
+}
+
+pub struct ProbeStatus {
+    pub gid: str,
+    pub status: str,
+    pub total_bytes: u64,
+    pub file_name: str,
+    pub error_message: str,
+}
+
+@derive(Copy)
+pub struct MulticallSummary {
+    pub active: u64,
+    pub waiting: u64,
+    pub stopped: u64,
+}
+
+pub fn json_quote(s: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    std.json.push_str(mut buf, s)
+    buf.to_str() catch {
+        std.Malformed { .. } => "\"\"",
+    }
+}
+
+pub fn rpc_request_json(method: str, params_json: str) -> str {
+    let out: str = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":"
+    out.push(json_quote(method))
+    out.push(",\"params\":")
+    out.push(params_json)
+    out.push("}")
+    out
+}
+
+pub fn params_token(secret: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push("]")
+    out
+}
+
+pub fn params_two(secret: str, value: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(value))
+    out.push("]")
+    out
+}
+
+pub fn params_add_uri_dry_run(secret: str, url: str, dir: str) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",[")
+    out.push(json_quote(url))
+    out.push("],{\"dry-run\":\"true\",\"dir\":")
+    out.push(json_quote(dir))
+    out.push("}]")
+    out
+}
+
+pub fn params_multicall(secret: str) -> str {
+    let token: str = json_quote("token:$secret")
+    let out: str = "[[{\"methodName\":\"aria2.tellActive\",\"params\":["
+    out.push(token)
+    out.push("]},{\"methodName\":\"aria2.tellWaiting\",\"params\":[")
+    out.push(token)
+    out.push(",0,1000]},{\"methodName\":\"aria2.tellStopped\",\"params\":[")
+    out.push(token)
+    out.push(",0,1000]}]]")
+    out
+}
+
+fn rpc_post(port: u16, method: str, params_json: str) -> str
+    needs { http.Call }
+    fails { SpikeError }
+{
+    let url: str = "http://127.0.0.1:$port/jsonrpc"
+    let body: str = rpc_request_json(method, params_json)
+    let base: http.ClientRequest = http.ClientRequest.post(url)
+    let with_hdr: http.ClientRequest = base
+        .with_header("Content-Type", "application/json") catch {
+            err => fail SpikeError.Http { detail: std.text.show(err) },
+        }
+    let req: http.ClientRequest = with_hdr
+        .with_json_body(body)
+        .with_timeout(http.ClientTimeout {
+            connect_ms: 500u64,
+            headers_ms: 2_000u64,
+            idle_ms: 2_000u64,
+            total_ms: 3_000u64,
+        })
+    let resp: http.ClientResponse = http.Call.execute(req) catch {
+        err => fail SpikeError.Http { detail: std.text.show(err) },
+    }
+    if resp.status != 200u16 {
+        fail SpikeError.Http { detail: "JSON-RPC HTTP status ${resp.status}" }
+    }
+    resp.text() catch {
+        err => fail SpikeError.Http { detail: std.text.show(err) },
+    }
+}
+
+pub fn rpc_get_version(port: u16, secret: str) -> str
+    needs { http.Call }
+    fails { SpikeError }
+{
+    let body: str = rpc_post(port, "aria2.getVersion", params_token(secret))?
+    let env: VersionEnvelope = std.json.decode<VersionEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    let result: VersionResult = match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(r), .None) => r,
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "aria2.getVersion response has no result",
+        },
+    }
+    if result.version.is_empty() {
+        fail SpikeError.Protocol { detail: "aria2.getVersion returned an empty version" }
+    }
+    result.version
+}
+
+pub fn rpc_add_uri_dry_run(
+    port: u16,
+    secret: str,
+    url: str,
+    dir: str,
+) -> str needs { http.Call } fails { SpikeError } {
+    let params: str = params_add_uri_dry_run(secret, url, dir)
+    let body: str = rpc_post(port, "aria2.addUri", params)?
+    let env: StringEnvelope = std.json.decode<StringEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(gid), .None) => {
+            if gid.is_empty() {
+                fail SpikeError.Protocol { detail: "aria2.addUri returned an empty gid" }
+            }
+            gid
+        },
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "aria2.addUri response has no result",
+        },
+    }
+}
+
+pub fn parse_total_length(raw: str) -> u64 fails { SpikeError } {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        fail SpikeError.BadNumber { raw: raw.clone() }
+    }
+    let value: u64 = std.num.parse_u64(trimmed) catch {
+        std.Malformed { .. } => fail SpikeError.BadNumber { raw: raw.clone() },
+        std.Overflow { .. } => fail SpikeError.BadNumber { raw: raw.clone() },
+    }
+    value
+}
+
+fn extract_file_name(files: Vec<Aria2File>, fallback: str) -> str {
+    match files.get_view(0u64) {
+        .Some(first) => {
+            if !first.path.is_empty() {
+                match try std.path.file_name(first.path) {
+                    .Ok(name) => if !name.is_empty() { return name },
+                    .Err(_) => (),
+                }
+            }
+        },
+        .None => (),
+    }
+    fallback.clone()
+}
+
+pub fn rpc_tell_status(
+    port: u16,
+    secret: str,
+    gid: str,
+    fallback_name: str,
+) -> ProbeStatus needs { http.Call } fails { SpikeError } {
+    let body: str = rpc_post(port, "aria2.tellStatus", params_two(secret, gid))?
+    let env: TellStatusEnvelope = std.json.decode<TellStatusEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    let result: TellStatusResult = match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(r), .None) => r,
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "aria2.tellStatus response has no result",
+        },
+    }
+    let total_bytes: u64 = parse_total_length(result.total_length)?
+    let file_name: str = extract_file_name(result.files, fallback_name)
+    ProbeStatus {
+        gid: result.gid,
+        status: result.status,
+        total_bytes,
+        file_name,
+        error_message: result.error_message,
+    }
+}
+
+fn count_multicall_group(group: Vec<Vec<MulticallEntry>>) -> u64 fails { SpikeError } {
+    if group.len() != 1u64 {
+        fail SpikeError.Protocol {
+            detail: "system.multicall group is not a single wrapped array",
+        }
+    }
+    match group.get_view(0u64) {
+        .Some(entries) => entries.len(),
+        .None => fail SpikeError.Protocol {
+            detail: "system.multicall group has no nested array",
+        },
+    }
+}
+
+pub fn rpc_multicall(port: u16, secret: str) -> MulticallSummary
+    needs { http.Call }
+    fails { SpikeError }
+{
+    let body: str = rpc_post(port, "system.multicall", params_multicall(secret))?
+    let env: MulticallEnvelope = std.json.decode<MulticallEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    let groups: Vec<Vec<Vec<MulticallEntry>>> = match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(g), .None) => g,
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "system.multicall response has no result",
+        },
+    }
+    if groups.len() != 3u64 {
+        fail SpikeError.Protocol {
+            detail: "system.multicall returned ${groups.len()} results",
+        }
+    }
+    let g0: Vec<Vec<MulticallEntry>> = match groups.get_cloned(0u64) {
+        .Some(g) => g,
+        .None => fail SpikeError.Protocol { detail: "system.multicall missing result 0" },
+    }
+    let g1: Vec<Vec<MulticallEntry>> = match groups.get_cloned(1u64) {
+        .Some(g) => g,
+        .None => fail SpikeError.Protocol { detail: "system.multicall missing result 1" },
+    }
+    let g2: Vec<Vec<MulticallEntry>> = match groups.get_cloned(2u64) {
+        .Some(g) => g,
+        .None => fail SpikeError.Protocol { detail: "system.multicall missing result 2" },
+    }
+    let active: u64 = count_multicall_group(g0)?
+    let waiting: u64 = count_multicall_group(g1)?
+    let stopped: u64 = count_multicall_group(g2)?
+    MulticallSummary { active, waiting, stopped }
+}
+
+pub fn rpc_remove_download_result(
+    port: u16,
+    secret: str,
+    gid: str,
+) -> () needs { http.Call } fails { SpikeError } {
+    let body: str = rpc_post(port, "aria2.removeDownloadResult", params_two(secret, gid))?
+    let env: StringEnvelope = std.json.decode<StringEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(r), .None) => if r != "OK" {
+            fail SpikeError.Protocol {
+                detail: "aria2.removeDownloadResult returned non-OK",
+            }
+        },
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "aria2.removeDownloadResult response has no result",
+        },
+    }
+}
+
+pub fn rpc_shutdown(port: u16, secret: str) -> () needs { http.Call } fails { SpikeError } {
+    let body: str = rpc_post(port, "aria2.shutdown", params_token(secret))?
+    let env: StringEnvelope = std.json.decode<StringEnvelope>(body) catch {
+        err => fail SpikeError.Json { detail: std.text.show(err) },
+    }
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail SpikeError.Rpc { code: e.code, message: e.message.clone() },
+        (.Some(r), .None) => if r != "OK" {
+            fail SpikeError.Protocol { detail: "aria2.shutdown returned non-OK" }
+        },
+        (.None, .None) => fail SpikeError.Protocol {
+            detail: "aria2.shutdown response has no result",
+        },
+    }
+}
+
+fn sleep_ms(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.nanos(ms * 1_000_000u64))
+}
+
+pub fn wait_for_ready(port: u16, secret: str, timeout_ms: u64) -> str
+    needs { http.Call, std.sys.Clock }
+    fails { SpikeError }
+{
+    loop (waited: u64 = 0u64) {
+        let attempt: Result<str, SpikeError> = try rpc_get_version(port, secret)
+        match attempt {
+            .Ok(version) => break version,
+            .Err(_) => {
+                if waited >= timeout_ms {
+                    fail SpikeError.TimedOut { what: "aria2 RPC readiness" }
+                }
+                sleep_ms(100u64)
+                continue(waited + 100u64)
+            },
+        }
+    }
+}
+
+pub fn wait_probe_complete(
+    port: u16,
+    secret: str,
+    gid: str,
+    fallback_name: str,
+    timeout_ms: u64,
+) -> ProbeStatus needs { http.Call, std.sys.Clock } fails { SpikeError } {
+    loop (waited: u64 = 0u64) {
+        let st: ProbeStatus = rpc_tell_status(port, secret, gid, fallback_name)?
+        if st.status == "complete" {
+            break st
+        }
+        if st.status == "error" {
+            fail SpikeError.ProbeFailed { status: st.status, message: st.error_message }
+        }
+        if waited >= timeout_ms {
+            fail SpikeError.TimedOut { what: "aria2 dry-run probe" }
+        }
+        sleep_ms(100u64)
+        continue(waited + 100u64)
+    }
+}
+
+pub fn hex_encode(bytes: [u8]) -> str {
+    let out: str = ""
+    for b in bytes {
+        std.text.push_hex_u64(mut out, b.to_u64(), 2u64)
+    }
+    out
+}
+
+pub fn generate_secret() -> str needs { std.sys.Random } fails { SpikeError } {
+    let bytes: Vec<u8> = std.sys.Random.bytes(32u64) catch {
+        std.os.Errno { .. } => fail SpikeError.Io { detail: "random bytes unavailable" },
+    }
+    let secret: str = hex_encode(bytes.view_of())
+    if secret.len() != 64u64 {
+        fail SpikeError.Protocol { detail: "secret is not 64 hex characters" }
+    }
+    secret
+}
+
+pub fn render_aria2_conf(port: u16, secret: str, dir: str) -> str {
+    let out: str = "enable-rpc=true\n"
+    out.push("rpc-listen-all=false\n")
+    out.push("rpc-listen-port=$port\n")
+    out.push("rpc-secret=$secret\n")
+    out.push("rpc-allow-origin-all=false\n")
+    out.push("dir=$dir\n")
+    out.push("console-log-level=warn\n")
+    out.push("summary-interval=0\n")
+    out
+}
+
+pub fn write_aria2_conf(
+    path: str,
+    port: u16,
+    secret: str,
+    dir: str,
+) -> () needs { std.sys.Fs } fails { SpikeError } {
+    let content: str = render_aria2_conf(port, secret, dir)
+    let how: std.sys.OpenHow = std.sys.OpenHow.ReadWriteCreateNew
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(
+        std.path.OsPath.from_str(path),
+        how,
+        0o600u32,
+    ) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, content) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    let st: std.sys.Stat = std.sys.Fs.stat(path) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    let perms: u16 = st.mode & 0o777u16
+    if perms != 0o600u16 {
+        fail SpikeError.Protocol { detail: "aria2.conf mode is not 0600" }
+    }
+}
+
+pub fn spawn_aria2(conf_path: str) -> std.sys.IoChild
+    needs { std.sys.Process }
+    fails { SpikeError }
+{
+    let cmd: std.sys.Command = std.sys.command("aria2c")
+    std.sys.arg(mut cmd, "--conf-path=$conf_path")
+    let daemon_pid: u64 = std.sys.Process.pid().to_u64()
+    std.sys.arg(mut cmd, "--stop-with-process=$daemon_pid")
+    let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null,
+        stdout: std.sys.Stream.Null,
+        stderr: std.sys.Stream.Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    std.sys.spawn_io(cmd, opts) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+}
+
+fn pick_loopback_port() -> u16 needs { std.sys.Net } fails { SpikeError } {
+    let addr: std.sys.SocketAddr = std.sys.SocketAddr.localhost(0u16)
+    let opts: std.sys.ListenOptions = std.sys.ListenOptions { backlog: 4i32 }
+    let listener: std.os.Fd = std.sys.Net.listen(addr, opts) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    let port_res: Result<u16, std.sys.IoError> = try std.sys.Net.local_port(listener)
+    std.sys.Net.close_quiet(move listener)
+    match port_res {
+        .Ok(port) => if port == 0u16 {
+            fail SpikeError.Io { detail: "ephemeral port was zero" }
+        } else {
+            port
+        },
+        .Err(_) => fail SpikeError.Io { detail: "could not read ephemeral port" },
+    }
+}
+
+priv fn process_alive(pid: u64) -> bool needs { std.sys.Process } {
+    let alive: bool = try {
+        std.sys.Process.kill(pid, 0)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    alive
+}
+
+pub fn kill_stuck_process(
+    move child: std.sys.IoChild,
+    grace_ns: u64,
+) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let pid: u32 = child.pid()
+    if pid != 0u32 {
+        let kill_res: Result<(), std.os.Errno> =
+            try std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)
+        match kill_res {
+            .Ok(()) => (),
+            .Err(_) => (),
+        }
+    }
+    let exit: Option<std.sys.Exit> = child.wait_within(grace_ns) catch {
+        std.sys.IoError { .. } => .None,
+    }
+    child.abort()
+    exit
+}
+
+fn shutdown_child(
+    move child: std.sys.IoChild,
+    grace_ns: u64,
+) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let exit: Option<std.sys.Exit> = child.wait_within(grace_ns) catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match exit {
+        .Some(e) => {
+            child.abort()
+            .Some(e)
+        },
+        .None => kill_stuck_process(move child, grace_ns),
+    }
+}
+
+fn cleanup_dir_quiet(path: str) needs { std.sys.Fs } {
+    let res: Result<(), std.sys.IoError> = try std.sys.Fs.remove_tree(path)
+    match res {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+}
+
+fn write_line(line: str) needs { std.sys.Stdio } fails { SpikeError } {
+    let out: str = line.clone()
+    out.push("\n")
+    std.sys.Stdio.write_out(out) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+}
+
+fn run_spike() -> () needs { std.sys.Host, http.Call } fails { SpikeError } {
+    let args: Vec<str> = std.os.args()
+    let url: str = match args.get_cloned(0u64) {
+        .Some(u) => u,
+        .None => fail SpikeError.Protocol { detail: "usage: spike-aria2 <url>" },
+    }
+    if url.is_empty() {
+        fail SpikeError.Protocol { detail: "usage: spike-aria2 <url>" }
+    }
+
+    let base: str = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    let nonce_bytes: Vec<u8> = std.sys.Random.bytes(8u64) catch {
+        std.os.Errno { .. } => fail SpikeError.Io { detail: "random bytes unavailable" },
+    }
+    let nonce: str = hex_encode(nonce_bytes.view_of())
+    let pid: u32 = std.sys.Process.pid()
+    let dir: str = std.path.join(base, "sangria-aria2-spike-${pid}-$nonce")
+    std.sys.Fs.make_dir_all(dir) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    defer cleanup_dir_quiet(dir)
+
+    let probe_dir: str = std.path.join(dir, "probe")
+    std.sys.Fs.make_dir_all(probe_dir) catch {
+        err => fail SpikeError.Io { detail: std.text.show(err) },
+    }
+    let port: u16 = pick_loopback_port()?
+    let secret: str = generate_secret()?
+    let conf_path: str = std.path.join(dir, "aria2.conf")
+    write_aria2_conf(conf_path, port, secret, dir)?
+
+    let child: std.sys.IoChild = spawn_aria2(conf_path)?
+    let outcome: Result<ProbeStatus, SpikeError> = try {
+        let version: str = wait_for_ready(port, secret, 5_000u64)?
+        let gid: str = rpc_add_uri_dry_run(port, secret, url, probe_dir)?
+        let probe: ProbeStatus =
+            wait_probe_complete(port, secret, gid, "unknown", 20_000u64)?
+        let mc: MulticallSummary = rpc_multicall(port, secret)?
+        rpc_remove_download_result(port, secret, gid)?
+        let summary: str = "aria2 version $version | file=${probe.file_name}"
+        summary.push(" | size=${probe.total_bytes} bytes")
+        summary.push(" | multicall=ok active=${mc.active}")
+        summary.push(" waiting=${mc.waiting} stopped=${mc.stopped}")
+        write_line(summary)?
+        probe
+    }
+
+    match outcome {
+        .Ok(_) => {
+            let shutdown_res: Result<(), SpikeError> = try {
+                rpc_shutdown(port, secret)?
+            }
+            match shutdown_res {
+                .Ok(()) => {
+                    match shutdown_child(move child, 5_000_000_000u64) {
+                        .Some(std.sys.Exit.Code { code: 0u8 }) => (),
+                        .Some(other) => fail SpikeError.ChildExit {
+                            detail: std.text.show(other),
+                        },
+                        .None => fail SpikeError.TimedOut {
+                            what: "aria2 shutdown grace",
+                        },
+                    }
+                },
+                .Err(err) => {
+                    let _ = kill_stuck_process(move child, 2_000_000_000u64)
+                    fail err
+                },
+            }
+        },
+        .Err(err) => {
+            let _ = kill_stuck_process(move child, 2_000_000_000u64)
+            fail err
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let fetch_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let result: Result<(), SpikeError> = provide {
+        http.DnsLookup,
+        http.ClientFetch(fetch_cfg),
+        http.Call.FromClient,
+    } {
+        try run_spike()
+    }
+    match result {
+        .Ok(()) => 0u8,
+        .Err(err) => {
+            std.sys.Stdio.eprintln("spike-aria2 failed: $err")
+            1u8
+        },
+    }
+}
