@@ -1,0 +1,1076 @@
+namespace sangria
+
+// Per-download and bulk engine controls (DL-6, DL-7, SEC-6, api-contract §3.3, §9.7).
+
+priv fn ea_is_finished(status: str) -> bool {
+    status == "completed" || status == "failed"
+}
+
+priv fn ea_validate_name(name: str) -> bool {
+    let trimmed: str = name.trim()
+    let n: u64 = trimmed.len()
+    if n == 0u64 || n > 255u64 {
+        return false
+    }
+    if trimmed == "." || trimmed == ".." {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = trimmed.byte(i)
+        if b == 47u8 || b == 92u8 || b == 0u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn ea_not_found(id: u64) -> SangriaError {
+    sangria_error(404u16, "download_not_found", "Download $id was not found.")
+}
+
+priv fn ea_bad_status(message: str) -> SangriaError {
+    sangria_error(409u16, "bad_status", message)
+}
+
+priv fn ea_engine_unavailable() -> SangriaError {
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "The download engine is not running.",
+    )
+}
+
+priv fn ea_require_running() needs { Supervisor } fails { SangriaError } {
+    let sup: EngineInfo = Supervisor.state()
+    if sup.state != "running" {
+        fail ea_engine_unavailable()
+    }
+}
+
+priv fn ea_find_stored(items: Vec<StoredDownload>, id: u64) -> Option<StoredDownload> {
+    for item in items {
+        if item.id == id {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn ea_cleared_live(files: Vec<DownloadFile>) -> LiveMetrics {
+    LiveMetrics {
+        speed_bps: 0u64,
+        eta_seconds: .None,
+        connections: 0u64,
+        seeders: .None,
+        files: files.clone(),
+    }
+}
+
+priv fn ea_best_effort_remove_result(gid: str) needs { Aria2 } {
+    let res: Result<(), SangriaError> = try Aria2.remove_result(gid)
+    match res {
+        .Ok(()) => (),
+        .Err(SangriaError { .. }) => (),
+    }
+}
+
+pub fn engine_pause(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    now_ms: u64,
+) -> Download needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    ea_require_running()?
+    let found: Option<StoredDownload> = std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            ea_find_stored(st.downloads_file.downloads, id)
+        },
+    )
+    let stored: StoredDownload = match found {
+        .Some(v) => v,
+        .None => fail ea_not_found(id),
+    }
+    let allowed: bool = stored.status == "queued"
+        || stored.status == "preparing"
+        || stored.status == "downloading"
+    if !allowed {
+        fail ea_bad_status("The download cannot be paused in its current state.")
+    }
+    if stored.gid is .Some(gid) {
+        Aria2.pause(gid)?
+    }
+    let result: Result<(Download, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<EngineState, Result<(Download, ServerInfo), SangriaError>>(
+            state,
+            |mut st: EngineState| -> Result<(Download, ServerInfo), SangriaError> {
+                let updated_opt: Option<StoredDownload> = .None
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in mut downloads {
+                    if item.id == id {
+                        item.status = "paused"
+                        updated_opt = .Some(item.clone())
+                    }
+                    kept.push(item.clone())
+                }
+                st.downloads_file.downloads = kept
+                let updated: StoredDownload = match updated_opt {
+                    .Some(v) => v,
+                    .None => return .Err(ea_not_found(id)),
+                }
+                let files: Vec<DownloadFile> = Vec.new<DownloadFile>()
+                if st.live.lookup(id) is .Some(existing) {
+                    files = existing.files.clone()
+                }
+                let metrics: LiveMetrics = ea_cleared_live(files)
+                st.live.insert(id, metrics.clone())
+                let dl: Download = engine_to_download(updated, .Some(metrics))
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                st.last_published.insert(id, dl.clone())
+                st.last_persist_ms = now_ms
+                st.dirty_progress = false
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((dl, srv))
+            },
+        )
+    let pair: (Download, ServerInfo) = result?
+    Events.publish(SseEvent.Download(pair.0.clone()))
+    Events.publish(SseEvent.Server(pair.1))
+    pair.0
+}
+
+pub fn engine_resume(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    now_ms: u64,
+) -> Download needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    ea_require_running()?
+    let found: Option<StoredDownload> = std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            ea_find_stored(st.downloads_file.downloads, id)
+        },
+    )
+    let stored: StoredDownload = match found {
+        .Some(v) => v,
+        .None => fail ea_not_found(id),
+    }
+    if stored.status != "paused" {
+        fail ea_bad_status("The download cannot be resumed in its current state.")
+    }
+    if stored.gid is .Some(gid) {
+        Aria2.unpause(gid)?
+    }
+    let result: Result<(Download, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<EngineState, Result<(Download, ServerInfo), SangriaError>>(
+            state,
+            |mut st: EngineState| -> Result<(Download, ServerInfo), SangriaError> {
+                let updated_opt: Option<StoredDownload> = .None
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in mut downloads {
+                    if item.id == id {
+                        item.status = "queued"
+                        updated_opt = .Some(item.clone())
+                    }
+                    kept.push(item.clone())
+                }
+                st.downloads_file.downloads = kept
+                let updated: StoredDownload = match updated_opt {
+                    .Some(v) => v,
+                    .None => return .Err(ea_not_found(id)),
+                }
+                let live_opt: Option<LiveMetrics> = st.live.lookup(id)
+                let dl: Download = engine_to_download(updated, live_opt)
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                st.last_published.insert(id, dl.clone())
+                st.last_persist_ms = now_ms
+                st.dirty_progress = false
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((dl, srv))
+            },
+        )
+    let pair: (Download, ServerInfo) = result?
+    Events.publish(SseEvent.Download(pair.0.clone()))
+    Events.publish(SseEvent.Server(pair.1))
+    pair.0
+}
+
+pub fn engine_retry(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    now_ms: u64,
+) -> Download needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    ea_require_running()?
+    let found: Option<StoredDownload> = std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
+        state,
+        |mut st: EngineState| -> Option<StoredDownload> {
+            ea_find_stored(st.downloads_file.downloads, id)
+        },
+    )
+    let stored: StoredDownload = match found {
+        .Some(v) => v,
+        .None => fail ea_not_found(id),
+    }
+    if stored.status != "failed" {
+        fail ea_bad_status("Only a failed download can be retried.")
+    }
+    let uris: Vec<str> = Vec.new<str>()
+    uris.push(stored.source.clone())
+    let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
+    options.push(Aria2Option { key: "dir", value: stored.dir.clone() })
+    if stored.kind != "magnet" {
+        if ea_validate_name(stored.name) {
+            options.push(Aria2Option {
+                key: "out",
+                value: stored.name.trim().clone(),
+            })
+        }
+    }
+    let new_gid: str = Aria2.add_uri(uris, options)?
+    let next_status: str = if stored.kind == "magnet" { "preparing" } else { "queued" }
+    let result: Result<(Download, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<EngineState, Result<(Download, ServerInfo), SangriaError>>(
+            state,
+            |mut st: EngineState| -> Result<(Download, ServerInfo), SangriaError> {
+                let updated_opt: Option<StoredDownload> = .None
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in mut downloads {
+                    if item.id == id {
+                        item.gid = .Some(new_gid.clone())
+                        item.status = next_status.clone()
+                        item.error = .None
+                        item.finished_at_ms = .None
+                        updated_opt = .Some(item.clone())
+                    }
+                    kept.push(item.clone())
+                }
+                st.downloads_file.downloads = kept
+                let updated: StoredDownload = match updated_opt {
+                    .Some(v) => v,
+                    .None => return .Err(ea_not_found(id)),
+                }
+                let metrics: LiveMetrics = ea_cleared_live(Vec.new<DownloadFile>())
+                st.live.insert(id, metrics.clone())
+                let dl: Download = engine_to_download(updated, .Some(metrics))
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                st.last_published.insert(id, dl.clone())
+                st.last_persist_ms = now_ms
+                st.dirty_progress = false
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((dl, srv))
+            },
+        )
+    let pair: (Download, ServerInfo) = result?
+    Events.publish(SseEvent.Download(pair.0.clone()))
+    Events.publish(SseEvent.Server(pair.1))
+    pair.0
+}
+
+pub fn engine_remove(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    delete_files: bool,
+) needs { Aria2, Supervisor, Store, Events, Push, std.sys.Fs } fails { SangriaError } {
+    let info: Option<(StoredDownload, Vec<DownloadFile>)> =
+        std.sync.Shared.with_mutex<
+            EngineState,
+            Option<(StoredDownload, Vec<DownloadFile>)>,
+        >(
+            state,
+            |mut st: EngineState| -> Option<(StoredDownload, Vec<DownloadFile>)> {
+                match ea_find_stored(st.downloads_file.downloads, id) {
+                    .Some(stored) => {
+                        let files: Vec<DownloadFile> = Vec.new<DownloadFile>()
+                        if st.live.lookup(id) is .Some(metrics) {
+                            files = metrics.files.clone()
+                        }
+                        .Some((stored, files))
+                    },
+                    .None => .None,
+                }
+            },
+        )
+    let (stored, cached_files): (StoredDownload, Vec<DownloadFile>) = match info {
+        .Some(pair) => pair,
+        .None => fail ea_not_found(id),
+    }
+    let unfinished: bool = !ea_is_finished(stored.status)
+    let reported: Vec<str> = Vec.new<str>()
+    if unfinished && stored.gid is .Some(gid) {
+        ea_require_running()?
+        let fetched: Result<Vec<Aria2FileEntry>, SangriaError> = try Aria2.get_files(gid)
+        match fetched {
+            .Ok(entries) => {
+                for entry in entries {
+                    if !entry.path.is_empty() && !entry.path.starts_with("[METADATA]") {
+                        reported.push(entry.path.clone())
+                    }
+                }
+            },
+            .Err(SangriaError { .. }) => (),
+        }
+        if reported.is_empty() {
+            for file in cached_files {
+                if !file.path.is_empty() {
+                    reported.push(std.path.join(stored.dir, file.path))
+                }
+            }
+            if stored.path is .Some(p) {
+                if !p.is_empty() {
+                    reported.push(p.clone())
+                }
+            }
+        }
+        Aria2.remove(gid, true)?
+        ea_best_effort_remove_result(gid)
+    }
+    let removed: Result<ServerInfo, SangriaError> =
+        std.sync.Shared.with_mutex<EngineState, Result<ServerInfo, SangriaError>>(
+            state,
+            |mut st: EngineState| -> Result<ServerInfo, SangriaError> {
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in downloads {
+                    if item.id != id {
+                        kept.push(item.clone())
+                    }
+                }
+                st.downloads_file.downloads = kept
+                let _live_removed: Option<LiveMetrics> = st.live.remove(id)
+                let _published_removed: Option<Download> = st.last_published.remove(id)
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok(srv)
+            },
+        )
+    let srv: ServerInfo = removed?
+    if delete_files {
+        safe_delete_download_files(
+            stored.dir.clone(),
+            reported,
+            stored.path.clone(),
+            stored.file_count > 1u64,
+        )
+    }
+    Events.publish(SseEvent.DownloadRemoved(id))
+    Events.publish(SseEvent.Server(srv))
+}
+
+pub fn engine_pause_all(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    now_ms: u64,
+) -> u64 needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    ea_require_running()?
+    let gids: Vec<str> = std.sync.Shared.with_mutex<EngineState, Vec<str>>(
+        state,
+        |mut st: EngineState| -> Vec<str> {
+            let out: Vec<str> = Vec.new<str>()
+            for item in st.downloads_file.downloads {
+                let allowed: bool = item.status == "queued"
+                    || item.status == "preparing"
+                    || item.status == "downloading"
+                if allowed {
+                    if item.gid is .Some(gid) {
+                        out.push(gid.clone())
+                    }
+                }
+            }
+            out
+        },
+    )
+    for gid in gids {
+        Aria2.pause(gid)?
+    }
+    let result: Result<(Vec<Download>, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<
+            EngineState,
+            Result<(Vec<Download>, ServerInfo), SangriaError>,
+        >(
+            state,
+            |mut st: EngineState| -> Result<(Vec<Download>, ServerInfo), SangriaError> {
+                let affected: Vec<Download> = Vec.new<Download>()
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in mut downloads {
+                    let allowed: bool = item.status == "queued"
+                        || item.status == "preparing"
+                        || item.status == "downloading"
+                    if allowed {
+                        item.status = "paused"
+                        let files: Vec<DownloadFile> = Vec.new<DownloadFile>()
+                        if st.live.lookup(item.id) is .Some(existing) {
+                            files = existing.files.clone()
+                        }
+                        let metrics: LiveMetrics = ea_cleared_live(files)
+                        st.live.insert(item.id, metrics.clone())
+                        let dl: Download = engine_to_download(item.clone(), .Some(metrics))
+                        st.last_published.insert(item.id, dl.clone())
+                        affected.push(dl)
+                    }
+                    kept.push(item.clone())
+                }
+                st.downloads_file.downloads = kept
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                st.last_persist_ms = now_ms
+                st.dirty_progress = false
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((affected, srv))
+            },
+        )
+    let pair: (Vec<Download>, ServerInfo) = result?
+    let affected: Vec<Download> = pair.0
+    let count: u64 = affected.len()
+    for dl in affected {
+        Events.publish(SseEvent.Download(dl.clone()))
+    }
+    Events.publish(SseEvent.Server(pair.1))
+    count
+}
+
+pub fn engine_resume_all(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    now_ms: u64,
+) -> u64 needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+    ea_require_running()?
+    let gids: Vec<str> = std.sync.Shared.with_mutex<EngineState, Vec<str>>(
+        state,
+        |mut st: EngineState| -> Vec<str> {
+            let out: Vec<str> = Vec.new<str>()
+            for item in st.downloads_file.downloads {
+                if item.status == "paused" {
+                    if item.gid is .Some(gid) {
+                        out.push(gid.clone())
+                    }
+                }
+            }
+            out
+        },
+    )
+    for gid in gids {
+        Aria2.unpause(gid)?
+    }
+    let result: Result<(Vec<Download>, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<
+            EngineState,
+            Result<(Vec<Download>, ServerInfo), SangriaError>,
+        >(
+            state,
+            |mut st: EngineState| -> Result<(Vec<Download>, ServerInfo), SangriaError> {
+                let affected: Vec<Download> = Vec.new<Download>()
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in mut downloads {
+                    if item.status == "paused" {
+                        item.status = "queued"
+                        let live_opt: Option<LiveMetrics> = st.live.lookup(item.id)
+                        let dl: Download = engine_to_download(item.clone(), live_opt)
+                        st.last_published.insert(item.id, dl.clone())
+                        affected.push(dl)
+                    }
+                    kept.push(item.clone())
+                }
+                st.downloads_file.downloads = kept
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                st.last_persist_ms = now_ms
+                st.dirty_progress = false
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((affected, srv))
+            },
+        )
+    let pair: (Vec<Download>, ServerInfo) = result?
+    let affected: Vec<Download> = pair.0
+    let count: u64 = affected.len()
+    for dl in affected {
+        Events.publish(SseEvent.Download(dl.clone()))
+    }
+    Events.publish(SseEvent.Server(pair.1))
+    count
+}
+
+pub fn engine_clear_finished(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+) -> u64 needs { Supervisor, Store, Events, Push } fails { SangriaError } {
+    let result: Result<(Vec<u64>, ServerInfo), SangriaError> =
+        std.sync.Shared.with_mutex<
+            EngineState,
+            Result<(Vec<u64>, ServerInfo), SangriaError>,
+        >(
+            state,
+            |mut st: EngineState| -> Result<(Vec<u64>, ServerInfo), SangriaError> {
+                let removed_ids: Vec<u64> = Vec.new<u64>()
+                let kept: Vec<StoredDownload> = Vec.new<StoredDownload>()
+                let downloads: Vec<StoredDownload> = std.mem.take(
+                    mut st.downloads_file.downloads,
+                )
+                for item in downloads {
+                    if ea_is_finished(item.status) {
+                        removed_ids.push(item.id)
+                        let _live_removed: Option<LiveMetrics> = st.live.remove(item.id)
+                        let _published_removed: Option<Download> = st.last_published.remove(
+                            item.id,
+                        )
+                    } else {
+                        kept.push(item.clone())
+                    }
+                }
+                st.downloads_file.downloads = kept
+                let save_res: Result<(), SangriaError> = try Store.save_downloads(
+                    st.downloads_file,
+                )
+                match save_res {
+                    .Ok(()) => (),
+                    .Err(err) => return .Err(err),
+                }
+                let engine_info: EngineInfo = Supervisor.state()
+                let push_info: PushInfo = Push.config()
+                let srv: ServerInfo = engine_build_server_info(st, engine_info, push_info)
+                st.last_server_speed = srv.speed_bps
+                st.last_server_active = srv.active_count
+                st.last_server_completed = srv.completed_total
+                st.last_server_failed = srv.failed_total
+                st.last_engine_state = srv.engine.state.clone()
+                .Ok((removed_ids, srv))
+            },
+        )
+    let pair: (Vec<u64>, ServerInfo) = result?
+    let removed_ids: Vec<u64> = pair.0
+    let count: u64 = removed_ids.len()
+    for id in removed_ids {
+        Events.publish(SseEvent.DownloadRemoved(id))
+    }
+    Events.publish(SseEvent.Server(pair.1))
+    count
+}
+
+// SEC-6: symlink-safe deletion of files reported by aria2 for one download.
+
+priv fn sec6_has_nul(s: str) -> bool {
+    let n: u64 = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        if s.byte(i) == 0u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn sec6_valid_candidate(path: str) -> bool {
+    if path.is_empty() {
+        return false
+    }
+    if !path.starts_with("/") {
+        return false
+    }
+    if path.starts_with("[METADATA]") {
+        return false
+    }
+    if sec6_has_nul(path) {
+        return false
+    }
+    let n: u64 = path.len()
+    if n > 1u64 && path.byte(n - 1u64) == 47u8 {
+        return false
+    }
+    let i: u64 = 1u64
+    let seg_start: u64 = 1u64
+    while i <= n {
+        let at_end: bool = i == n
+        let is_slash: bool = !at_end && path.byte(i) == 47u8
+        if at_end || is_slash {
+            let seg_len: u64 = i - seg_start
+            if seg_len == 0u64 {
+                if !(at_end && n == 1u64) {
+                    return false
+                }
+            } else {
+                if !path.is_char_boundary(seg_start) || !path.is_char_boundary(i) {
+                    return false
+                }
+                let seg: str = path[seg_start..i].clone()
+                if seg == "." || seg == ".." {
+                    return false
+                }
+                if seg.starts_with("[METADATA]") {
+                    return false
+                }
+            }
+            seg_start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn sec6_valid_segment(seg: str) -> bool {
+    if seg.is_empty() {
+        return false
+    }
+    seg != "." && seg != ".."
+}
+
+priv fn sec6_strictly_inside(canon_dir: str, candidate: str) -> bool {
+    if candidate.len() <= canon_dir.len() {
+        return false
+    }
+    if canon_dir == "/" {
+        return candidate.starts_with("/") && candidate.len() > 1u64
+    }
+    if !candidate.starts_with(canon_dir) {
+        return false
+    }
+    let after: u64 = canon_dir.len()
+    if after >= candidate.len() || !candidate.is_char_boundary(after) {
+        return false
+    }
+    if candidate.byte(after) != 47u8 {
+        return false
+    }
+    candidate.len() > after + 1u64
+}
+
+priv fn sec6_strip_trailing_slash(path: str) -> str {
+    let n: u64 = path.len()
+    if n == 0u64 {
+        return path.clone()
+    }
+    let end: u64 = n
+    while end > 1u64 && path.byte(end - 1u64) == 47u8 {
+        end = end - 1u64
+    }
+    if end == n {
+        return path.clone()
+    }
+    if !path.is_char_boundary(end) {
+        return path.clone()
+    }
+    path[0u64..end].clone()
+}
+
+priv fn sec6_join(parent: str, child: str) -> str {
+    if parent == "/" {
+        "/$child"
+    } else {
+        "$parent/$child"
+    }
+}
+
+priv fn sec6_canon_dir(download_dir: str) -> Option<str> needs { std.sys.Fs } {
+    if download_dir.is_empty() {
+        return .None
+    }
+    if !download_dir.starts_with("/") {
+        return .None
+    }
+    if sec6_has_nul(download_dir) {
+        return .None
+    }
+    let resolved_res: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(download_dir)
+    let raw: str = match resolved_res {
+        .Ok(v) => v,
+        .Err(_) => std.path.normalize(download_dir),
+    }
+    let canon: str = sec6_strip_trailing_slash(raw)
+    if canon.is_empty() || !canon.starts_with("/") {
+        return .None
+    }
+    if sec6_has_nul(canon) {
+        return .None
+    }
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_os(
+        std.path.OsPath.from_str(canon),
+    )
+    let st: std.sys.Stat = match st_res {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    if st.kind != std.sys.FileKind.Dir {
+        return .None
+    }
+    .Some(canon)
+}
+
+priv fn sec6_segments(path: str, start: u64) -> Vec<str> {
+    let out: Vec<str> = Vec.new<str>()
+    let n: u64 = path.len()
+    if start >= n {
+        return out
+    }
+    let seg_start: u64 = start
+    let i: u64 = start
+    while i < n {
+        if path.byte(i) == 47u8 {
+            if i > seg_start && path.is_char_boundary(seg_start) && path.is_char_boundary(i) {
+                out.push(path[seg_start..i].clone())
+            }
+            seg_start = i + 1u64
+        }
+        i = i + 1u64
+    }
+    if n > seg_start && path.is_char_boundary(seg_start) && path.is_char_boundary(n) {
+        out.push(path[seg_start..n].clone())
+    }
+    out
+}
+
+priv fn sec6_verified_parent(
+    canon_dir: str,
+    candidate: str,
+) -> Option<str> needs { std.sys.Fs } {
+    if !sec6_valid_candidate(candidate) {
+        return .None
+    }
+    if !sec6_strictly_inside(canon_dir, candidate) {
+        return .None
+    }
+    let start: u64 = if canon_dir == "/" { 1u64 } else { canon_dir.len() + 1u64 }
+    let segs: Vec<str> = sec6_segments(candidate, start)
+    let count: u64 = segs.len()
+    if count == 0u64 {
+        return .None
+    }
+    let cur: str = canon_dir.clone()
+    let idx: u64 = 0u64
+    while idx + 1u64 < count {
+        let seg: str = match segs.get_cloned(idx) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+        if !sec6_valid_segment(seg) {
+            return .None
+        }
+        cur = sec6_join(cur, seg)
+        let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_os(
+            std.path.OsPath.from_str(cur),
+        )
+        let st: std.sys.Stat = match st_res {
+            .Ok(v) => v,
+            .Err(_) => return .None,
+        }
+        if st.kind != std.sys.FileKind.Dir {
+            return .None
+        }
+        idx = idx + 1u64
+    }
+    let last: str = match segs.get_cloned(count - 1u64) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    if !sec6_valid_segment(last) {
+        return .None
+    }
+    let parent_res: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(cur)
+    let resolved_parent: str = match parent_res {
+        .Ok(v) => v,
+        .Err(_) => return .None,
+    }
+    let parent_ok: bool = resolved_parent == canon_dir
+        || sec6_strictly_inside(canon_dir, resolved_parent)
+    if !parent_ok {
+        return .None
+    }
+    .Some(sec6_join(cur, last))
+}
+
+priv fn sec6_delete_file(
+    canon_dir: str,
+    candidate: str,
+) -> bool needs { std.sys.Fs } {
+    let target_opt: Option<str> = sec6_verified_parent(canon_dir, candidate)
+    let target: str = match target_opt {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_os(
+        std.path.OsPath.from_str(target),
+    )
+    let st: std.sys.Stat = match st_res {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if st.kind != std.sys.FileKind.File {
+        return false
+    }
+    let rm_res: Result<(), std.sys.IoError> = try std.sys.Fs.remove(target)
+    match rm_res {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn sec6_path_verified(
+    canon_dir: str,
+    candidate: str,
+) -> bool needs { std.sys.Fs } {
+    let target_opt: Option<str> = sec6_verified_parent(canon_dir, candidate)
+    let target: str = match target_opt {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_os(
+        std.path.OsPath.from_str(target),
+    )
+    match st_res {
+        .Ok(st) => {
+            if st.kind == std.sys.FileKind.File {
+                true
+            } else if st.kind == std.sys.FileKind.Dir {
+                true
+            } else {
+                false
+            }
+        },
+        .Err(std.sys.IoError { .. }) => true,
+    }
+}
+
+priv fn sec6_try_remove_empty_dir(
+    canon_dir: str,
+    dir_path: str,
+) -> bool needs { std.sys.Fs } {
+    let target_opt: Option<str> = sec6_verified_parent(canon_dir, dir_path)
+    let target: str = match target_opt {
+        .Some(v) => v,
+        .None => return false,
+    }
+    let st_res: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat_os(
+        std.path.OsPath.from_str(target),
+    )
+    let st: std.sys.Stat = match st_res {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if st.kind != std.sys.FileKind.Dir {
+        return false
+    }
+    let resolved_res: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(target)
+    let resolved: str = match resolved_res {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if !sec6_strictly_inside(canon_dir, resolved) {
+        return false
+    }
+    let list_res: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(
+        target,
+    )
+    let entries: Vec<std.sys.DirEntry> = match list_res {
+        .Ok(v) => v,
+        .Err(_) => return false,
+    }
+    if entries.len() != 0u64 {
+        return false
+    }
+    let rm_res: Result<(), std.sys.IoError> = try std.sys.Fs.remove(target)
+    match rm_res {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+}
+
+priv fn sec6_depth(path: str) -> u64 {
+    let depth: u64 = 0u64
+    let n: u64 = path.len()
+    let i: u64 = 0u64
+    while i < n {
+        if path.byte(i) == 47u8 {
+            depth = depth + 1u64
+        }
+        i = i + 1u64
+    }
+    depth
+}
+
+priv fn sec6_add_dir_candidates(
+    canon_dir: str,
+    path: str,
+    mut out: Vec<str>,
+) {
+    if !sec6_valid_candidate(path) {
+        return
+    }
+    if !sec6_strictly_inside(canon_dir, path) {
+        return
+    }
+    let cur: Option<str> = .Some(path.clone())
+    while cur is .Some(p) {
+        if p == canon_dir || !sec6_strictly_inside(canon_dir, p) {
+            break
+        }
+        if !out.contains(p.clone()) {
+            out.push(p.clone())
+        }
+        let parent: Option<str> = match std.path.parent_view(p) {
+            .Some(v) => .Some(v.to_owned()),
+            .None => .None,
+        }
+        cur = parent
+    }
+}
+
+pub fn safe_delete_download_files(
+    download_dir: str,
+    reported_files: Vec<str>,
+    primary_path: Option<str>,
+    is_multi_file: bool,
+) needs { std.sys.Fs } {
+    let canon_opt: Option<str> = sec6_canon_dir(download_dir)
+    let canon_dir: str = match canon_opt {
+        .Some(v) => v,
+        .None => return,
+    }
+    let targets: Vec<str> = Vec.new<str>()
+    let reported_count: u64 = reported_files.len()
+    if reported_count > 0u64 {
+        let i: u64 = 0u64
+        while i < reported_count {
+            if reported_files.get_cloned(i) is .Some(path) {
+                targets.push(path)
+            }
+            i = i + 1u64
+        }
+    } else if primary_path is .Some(pp) {
+        targets.push(pp.clone())
+    }
+    let target_count: u64 = targets.len()
+    let t: u64 = 0u64
+    while t < target_count {
+        if targets.get_view(t) is .Some(path) {
+            if sec6_delete_file(canon_dir, path) {
+                let control: str = "$path.aria2"
+                let _ = sec6_delete_file(canon_dir, control)
+            }
+        }
+        t = t + 1u64
+    }
+    if primary_path is .Some(pp) {
+        if sec6_path_verified(canon_dir, pp) {
+            let control: str = "$pp.aria2"
+            let _ = sec6_delete_file(canon_dir, control)
+        }
+    }
+    if is_multi_file {
+        let dirs: Vec<str> = Vec.new<str>()
+        let r: u64 = 0u64
+        while r < reported_count {
+            if reported_files.get_view(r) is .Some(path) {
+                sec6_add_dir_candidates(canon_dir, path, mut dirs)
+            }
+            r = r + 1u64
+        }
+        if primary_path is .Some(pp) {
+            sec6_add_dir_candidates(canon_dir, pp, mut dirs)
+        }
+        dirs.sort_by(|a: str, b: str| -> Ordering {
+            let da: u64 = sec6_depth(a)
+            let db: u64 = sec6_depth(b)
+            match std.Ord.cmp(db, da) {
+                .Equal => std.Ord.cmp(b.len(), a.len()),
+                other => other,
+            }
+        })
+        let dcount: u64 = dirs.len()
+        let d: u64 = 0u64
+        while d < dcount {
+            if dirs.get_view(d) is .Some(path) {
+                let _ = sec6_try_remove_empty_dir(canon_dir, path)
+            }
+            d = d + 1u64
+        }
+    }
+}
