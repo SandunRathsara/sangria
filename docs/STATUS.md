@@ -2,8 +2,8 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** Wave 6 complete & PASSED (11/11 Wave 6 tasks merged on first attempt: T-15, T-16, T-19, T-21, T-23, T-24, T-25, T-26, T-27, T-43, T-44; plus Wave 7 T-20 already merged; 24/24 workers passed first try). Now executing Wave 7 (5 parallel workers: T-17, T-28, T-45, T-49, T-51; next up: T-18, T-46, T-47, T-50, then Wave 8 T-48, T-29, T-52).
-- **Next action:** Verify and merge Wave 7 workers (with full W* review + adversarial tests on T-17 and T-51), wire Wave 7 web routes into `App.svelte` and `package.json` build, finish remaining Wave 7 tasks (T-18, T-46, T-47, T-50), then execute Wave 8 (T-48, T-29, T-52).
+- **Current wave:** Wave 7 in progress (T-17, T-20, T-28 merged; 27/27 workers passed first try). Currently 5 parallel workers running: T-18, T-45, T-46, T-49, T-51 (remaining Wave 7: T-47, T-50; then Wave 8: T-48, T-29, T-52).
+- **Next action:** Verify and merge T-18, T-45, T-46, T-49, T-51 (full W* review on T-51), wire Wave 7 web routes into `App.svelte` and `package.json`, dispatch T-47 & T-50, then execute Wave 8 (T-48, T-29, T-52).
 - **Wave 6 summary:**
   - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
   - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
@@ -12,7 +12,7 @@
   - T-23 (`9aa7b37`), T-24 (`e260214`), T-25 (`db04706`): Complete §3.1–§3.5 & §4 HTTP/SSE handler modules tested through `http.TestServer` / `http.SseHub.Memory`.
   - T-26 (`a8462b0`, W*), T-27 (`7b3ff5d`, W*): VAPID keypair/JWT signing + RFC 8291 `aes128gcm` encryption & 1000-byte UTF-8-safe payload builder.
   - T-43 (`37d0e2b` + favicon `1866852`), T-44 (`a97250a`): App shell, router, header, toolbar, connection banner (Playwright verified at 360/768/1280px), and DownloadCard/ProgressBar/StatusLabel/Skeleton.
-- **Baseline gate (`main`):** `./scripts/check.sh all` green — 88 daemon tests (0 lint), 97 web Vitest tests + 5 Playwright mock tests (53.5/300 KiB gzip), `shellcheck` clean.
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 98 daemon tests (0 lint), 97 web Vitest tests + 5 Playwright mock tests (53.5/300 KiB gzip), `shellcheck` clean.
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -65,7 +65,7 @@
 | T-25 | API: events | W | max | done | t3/sse-events-hub | `db04706` | `verify-task T-25 PASS; ok: check; ok: 0 lint findings; passed=81 (all 7 SSE frame types, snapshot-on-connect + broadcast, engine-error isolation, close unsubscribe); check all OK` |
 | T-26 | Push: VAPID | W* | high | done | t3/web-push-vapid-keys-jwt | `a8462b0` | `verify-task T-26 PASS + W* full review; ok: check; ok: 0 lint findings; passed=62 (keygen/reload, corrupt/mismatch reject, ES256 JWT sign/verify, origin/auth header, DER<->raw); check all OK` |
 | T-27 | Push: encryption | W* | high | done | t3/0455e77b | `7b3ff5d` | `verify-task T-27 PASS + W* full review; ok: check; ok: 0 lint findings; passed=74 (RFC 8291 Appendix A exact 144B, padded/unpadded key validation, payload builders, 1000B UTF-8 truncation); check all OK` |
-| T-28 | Push: sender | W | max | in_progress | — | — | — |
+| T-28 | Push: sender | W | max | done | t3/push-live-sender-worker | `34a5d81` | `verify-task T-28 PASS; ok: check; ok: 0 lint findings; passed=98 (VAPID+RFC8291 live push, 404/410 auto-prune, 429/5xx retry backoff, non-blocking worker, disabled push); check all OK` |
 | T-29 | Wiring and CLI | O | — | pending | — | — | — |
 | T-40 | Tokens and base components | W | high | done | t3/tokens-base-svelte-components | `02cf1f0` | `verify-task T-40 PASS; tokens.css byte-identical; 0 inline styles/scripts; svelte-check 0 err; vitest 35 passed; bundle 43.9/300 KiB; Chromium screenshot visual match OK; check all OK` |
 | T-41 | API client and stores | W | high | done | t3/web-api-client-stores | `5c3a0d2` | `verify-task T-41 PASS; svelte-check 0 err; eslint/prettier ok; vitest 50 passed (all 70+5 link vectors, formatters, client, SSE/polling fallback, 7 rune stores); bundle 43.9/300 KiB; check all OK` |
@@ -73,7 +73,7 @@
 | T-43 | App shell | W | high | done | t3/app-shell-router | `37d0e2b` | `verify-task T-43 PASS; Playwright 5 passed (360/768/1280 breakpoints, screenshots visually verified, banner/stale, themes); vitest 97 passed; bundle 53.5/300 KiB; added SVG favicon in 1866852; check all OK` |
 | T-44 | Download card and progress bar | W | max | done | t3/download-card-components | `a97250a` | `verify-task T-44 PASS; all 6 statuses + unknown/0B/completed motion, CSSOM-only --progress, monotonic no-backwards test, ARIA; vitest 76 passed; check all OK` |
 | T-45 | Downloads list | W | high | in_progress | — | — | — |
-| T-46 | Detail and remove | W | high | pending | — | — | — |
+| T-46 | Detail and remove | W | high | in_progress | — | — | — |
 | T-47 | Add dialog and link input | W | max | pending | — | — | — |
 | T-48 | Previews and start | W | max | pending | — | — | — |
 | T-49 | Folder browser and locations | W | high | in_progress | — | — | — |
