@@ -83,11 +83,11 @@
 | T-60 | End-to-end harness | W | high | done | t3/e2e-test-harness | `2fafaa6` | `verify-task T-60 PASS; shellcheck scripts/e2e.sh ok; ./scripts/e2e.sh ran twice cleanly (65536B byte-verified download + delete + SIGTERM exit 0 + 0 orphan aria2c); check all OK` |
 | T-61 | End-to-end tests | W | max | in_progress | — | — | — |
 | T-62 | Packaging | W | high | done | t3/release-packaging-service-units | `83f48ec` | `verify-task T-62 PASS; build-release.sh + SHA256SUMS.txt OK; unpacked binary served adjacent web/ with SANGRIA_WEB_DIR unset & SIGTERM exit 0; plistlib + shellcheck OK` |
-| T-63 | Installer: install and update | W* | max | in_progress | — | — | — |
-| T-64 | Installer: uninstall and smoke test | W* | high | pending | — | — | — |
+| T-63 | Installer: install and update | W* | max | done | t3/installer-install-update | `d07ccd5` | `verify-task T-63 PASS + W* full line-by-line review + adversarial container tests (root refusal, bad checksum, bad port/repo, fresh+update sentinel preservation, stubbed tailscale 443->8443 fallback); shellcheck OK` |
+| T-64 | Installer: uninstall and smoke test | W* | high | in_progress | — | — | — |
 | T-65 | CI workflow | W | high | pending | — | — | — |
 | T-66 | Release workflow | W* | high | pending | — | — | — |
-| T-67 | Documentation | W | low | pending | — | — | — |
+| T-67 | Documentation | W | low | in_progress | — | — | — |
 | T-68 | Real-daemon visual and device pass | O | — | pending | — | — | — |
 | T-69 | Final acceptance | O | — | pending | — | — | — |
 
