@@ -1,0 +1,792 @@
+namespace sangria
+
+// Scriptable in-memory Aria2 layer for tests (implementation-plan §5.1, T-14).
+// Mirrors aria2 1.37.0 behaviours verified in T-05: paused magnet jobs have
+// totalLength 0 until unpaused, and changeOption updates dir without moving
+// getFiles paths.
+
+pub struct FakeAria2State {
+    pub next_gid: u64,
+    pub version: str,
+    pub unavailable: bool,
+    pub jobs: Vec<Aria2Job>,
+    pub calls: Vec<str>,
+    pub last_options: Vec<Aria2Option>,
+    pub session_saved_count: u64,
+    pub shutdown_count: u64,
+}
+
+pub fn fake_aria2_new() -> std.sync.Shared<std.sync.Mutex<FakeAria2State>> {
+    std.sync.Shared.new_mutex<FakeAria2State>(FakeAria2State {
+        next_gid: 1u64,
+        version: "1.37.0",
+        unavailable: false,
+        jobs: Vec.new<Aria2Job>(),
+        calls: Vec.new<str>(),
+        last_options: Vec.new<Aria2Option>(),
+        session_saved_count: 0u64,
+        shutdown_count: 0u64,
+    })
+}
+
+priv fn fake_unavailable_error() -> SangriaError {
+    sangria_error(503u16, "engine_unavailable", "Fake aria2 is unavailable.")
+}
+
+priv fn fake_not_found_error(gid: str) -> SangriaError {
+    sangria_error(404u16, "not_found", "Fake aria2 job not found: $gid")
+}
+
+priv fn fake_is_terminal(status: str) -> bool {
+    status == "complete" || status == "error" || status == "removed"
+}
+
+priv fn fake_is_stopped(status: str) -> bool {
+    fake_is_terminal(status)
+}
+
+priv fn fake_option_value(options: Vec<Aria2Option>, key: str) -> Option<str> {
+    for opt in options {
+        if opt.key == key {
+            return .Some(opt.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn fake_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+priv fn fake_starts_with_ci(s: str, prefix: str) -> bool {
+    let plen: u64 = prefix.len()
+    if plen > s.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < plen {
+        if fake_lower_byte(s.byte(i)) != fake_lower_byte(prefix.byte(i)) {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn fake_path_end(uri: str) -> u64 {
+    let n: u64 = uri.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = uri.byte(i)
+        if b == 63u8 || b == 35u8 {
+            return i
+        }
+        i = i + 1u64
+    }
+    n
+}
+
+priv fn fake_url_filename(uri: str) -> str {
+    let end: u64 = fake_path_end(uri)
+    let last_slash: Option<u64> = .None
+    let i: u64 = 0u64
+    while i < end {
+        if uri.byte(i) == 47u8 {
+            last_slash = .Some(i)
+        }
+        i = i + 1u64
+    }
+    let seg_start: u64 = match last_slash {
+        .Some(pos) => pos + 1u64,
+        .None => 0u64,
+    }
+    if seg_start >= end {
+        return "download"
+    }
+    if !uri.is_char_boundary(seg_start) || !uri.is_char_boundary(end) {
+        return "download"
+    }
+    let seg: str = uri[seg_start..end].clone()
+    if seg.is_empty() {
+        "download"
+    } else {
+        seg
+    }
+}
+
+priv fn fake_sum_file_lengths(files: Vec<Aria2FileEntry>) -> u64 {
+    let total: u64 = 0u64
+    for entry in files {
+        total = std.u64.saturating_add(total, entry.length)
+    }
+    total
+}
+
+priv fn fake_find_job_index(jobs: Vec<Aria2Job>, gid: str) -> Option<u64> {
+    let i: u64 = 0u64
+    for job in jobs {
+        if job.gid == gid {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn fake_add_locked(
+    mut st: FakeAria2State,
+    uris: Vec<str>,
+    options: Vec<Aria2Option>,
+) -> Result<str, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("add_uri")
+    let dir: str = fake_option_value(options, "dir") ?? ""
+    let out_opt: Option<str> = fake_option_value(options, "out")
+    let _dry_run: Option<str> = fake_option_value(options, "dry-run")
+    let _pause_metadata: Option<str> = fake_option_value(options, "pause-metadata")
+    st.last_options = options.clone()
+    let first_uri: str = uris.get_cloned(0u64) ?? ""
+    let is_magnet: bool = fake_starts_with_ci(first_uri, "magnet:?")
+    let num: u64 = st.next_gid
+    st.next_gid = std.u64.saturating_add(num, 1u64)
+    let gid: str = "gid-$num"
+    let file_path: str = if is_magnet {
+        "[METADATA]"
+    } else {
+        let fname: str = match out_opt {
+            .Some(v) => {
+                if v.is_empty() {
+                    fake_url_filename(first_uri)
+                } else {
+                    v
+                }
+            },
+            .None => fake_url_filename(first_uri),
+        }
+        std.path.join(dir, fname)
+    }
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    files.push(Aria2FileEntry {
+        index: 0u64,
+        path: file_path,
+        length: 0u64,
+        completed_length: 0u64,
+    })
+    st.jobs.push(Aria2Job {
+        gid: gid.clone(),
+        status: "active",
+        total_length: 0u64,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir,
+        files,
+        is_bittorrent: is_magnet,
+        bt_name: .None,
+        followed_by: Vec.new<str>(),
+        following: .None,
+    })
+    .Ok(gid)
+}
+
+priv fn fake_tell_all_locked(
+    mut st: FakeAria2State,
+) -> Result<Aria2AllJobs, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("tell_all")
+    let active: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    let waiting: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    let stopped: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    for job in st.jobs {
+        if job.status == "active" {
+            active.push(job.clone())
+        } else if job.status == "waiting" || job.status == "paused" {
+            waiting.push(job.clone())
+        } else if fake_is_stopped(job.status) {
+            stopped.push(job.clone())
+        }
+    }
+    .Ok(Aria2AllJobs { active, waiting, stopped })
+}
+
+priv fn fake_tell_status_locked(
+    mut st: FakeAria2State,
+    gid: str,
+) -> Result<Aria2Job, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("tell_status")
+    for job in st.jobs {
+        if job.gid == gid {
+            return .Ok(job.clone())
+        }
+    }
+    .Err(fake_not_found_error(gid))
+}
+
+priv fn fake_get_files_locked(
+    mut st: FakeAria2State,
+    gid: str,
+) -> Result<Vec<Aria2FileEntry>, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("get_files")
+    for job in st.jobs {
+        if job.gid == gid {
+            return .Ok(job.files.clone())
+        }
+    }
+    .Err(fake_not_found_error(gid))
+}
+
+priv fn fake_pause_locked(
+    mut st: FakeAria2State,
+    gid: str,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("pause")
+    let found: bool = false
+    for job in mut st.jobs {
+        if job.gid == gid {
+            found = true
+            if fake_is_terminal(job.status) {
+                return .Err(sangria_error(
+                    409u16,
+                    "bad_status",
+                    "Cannot pause a job that has stopped.",
+                ))
+            }
+            job.status = "paused"
+            job.download_speed = 0u64
+            job.connections = 0u64
+        }
+    }
+    if !found {
+        return .Err(fake_not_found_error(gid))
+    }
+    .Ok(())
+}
+
+priv fn fake_unpause_locked(
+    mut st: FakeAria2State,
+    gid: str,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("unpause")
+    let found: bool = false
+    for job in mut st.jobs {
+        if job.gid == gid {
+            found = true
+            if job.status != "paused" {
+                return .Err(sangria_error(
+                    409u16,
+                    "bad_status",
+                    "Cannot unpause a job that is not paused.",
+                ))
+            }
+            job.status = "active"
+            if job.total_length == 0u64 {
+                let summed: u64 = fake_sum_file_lengths(job.files)
+                if summed > 0u64 {
+                    job.total_length = summed
+                }
+            }
+        }
+    }
+    if !found {
+        return .Err(fake_not_found_error(gid))
+    }
+    .Ok(())
+}
+
+priv fn fake_remove_locked(
+    mut st: FakeAria2State,
+    gid: str,
+    _force: bool,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("remove")
+    let found: bool = false
+    for job in mut st.jobs {
+        if job.gid == gid {
+            found = true
+            job.status = "removed"
+            job.download_speed = 0u64
+            job.connections = 0u64
+        }
+    }
+    if !found {
+        return .Err(fake_not_found_error(gid))
+    }
+    .Ok(())
+}
+
+priv fn fake_remove_result_locked(
+    mut st: FakeAria2State,
+    gid: str,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("remove_result")
+    let status_opt: Option<str> = .None
+    for job in st.jobs {
+        if job.gid == gid {
+            status_opt = .Some(job.status.clone())
+        }
+    }
+    let status: str = match status_opt {
+        .Some(v) => v,
+        .None => return .Err(fake_not_found_error(gid)),
+    }
+    if !fake_is_stopped(status) {
+        return .Err(sangria_error(
+            409u16,
+            "bad_status",
+            "Cannot remove the result of a job that is not stopped.",
+        ))
+    }
+    let old_jobs: Vec<Aria2Job> = std.mem.take(mut st.jobs)
+    let kept: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    for job in old_jobs {
+        if job.gid != gid {
+            kept.push(job.clone())
+        }
+    }
+    st.jobs = kept
+    .Ok(())
+}
+
+priv fn fake_change_option_locked(
+    mut st: FakeAria2State,
+    gid: str,
+    options: Vec<Aria2Option>,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("change_option")
+    let dir_opt: Option<str> = fake_option_value(options, "dir")
+    let found: bool = false
+    for job in mut st.jobs {
+        if job.gid == gid {
+            found = true
+            if dir_opt.clone() is .Some(new_dir) {
+                job.dir = new_dir
+            }
+        }
+    }
+    if !found {
+        return .Err(fake_not_found_error(gid))
+    }
+    .Ok(())
+}
+
+priv fn fake_version_locked(
+    mut st: FakeAria2State,
+) -> Result<str, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("version")
+    .Ok(st.version.clone())
+}
+
+priv fn fake_save_session_locked(
+    mut st: FakeAria2State,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("save_session")
+    st.session_saved_count = std.u64.saturating_add(st.session_saved_count, 1u64)
+    .Ok(())
+}
+
+priv fn fake_shutdown_locked(
+    mut st: FakeAria2State,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("shutdown")
+    st.shutdown_count = std.u64.saturating_add(st.shutdown_count, 1u64)
+    .Ok(())
+}
+
+pub layer Aria2.Fake(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+): Aria2 {
+    fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let res: Result<str, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<str, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<str, SangriaError> {
+                    fake_add_locked(mut st, uris, options)
+                },
+            )
+        res?
+    }
+
+    fn tell_all() -> Aria2AllJobs fails { SangriaError } {
+        let res: Result<Aria2AllJobs, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<Aria2AllJobs, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<Aria2AllJobs, SangriaError> {
+                    fake_tell_all_locked(mut st)
+                },
+            )
+        res?
+    }
+
+    fn tell_status(gid: str) -> Aria2Job fails { SangriaError } {
+        let res: Result<Aria2Job, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<Aria2Job, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<Aria2Job, SangriaError> {
+                    fake_tell_status_locked(mut st, gid)
+                },
+            )
+        res?
+    }
+
+    fn get_files(gid: str) -> Vec<Aria2FileEntry> fails { SangriaError } {
+        let res: Result<Vec<Aria2FileEntry>, SangriaError> =
+            std.sync.Shared.with_mutex<
+                FakeAria2State,
+                Result<Vec<Aria2FileEntry>, SangriaError>,
+            >(
+                state,
+                |mut st: FakeAria2State| -> Result<Vec<Aria2FileEntry>, SangriaError> {
+                    fake_get_files_locked(mut st, gid)
+                },
+            )
+        res?
+    }
+
+    fn pause(gid: str) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_pause_locked(mut st, gid)
+                },
+            )
+        res?
+    }
+
+    fn unpause(gid: str) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_unpause_locked(mut st, gid)
+                },
+            )
+        res?
+    }
+
+    fn remove(gid: str, force: bool) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_remove_locked(mut st, gid, force)
+                },
+            )
+        res?
+    }
+
+    fn remove_result(gid: str) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_remove_result_locked(mut st, gid)
+                },
+            )
+        res?
+    }
+
+    fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_change_option_locked(mut st, gid, options)
+                },
+            )
+        res?
+    }
+
+    fn version() -> str fails { SangriaError } {
+        let res: Result<str, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<str, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<str, SangriaError> {
+                    fake_version_locked(mut st)
+                },
+            )
+        res?
+    }
+
+    fn save_session() fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_save_session_locked(mut st)
+                },
+            )
+        res?
+    }
+
+    fn shutdown() fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_shutdown_locked(mut st)
+                },
+            )
+        res?
+    }
+}
+
+// Scriptable test helpers operating on the shared state.
+
+pub fn fake_aria2_set_unavailable(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    down: bool,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            st.unavailable = down
+        },
+    )
+}
+
+pub fn fake_aria2_set_version(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    ver: str,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            st.version = ver.clone()
+        },
+    )
+}
+
+pub fn fake_aria2_advance(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    gid: str,
+    total_length: u64,
+    completed_length: u64,
+    speed: u64,
+    connections: u64,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    job.total_length = total_length
+                    job.completed_length = completed_length
+                    job.download_speed = speed
+                    job.connections = connections
+                    if job.files.len() == 1u64 {
+                        for entry in mut job.files {
+                            entry.length = total_length
+                            entry.completed_length = completed_length
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+pub fn fake_aria2_complete(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    gid: str,
+    total_length: u64,
+    file_path: str,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    job.status = "complete"
+                    job.total_length = total_length
+                    job.completed_length = total_length
+                    job.download_speed = 0u64
+                    job.connections = 0u64
+                    if job.files.len() == 0u64 {
+                        job.files.push(Aria2FileEntry {
+                            index: 0u64,
+                            path: file_path.clone(),
+                            length: total_length,
+                            completed_length: total_length,
+                        })
+                    } else if job.files.len() == 1u64 {
+                        for entry in mut job.files {
+                            if !file_path.is_empty() {
+                                entry.path = file_path.clone()
+                            }
+                            entry.length = total_length
+                            entry.completed_length = total_length
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+pub fn fake_aria2_fail(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    gid: str,
+    error_code: i64,
+    error_message: str,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    job.status = "error"
+                    job.error_code = .Some(error_code)
+                    job.error_message = error_message.clone()
+                    job.download_speed = 0u64
+                    job.connections = 0u64
+                }
+            }
+        },
+    )
+}
+
+pub fn fake_aria2_complete_magnet_metadata(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    meta_gid: str,
+    bt_name: str,
+    files: Vec<Aria2FileEntry>,
+    start_paused: bool,
+) -> str {
+    std.sync.Shared.with_mutex<FakeAria2State, str>(
+        state,
+        |mut st: FakeAria2State| -> str {
+            let meta_dir_opt: Option<str> = .None
+            for job in st.jobs {
+                if job.gid == meta_gid {
+                    meta_dir_opt = .Some(job.dir.clone())
+                }
+            }
+            let meta_dir: str = match meta_dir_opt {
+                .Some(v) => v,
+                .None => return "",
+            }
+            let total: u64 = fake_sum_file_lengths(files)
+            let num: u64 = st.next_gid
+            st.next_gid = std.u64.saturating_add(num, 1u64)
+            let r_gid: str = "gid-$num"
+            st.jobs.push(Aria2Job {
+                gid: r_gid.clone(),
+                status: if start_paused {
+                    "paused"
+                } else {
+                    "active"
+                },
+                total_length: if start_paused { 0u64 } else { total },
+                completed_length: 0u64,
+                download_speed: 0u64,
+                connections: 0u64,
+                num_seeders: .None,
+                error_code: .None,
+                error_message: "",
+                dir: meta_dir,
+                files: files.clone(),
+                is_bittorrent: true,
+                bt_name: .Some(bt_name.clone()),
+                followed_by: Vec.new<str>(),
+                following: .Some(meta_gid.clone()),
+            })
+            for job in mut st.jobs {
+                if job.gid == meta_gid {
+                    job.status = "complete"
+                    let followed: Vec<str> = Vec.new<str>()
+                    followed.push(r_gid.clone())
+                    job.followed_by = followed
+                    job.download_speed = 0u64
+                    job.connections = 0u64
+                }
+            }
+            r_gid
+        },
+    )
+}
+
+pub fn fake_aria2_simulate_restart(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    keep_gids: Vec<str>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            let kept: Vec<Aria2Job> = Vec.new<Aria2Job>()
+            for job in st.jobs {
+                if keep_gids.contains(job.gid.clone()) {
+                    kept.push(job.clone())
+                }
+            }
+            st.jobs = kept
+        },
+    )
+}
+
+pub fn fake_aria2_get_job(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    gid: str,
+) -> Option<Aria2Job> {
+    std.sync.Shared.with_mutex<FakeAria2State, Option<Aria2Job>>(
+        state,
+        |mut st: FakeAria2State| -> Option<Aria2Job> {
+            for job in st.jobs {
+                if job.gid == gid {
+                    return .Some(job.clone())
+                }
+            }
+            .None
+        },
+    )
+}
+
+pub fn fake_aria2_calls(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+) -> Vec<str> {
+    std.sync.Shared.with_mutex<FakeAria2State, Vec<str>>(
+        state,
+        |mut st: FakeAria2State| -> Vec<str> { st.calls.clone() },
+    )
+}

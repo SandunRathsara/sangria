@@ -1,0 +1,445 @@
+namespace sangria
+
+priv fn fake_test_expect_unavailable(err: SangriaError) {
+    assert err.status == 503u16
+    assert err.code == "engine_unavailable"
+    assert err.message == "Fake aria2 is unavailable."
+}
+
+test "add_advance_pause_unpause_complete_and_remove_result" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let gid: str = Aria2.add_uri(
+            ["https://example.test/files/song.mp3"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        assert gid == "gid-1"
+
+        let saved_opts: u64 =
+            std.sync.Shared.with_mutex<FakeAria2State, u64>(
+                state,
+                |mut st: FakeAria2State| -> u64 { st.last_options.len() },
+            )
+        assert saved_opts == 1u64
+
+        let .Some(job0) = fake_aria2_get_job(state, gid) else {
+            assert false
+            return
+        }
+        assert job0.status == "active"
+        assert !job0.is_bittorrent
+        assert job0.dir == "/downloads"
+        assert job0.files.len() == 1u64
+        assert job0.files.get(0u64)?.path == "/downloads/song.mp3"
+        assert job0.files.get(0u64)?.length == 0u64
+
+        let all0: Aria2AllJobs = Aria2.tell_all()?
+        assert all0.active.len() == 1u64
+        assert all0.waiting.is_empty()
+        assert all0.stopped.is_empty()
+        let st0: Aria2Job = Aria2.tell_status(gid)?
+        assert st0.gid == gid
+
+        fake_aria2_advance(state, gid, 1000u64, 250u64, 500u64, 4u64)
+        let st1: Aria2Job = Aria2.tell_status(gid)?
+        assert st1.total_length == 1000u64
+        assert st1.completed_length == 250u64
+        assert st1.download_speed == 500u64
+        assert st1.connections == 4u64
+        let files1: Vec<Aria2FileEntry> = Aria2.get_files(gid)?
+        assert files1.get(0u64)?.length == 1000u64
+        assert files1.get(0u64)?.completed_length == 250u64
+        let all1: Aria2AllJobs = Aria2.tell_all()?
+        assert all1.active.len() == 1u64
+
+        Aria2.pause(gid)?
+        let st2: Aria2Job = Aria2.tell_status(gid)?
+        assert st2.status == "paused"
+        assert st2.download_speed == 0u64
+        assert st2.connections == 0u64
+        let all2: Aria2AllJobs = Aria2.tell_all()?
+        assert all2.active.is_empty()
+        assert all2.waiting.len() == 1u64
+        assert all2.stopped.is_empty()
+
+        Aria2.unpause(gid)?
+        let st3: Aria2Job = Aria2.tell_status(gid)?
+        assert st3.status == "active"
+        let all3: Aria2AllJobs = Aria2.tell_all()?
+        assert all3.active.len() == 1u64
+        assert all3.waiting.is_empty()
+
+        fake_aria2_complete(
+            state,
+            gid,
+            1000u64,
+            "/downloads/song.mp3",
+        )
+        let st4: Aria2Job = Aria2.tell_status(gid)?
+        assert st4.status == "complete"
+        assert st4.total_length == 1000u64
+        assert st4.completed_length == 1000u64
+        assert st4.download_speed == 0u64
+        assert st4.connections == 0u64
+        let files4: Vec<Aria2FileEntry> = Aria2.get_files(gid)?
+        assert files4.get(0u64)?.length == 1000u64
+        assert files4.get(0u64)?.completed_length == 1000u64
+        let all4: Aria2AllJobs = Aria2.tell_all()?
+        assert all4.active.is_empty()
+        assert all4.waiting.is_empty()
+        assert all4.stopped.len() == 1u64
+
+        let pause_done: Result<(), SangriaError> = try {
+            Aria2.pause(gid)?
+        }
+        match pause_done {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 409u16
+                assert err.code == "bad_status"
+            },
+        }
+
+        Aria2.remove_result(gid)?
+        assert fake_aria2_get_job(state, gid).is_none()
+        let all5: Aria2AllJobs = Aria2.tell_all()?
+        assert all5.stopped.is_empty()
+        let missing_status: Result<Aria2Job, SangriaError> = try {
+            Aria2.tell_status(gid)?
+        }
+        match missing_status {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 404u16
+                assert err.code == "not_found"
+            },
+        }
+
+        let gid2: str = Aria2.add_uri(
+            ["http://example.test/archive.tar.gz?x=1"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        assert gid2 == "gid-2"
+        let job2_opt: Option<Aria2Job> = fake_aria2_get_job(state, gid2)
+        let .Some(job2) = job2_opt else {
+            assert false
+            return
+        }
+        assert job2.files.get(0u64)?.path == "/downloads/archive.tar.gz"
+        Aria2.remove(gid2, true)?
+        let removed_job: Aria2Job = Aria2.tell_status(gid2)?
+        assert removed_job.status == "removed"
+        assert removed_job.download_speed == 0u64
+        assert removed_job.connections == 0u64
+        let all6: Aria2AllJobs = Aria2.tell_all()?
+        assert all6.stopped.len() == 1u64
+        Aria2.remove_result(gid2)?
+    }
+}
+
+test "fail_job_records_error_code_and_message" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let gid: str = Aria2.add_uri(
+            ["https://example.test/missing.iso"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        fake_aria2_advance(state, gid, 0u64, 0u64, 100u64, 2u64)
+        fake_aria2_fail(state, gid, 3i64, "Resource not found.")
+        let job: Aria2Job = Aria2.tell_status(gid)?
+        assert job.status == "error"
+        assert job.error_code == .Some(3i64)
+        assert job.error_message == "Resource not found."
+        assert job.download_speed == 0u64
+        assert job.connections == 0u64
+        let all: Aria2AllJobs = Aria2.tell_all()?
+        assert all.active.is_empty()
+        assert all.waiting.is_empty()
+        assert all.stopped.len() == 1u64
+        assert all.stopped.get(0u64)?.gid == gid
+    }
+}
+
+test "magnet_metadata_follow_and_paused_zero_total_length" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let meta_gid: str = Aria2.add_uri(
+            ["magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=ubuntu.iso"],
+            [
+                Aria2Option { key: "dir", value: "/downloads" },
+                Aria2Option { key: "pause-metadata", value: "true" },
+            ],
+        )?
+        assert meta_gid == "gid-1"
+        let meta0: Aria2Job = Aria2.tell_status(meta_gid)?
+        assert meta0.status == "active"
+        assert meta0.is_bittorrent
+        assert meta0.bt_name.is_none()
+        assert meta0.files.get(0u64)?.path == "[METADATA]"
+        assert meta0.files.get(0u64)?.length == 0u64
+
+        let files: Vec<Aria2FileEntry> = [
+            Aria2FileEntry {
+                index: 0u64,
+                path: "/downloads/ubuntu.iso",
+                length: 1000u64,
+                completed_length: 0u64,
+            },
+            Aria2FileEntry {
+                index: 1u64,
+                path: "/downloads/ubuntu.iso.part2",
+                length: 2000u64,
+                completed_length: 0u64,
+            },
+        ]
+        let r_gid: str = fake_aria2_complete_magnet_metadata(
+            state,
+            meta_gid,
+            "ubuntu.iso",
+            files,
+            true,
+        )
+        assert r_gid == "gid-2"
+
+        let meta1: Aria2Job = Aria2.tell_status(meta_gid)?
+        assert meta1.status == "complete"
+        assert meta1.followed_by.len() == 1u64
+        assert meta1.followed_by.get_cloned(0u64) == .Some(r_gid.clone())
+
+        let r0: Aria2Job = Aria2.tell_status(r_gid)?
+        assert r0.status == "paused"
+        assert r0.total_length == 0u64
+        assert r0.is_bittorrent
+        assert r0.bt_name == .Some("ubuntu.iso")
+        assert r0.following == .Some(meta_gid.clone())
+        let r_files: Vec<Aria2FileEntry> = Aria2.get_files(r_gid)?
+        assert r_files.len() == 2u64
+        assert r_files.get(0u64)?.length == 1000u64
+        assert r_files.get(1u64)?.length == 2000u64
+        let all0: Aria2AllJobs = Aria2.tell_all()?
+        assert all0.active.is_empty()
+        assert all0.waiting.len() == 1u64
+        assert all0.stopped.len() == 1u64
+
+        Aria2.change_option(
+            r_gid,
+            [Aria2Option { key: "dir", value: "/newdir" }],
+        )?
+        let r1: Aria2Job = Aria2.tell_status(r_gid)?
+        assert r1.dir == "/newdir"
+        let r_files_after: Vec<Aria2FileEntry> = Aria2.get_files(r_gid)?
+        assert r_files_after.get(0u64)?.path == "/downloads/ubuntu.iso"
+        assert r_files_after.get(1u64)?.path == "/downloads/ubuntu.iso.part2"
+
+        Aria2.unpause(r_gid)?
+        let r2: Aria2Job = Aria2.tell_status(r_gid)?
+        assert r2.status == "active"
+        assert r2.total_length == 3000u64
+        let all1: Aria2AllJobs = Aria2.tell_all()?
+        assert all1.active.len() == 1u64
+        assert all1.waiting.is_empty()
+
+        let meta2_gid: str = Aria2.add_uri(
+            ["MAGNET:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        assert meta2_gid == "gid-3"
+        let files2: Vec<Aria2FileEntry> = [
+            Aria2FileEntry {
+                index: 0u64,
+                path: "/downloads/two.iso",
+                length: 400u64,
+                completed_length: 0u64,
+            },
+        ]
+        let r2_gid: str = fake_aria2_complete_magnet_metadata(
+            state,
+            meta2_gid,
+            "two.iso",
+            files2,
+            false,
+        )
+        assert r2_gid == "gid-4"
+        let r3: Aria2Job = Aria2.tell_status(r2_gid)?
+        assert r3.status == "active"
+        assert r3.total_length == 400u64
+    }
+}
+
+test "simulate_restart_and_unavailable_mode" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let gid1: str = Aria2.add_uri(
+            ["https://example.test/one.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        let gid2: str = Aria2.add_uri(
+            ["https://example.test/two.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        assert gid1 == "gid-1"
+        assert gid2 == "gid-2"
+
+        fake_aria2_simulate_restart(state, [gid2.clone()])
+        assert fake_aria2_get_job(state, gid1).is_none()
+        assert fake_aria2_get_job(state, gid2).is_some()
+        let all_kept: Aria2AllJobs = Aria2.tell_all()?
+        assert all_kept.active.len() == 1u64
+
+        fake_aria2_set_unavailable(state, true)
+
+        let add_res: Result<str, SangriaError> = try {
+            Aria2.add_uri(
+                ["https://example.test/three.bin"],
+                [Aria2Option { key: "dir", value: "/downloads" }],
+            )?
+        }
+        match add_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let all_res: Result<Aria2AllJobs, SangriaError> = try {
+            Aria2.tell_all()?
+        }
+        match all_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let status_res: Result<Aria2Job, SangriaError> = try {
+            Aria2.tell_status(gid2)?
+        }
+        match status_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let files_res: Result<Vec<Aria2FileEntry>, SangriaError> = try {
+            Aria2.get_files(gid2)?
+        }
+        match files_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let pause_res: Result<(), SangriaError> = try {
+            Aria2.pause(gid2)?
+        }
+        match pause_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let unpause_res: Result<(), SangriaError> = try {
+            Aria2.unpause(gid2)?
+        }
+        match unpause_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let remove_res: Result<(), SangriaError> = try {
+            Aria2.remove(gid2, true)?
+        }
+        match remove_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let remove_result_res: Result<(), SangriaError> = try {
+            Aria2.remove_result(gid2)?
+        }
+        match remove_result_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let change_res: Result<(), SangriaError> = try {
+            Aria2.change_option(
+                gid2,
+                [Aria2Option { key: "dir", value: "/other" }],
+            )?
+        }
+        match change_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let version_res: Result<str, SangriaError> = try {
+            Aria2.version()?
+        }
+        match version_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let save_res: Result<(), SangriaError> = try {
+            Aria2.save_session()?
+        }
+        match save_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        let shutdown_res: Result<(), SangriaError> = try {
+            Aria2.shutdown()?
+        }
+        match shutdown_res {
+            .Ok(_) => assert false,
+            .Err(err) => fake_test_expect_unavailable(err),
+        }
+
+        fake_aria2_set_unavailable(state, false)
+        assert Aria2.version()? == "1.37.0"
+    }
+}
+
+test "save_session_and_shutdown_record_calls" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        Aria2.save_session()?
+        Aria2.save_session()?
+        Aria2.shutdown()?
+        let saved: u64 =
+            std.sync.Shared.with_mutex<FakeAria2State, u64>(
+                state,
+                |mut st: FakeAria2State| -> u64 { st.session_saved_count },
+            )
+        let shutdowns: u64 =
+            std.sync.Shared.with_mutex<FakeAria2State, u64>(
+                state,
+                |mut st: FakeAria2State| -> u64 { st.shutdown_count },
+            )
+        assert saved == 2u64
+        assert shutdowns == 1u64
+        let calls0: Vec<str> = fake_aria2_calls(state)
+        assert calls0.len() == 3u64
+        assert calls0.get(0u64)? == "save_session"
+        assert calls0.get(1u64)? == "save_session"
+        assert calls0.get(2u64)? == "shutdown"
+
+        assert Aria2.version()? == "1.37.0"
+        fake_aria2_set_version(state, "1.41.0")
+        assert Aria2.version()? == "1.41.0"
+        let calls1: Vec<str> = fake_aria2_calls(state)
+        assert calls1.len() == 5u64
+        assert calls1.get(3u64)? == "version"
+        assert calls1.get(4u64)? == "version"
+    }
+}
