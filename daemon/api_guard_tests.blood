@@ -472,3 +472,46 @@ test "static_serving_cache_headers_and_spa_fallback" {
         }
     }
 }
+
+test "orchestrator_adversarial_guard_and_static_checks" {
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                // Origin userinfo smuggling attempt -> 403 forbidden_origin
+                let userinfo_origin: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "https://evil.com@localhost")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert userinfo_origin.status == 403u16
+                assert userinfo_origin.json<ApiErrorEnvelope>()?.error.code == "forbidden_origin"
+
+                // Trailing dot on ts.net -> 403 forbidden_host
+                let trailing_dot: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").header("Host", "box.ts.net."),
+                )
+                assert trailing_dot.status == 403u16
+                assert trailing_dot.json<ApiErrorEnvelope>()?.error.code == "forbidden_host"
+
+                // Exact /api (no trailing slash) -> 404 JSON, never SPA index.html
+                let bare_api: http.TestRes = srv.call(
+                    http.TestReq.get("/api").host("localhost"),
+                )
+                assert bare_api.status == 404u16
+                assert bare_api.json<ApiErrorEnvelope>()?.error.code == "not_found"
+
+                // Traversal without dot in final segment -> never SPA fallback
+                let dotless_trav: http.TestRes = srv.call(
+                    http.TestReq.get("/../etc/passwd").host("localhost"),
+                )
+                assert dotless_trav.status != 200u16
+            }
+        }
+    }
+}

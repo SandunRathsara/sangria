@@ -31,8 +31,11 @@ priv fn static_last_segment_has_dot(raw_path: str) -> bool {
 }
 
 pub fn serve_static_or_spa(web_dir: str, raw_path: str, req: http.Request) -> http.Response needs { std.sys.Fs } {
-    if raw_path.starts_with("/api/") {
+    if raw_path == "/api" || raw_path.starts_with("/api/") {
         return api_error_response(404u16, "not_found", "API route not found.")
+    }
+    if raw_path.contains("..") || raw_path.contains("\\") || raw_path.contains("\0") {
+        return api_error_response(400u16, "bad_path", "Invalid path.")
     }
     let root: std.path.OsPath = std.path.OsPath.from_str(web_dir)
     let cache: str = if raw_path.starts_with("/assets/") {
