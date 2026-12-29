@@ -1,124 +1,406 @@
 namespace sangria
 
-priv const ROUTE_HEALTH: u32 = 1u32
-priv const ROUTE_INDEX: u32 = 2u32
-priv const ROUTE_STATIC: u32 = 3u32
+// Sangria daemon entrypoint: CLI (`serve`, `version`, `doctor`), live layer
+// composition, 1-second tick loop (plan §5.2), and clean shutdown order.
 
-pub layer HelloApp(web_dir: str): http.App needs { std.sys.Fs } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(http.Method.Get, "/api/health", ROUTE_HEALTH)?
-        b.add(http.Method.Get, "/", ROUTE_INDEX)?
-        b.add(http.Method.Get, "/*path", ROUTE_STATIC)?
-    }
+struct TickState {
+    last_tick_ms: u64,
+    was_running: bool,
+    last_engine_state: str,
+}
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(resp) {
-            return resp
-        }
-        if req.route_id == ROUTE_HEALTH {
-            return http.Response.json(
-                200u16,
-                HealthResponse {
-                    ok: true,
-                    version: VERSION.clone(),
-                    engine_state: "starting",
-                },
-            )
-        }
-        let root: std.path.OsPath = std.path.OsPath.from_str(web_dir)
-        let raw_path: str = if req.route_id == ROUTE_INDEX {
-            "/"
-        } else {
-            let p_bytes: [u8] = req.path()
-            std.text.from_utf8_slice(p_bytes) catch {
-                std.Malformed { .. } => "/",
+priv fn main_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+priv fn tick_should_run(
+    state: std.sync.Shared<std.sync.Mutex<TickState>>,
+    now_ms: u64,
+) -> bool {
+    std.sync.Shared.with_mutex<TickState, bool>(
+        state,
+        |mut st: TickState| -> bool {
+            if st.last_tick_ms == 0u64 || now_ms >= st.last_tick_ms + 1000u64 {
+                st.last_tick_ms = now_ms
+                true
+            } else {
+                false
             }
-        }
-        let opts: http.FileOptions = http.FileOptions {
-            index: .Some("index.html"),
-            cache_control: .Some("no-cache"),
-        }
-        let resp: http.Response = http.serve_file(root, raw_path, req, opts)
-        if resp.status == 404u16 && !raw_path.starts_with("/api/") {
-            http.serve_file(root, "/index.html", req, opts)
-        } else {
-            resp
-        }
+        },
+    )
+}
+
+priv fn tick_note_not_running(
+    state: std.sync.Shared<std.sync.Mutex<TickState>>,
+    engine_state: str,
+) -> bool {
+    std.sync.Shared.with_mutex<TickState, bool>(
+        state,
+        |mut st: TickState| -> bool {
+            st.was_running = false
+            if st.last_engine_state != engine_state {
+                st.last_engine_state = engine_state.clone()
+                true
+            } else {
+                false
+            }
+        },
+    )
+}
+
+priv fn tick_take_recovery_needed(
+    state: std.sync.Shared<std.sync.Mutex<TickState>>,
+) -> bool {
+    std.sync.Shared.with_mutex<TickState, bool>(
+        state,
+        |mut st: TickState| -> bool {
+            let need: bool = !st.was_running
+            st.was_running = true
+            st.last_engine_state = "running"
+            need
+        },
+    )
+}
+
+priv fn tick_publish_server_state() needs { Engine, Events } {
+    let snap: Result<StateSnapshot, SangriaError> = try Engine.state()
+    match snap {
+        .Ok(s) => Events.publish(SseEvent.Server(s.server)),
+        .Err(SangriaError { .. }) => (),
     }
 }
 
-priv fn parse_port(raw: str) -> u16 {
-    let n: u64 = std.num.parse_u64(raw) catch {
-        std.Malformed { .. } => 7264u64,
-        std.Overflow { .. } => 7264u64,
+priv fn tick_step(
+    tick_state: std.sync.Shared<std.sync.Mutex<TickState>>,
+    now_ms: u64,
+) needs { Supervisor, Aria2, Probes, Engine, Events, std.sys.Stdio } {
+    // 1. Supervise aria2c; if not running, publish server change and stop.
+    let sup: EngineInfo = Supervisor.tick(now_ms)
+    if sup.state != "running" {
+        if tick_note_not_running(tick_state, sup.state) {
+            tick_publish_server_state()
+        }
+        return
     }
-    if n >= 1u64 && n <= 65535u64 {
-        n.to_u16()
-    } else {
-        7264u16
-    }
-}
 
-pub fn main() -> u8 needs { std.sys.Host } {
-    let args: Vec<str> = std.os.args()
-    if args.get_view(0u64) is .Some(cmd) {
-        if cmd == "version" {
-            std.sys.Stdio.write_out("sangria $VERSION\n") catch {
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("failed to write version")
-                    return 1u8
-                },
-            }
-            return 0u8
+    // First transition to running (startup or post-crash): recover state.
+    if tick_take_recovery_needed(tick_state) {
+        let rec: Result<(), SangriaError> = try Engine.recover(now_ms)
+        match rec {
+            .Ok(()) => tick_publish_server_state(),
+            .Err(err) => {
+                std.sys.Stdio.eprintln(
+                    "sangria: recovery failed (${err.code}): ${err.message}",
+                )
+                return
+            },
         }
     }
 
-    let port: u16 = match std.sys.Env.var("SANGRIA_PORT") {
-        .Some(raw) => parse_port(raw),
-        .None => 7264u16,
-    }
-    let web_dir: str = match std.sys.Env.var("SANGRIA_WEB_DIR") {
-        .Some(dir) => dir,
-        .None => "../web/dist",
-    }
-
-    let listener: std.os.Fd = http.listen(port) catch {
+    // 2. Fetch all aria2 jobs in one multicall round trip.
+    let jobs: Aria2AllJobs = Aria2.tell_all() catch {
         err => {
-            std.sys.Stdio.eprintln("failed to listen on 127.0.0.1:$port: $err")
+            std.sys.Stdio.eprintln("sangria: aria2 poll failed (${err.code})")
+            return
+        },
+    }
+
+    // 3. Advance probes and expire stale probes.
+    Probes.tick(jobs, now_ms)
+
+    // 4–7. Reconcile downloads, persist, enqueue push, publish events.
+    Engine.tick(jobs, now_ms)
+}
+
+layer SangriaTicker(
+    tick_state: std.sync.Shared<std.sync.Mutex<TickState>>,
+    signals: std.sys.SignalWatcher,
+): http.Ticker needs {
+    Supervisor,
+    Aria2,
+    Probes,
+    Engine,
+    Events,
+    std.sys.Clock,
+    std.sys.Signals,
+    std.sys.Stdio,
+} {
+    fn on_tick(_monotonic_ms: u64) -> http.TickAction {
+        let sig: Option<std.sys.Signal> = std.sys.Signals.try_recv(signals) catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if sig is .Some(_) {
+            return http.TickAction.Stop
+        }
+        let now_ms: u64 = main_now_ms()
+        if tick_should_run(tick_state, now_ms) {
+            tick_step(tick_state, now_ms)
+        }
+        http.TickAction.Continue
+    }
+}
+
+priv fn flush_engine_store(
+    engine_state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+) needs { Store, std.sys.Stdio } {
+    let file: DownloadsFile =
+        std.sync.Shared.with_mutex<EngineState, DownloadsFile>(
+            engine_state,
+            |mut st: EngineState| -> DownloadsFile {
+                st.downloads_file.clone()
+            },
+        )
+    Store.save_downloads(file) catch {
+        err => std.sys.Stdio.eprintln(
+            "sangria: failed to flush downloads on shutdown (${err.code}): ${err.message}",
+        ),
+    }
+}
+
+priv fn push_retry_delays() -> Vec<u64> {
+    let delays: Vec<u64> = Vec.new<u64>()
+    delays.push(5_000u64)
+    delays.push(15_000u64)
+    delays.push(60_000u64)
+    delays
+}
+
+priv fn run_serve(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
+    let listener: std.os.Fd = http.listen(cfg.server_port) catch {
+        err => {
+            std.sys.Stdio.eprintln(
+                "sangria: failed to bind 127.0.0.1:${cfg.server_port}: $err",
+            )
             return 1u8
         },
     }
     defer {
         std.sys.Fs.close(move listener) catch {
-            err => std.sys.Stdio.eprintln("listener close error: $err"),
+            err => std.sys.Stdio.eprintln("sangria: listener close error: $err"),
         }
     }
 
     let signals: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch {
         err => {
-            std.sys.Stdio.eprintln("failed to open signal watcher: $err")
+            std.sys.Stdio.eprintln("sangria: failed to open signal watcher: $err")
             return 1u8
         },
     }
     defer {
         std.sys.Signals.close(move signals) catch {
-            err => std.sys.Stdio.eprintln("signals close error: $err"),
+            err => std.sys.Stdio.eprintln("sangria: signal watcher close error: $err"),
         }
     }
 
-    std.sys.Stdio.eprintln("sangria $VERSION listening on http://127.0.0.1:$port (web_dir=$web_dir)")
-    let opts: http.ServeOptions = http.ServeOptions { tick_ms: .Some(1000u64) }
-    provide { HelloApp(web_dir) } {
-        http.serve_on_signals(listener, signals, opts, |_ms: u64| { http.TickAction.Continue }) catch {
-            std.sys.IoError { .. } => {
-                std.sys.Stdio.eprintln("server I/O error")
-                return 1u8
-            },
-            _ => {
-                std.sys.Stdio.eprintln("server route conflict")
+    let host_name: str = std.sys.Env.hostname() catch {
+        std.sys.IoError { .. } => "localhost",
+    }
+    let user_name: str = match std.sys.Env.var_non_empty("USER") {
+        .Some(u) => u,
+        .None => "user",
+    }
+    let probe_dir: str = std.path.join(cfg.data_dir, "probe")
+
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("")
+    let secret_for_rpc: std.sync.Shared<std.sync.Mutex<str>> = secret_box.share()
+    defer secret_box.release_mutex()
+    defer secret_for_rpc.release_mutex()
+
+    let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+    let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        active_sources.share()
+    defer active_sources.release_mutex()
+    defer active_for_probes.release_mutex()
+
+    let probes_state: std.sync.Shared<std.sync.Mutex<ProbesState>> =
+        probes_state_new()
+    defer probes_state.release_mutex()
+
+    let tick_state: std.sync.Shared<std.sync.Mutex<TickState>> =
+        std.sync.Shared.new_mutex<TickState>(TickState {
+            last_tick_ms: 0u64,
+            was_running: false,
+            last_engine_state: "starting",
+        })
+    defer tick_state.release_mutex()
+
+    let push_queue: std.sync.Channel<PushJob> = std.sync.Channel.new<PushJob>(256u64)
+    defer std.sync.Channel.release(move push_queue)
+
+    let rpc_client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let push_client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: false,
+        allow_private_ips: false,
+    }
+    let serve_opts: http.ServeOptions = http.ServeOptions {
+        config: server_http_config(),
+        tick_ms: .Some(200u64),
+        drain_ms: 2000u64,
+    }
+
+    std.sys.Stdio.eprintln(
+        "sangria $VERSION listening on http://127.0.0.1:${cfg.server_port} (web_dir=${cfg.web_dir})",
+    )
+
+    let exit_code: u8 = provide {
+        http.DnsLookup,
+        http.ClientFetch(rpc_client_cfg),
+        http.Call.FromClient,
+        Store.Files(cfg.data_dir, cfg.downloads_history_limit),
+    } {
+        let downloads_file: DownloadsFile = Store.load_downloads() catch {
+            err => {
+                std.sys.Stdio.eprintln(
+                    "sangria: failed to load downloads (${err.code}): ${err.message}",
+                )
                 return 1u8
             },
         }
+        let engine_state: std.sync.Shared<std.sync.Mutex<EngineState>> =
+            engine_state_new(downloads_file, host_name, cfg.home_dir)
+        let engine_for_flush: std.sync.Shared<std.sync.Mutex<EngineState>> =
+            engine_state.share()
+        defer engine_state.release_mutex()
+        defer engine_for_flush.release_mutex()
+
+        engine_sync_active_sources(engine_state, active_sources)
+
+        let push_state: std.sync.Shared<std.sync.Mutex<PushState>> =
+            push_state_init(cfg.push_enabled, cfg.push_contact) catch {
+                err => {
+                    std.sys.Stdio.eprintln(
+                        "sangria: failed to initialize push (${err.code}): ${err.message}",
+                    )
+                    return 1u8
+                },
+            }
+        let push_for_worker: std.sync.Shared<std.sync.Mutex<PushState>> =
+            push_state.share()
+        defer push_state.release_mutex()
+        defer push_for_worker.release_mutex()
+
+        let delays: Vec<u64> = push_retry_delays()
+
+        provide {
+            Aria2.Rpc(cfg.aria2_rpc_port, secret_for_rpc),
+            Aria2Proc.Live,
+            Supervisor.Process(cfg, cfg.downloads_default_dir, secret_box),
+        } {
+            provide { http.SseHub.Memory(http.SseHubConfig {}) } {
+                let push_sink: std.sync.Sink<PushJob> = push_queue.sink()
+                provide {
+                    Events.Sse,
+                    Locations.Live(cfg.home_dir, cfg.downloads_default_dir, user_name),
+                    Probes.Live(
+                        probes_state,
+                        probe_dir,
+                        cfg.downloads_default_dir,
+                        active_for_probes,
+                    ),
+                    Push.Live(push_state, move push_sink),
+                } {
+                    provide {
+                        Engine.Live(engine_state, active_sources),
+                        http.WorkerLane.None,
+                        http.PipeLane.None,
+                    } {
+                        scope {
+                            let worker: std.tasks.Task<(), std.tasks.NoError> = fork {
+                                provide { http.ClientFetch(push_client_cfg) } {
+                                    push_run_worker(push_queue, push_for_worker, delays)
+                                }
+                            }
+                            let serve_code: u8 = provide {
+                                SangriaExchange(cfg.web_dir, cfg.server_allowed_hosts),
+                                SangriaTicker(tick_state, signals),
+                            } {
+                                try {
+                                    http.serve_exchange_on(listener, serve_opts)?
+                                    0u8
+                                } catch {
+                                    std.sys.IoError { .. } => {
+                                        std.sys.Stdio.eprintln("sangria: server I/O error")
+                                        1u8
+                                    },
+                                    _ => {
+                                        std.sys.Stdio.eprintln("sangria: route conflict")
+                                        1u8
+                                    },
+                                }
+                            }
+                            // Shutdown order: 1. server stopped accepting & drained.
+                            // 2. close push lane & join background worker.
+                            push_queue.close()
+                            let _ = worker.join_ok()
+                            // 3. save store.
+                            flush_engine_store(engine_for_flush)
+                            // 4. stop aria2 supervisor cleanly.
+                            Supervisor.stop()
+                            std.sys.Stdio.eprintln("sangria: shutdown complete")
+                            serve_code
+                        }
+                    }
+                }
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("sangria: failed to initialize SSE hub")
+                    1u8
+                },
+            }
+        }
+    }
+    exit_code
+}
+
+priv fn write_version() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("sangria $VERSION\n") catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("sangria: failed to write version")
+            return 1u8
+        },
     }
     0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    std.sys.Process.ignore_sigpipe()
+    let args: Vec<str> = std.os.args()
+    let cmd: str = match args.get_view(0u64) {
+        .Some(c) => c.to_owned(),
+        .None => "serve",
+    }
+
+    if cmd == "version" || cmd == "--version" || cmd == "-V" {
+        return write_version()
+    }
+
+    if cmd == "doctor" {
+        let cfg: Config = load_config() catch {
+            err => {
+                std.sys.Stdio.eprintln("sangria: ${err.message}")
+                return 1u8
+            },
+        }
+        return run_doctor(cfg)
+    }
+
+    if cmd == "serve" {
+        let cfg: Config = load_config() catch {
+            err => {
+                std.sys.Stdio.eprintln("sangria: ${err.message}")
+                return 1u8
+            },
+        }
+        return provide { std.tasks.PoolTasks } {
+            run_serve(cfg)
+        }
+    }
+
+    std.sys.Stdio.eprintln("usage: sangria <serve|version|doctor>")
+    2u8
 }

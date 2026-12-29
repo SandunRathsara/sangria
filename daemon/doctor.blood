@@ -1,0 +1,349 @@
+namespace sangria
+
+// `sangria doctor` diagnostics (DMN-7): one line per check with OK/FAIL,
+// non-zero exit if any check fails.
+
+pub struct DoctorCheck {
+    pub name: str,
+    pub ok: bool,
+    pub detail: str,
+}
+
+pub fn doctor_format_line(check: DoctorCheck) -> str {
+    let tag: str = if check.ok { "OK" } else { "FAIL" }
+    "$tag ${check.name}: ${check.detail}"
+}
+
+pub fn doctor_parse_aria2_version(stdout: str) -> Option<str> {
+    let first_line: str = match try stdout.find("\n") {
+        .Ok(idx) => {
+            if stdout.is_char_boundary(idx) {
+                stdout[0u64..idx].trim()
+            } else {
+                stdout.trim()
+            }
+        },
+        .Err(_) => stdout.trim(),
+    }
+    let marker: str = "version "
+    let pos: u64 = match try first_line.find(marker) {
+        .Ok(i) => i + marker.len(),
+        .Err(_) => return .None,
+    }
+    if pos >= first_line.len() || !first_line.is_char_boundary(pos) {
+        return .None
+    }
+    let rest: str = first_line[pos..].trim()
+    let end: u64 = match try rest.find(" ") {
+        .Ok(i) => i,
+        .Err(_) => rest.len(),
+    }
+    if end == 0u64 || !rest.is_char_boundary(end) {
+        return .None
+    }
+    .Some(rest[0u64..end].clone())
+}
+
+pub fn doctor_tailscale_running(status_json: str) -> bool {
+    status_json.contains("\"BackendState\":\"Running\"")
+        || status_json.contains("\"BackendState\": \"Running\"")
+}
+
+pub fn doctor_extract_serve_url(serve_json: str, port: u16) -> Option<str> {
+    let target_ip: str = "127.0.0.1:$port"
+    let target_lh: str = "localhost:$port"
+    if !serve_json.contains(target_ip) && !serve_json.contains(target_lh) {
+        return .None
+    }
+    let marker: str = ".ts.net"
+    let idx: u64 = match try serve_json.find(marker) {
+        .Ok(i) => i,
+        .Err(_) => return .Some("configured for http://127.0.0.1:$port"),
+    }
+    let b: [u8] = serve_json
+    let start: u64 = idx
+    while start > 0u64 {
+        let c: u8 = b[start - 1u64]
+        if c == 34u8 || c == 47u8 || c == 32u8 {
+            break
+        }
+        start = start - 1u64
+    }
+    let end: u64 = idx + marker.len()
+    while end < b.len {
+        let c: u8 = b[end]
+        if c == 34u8 || c == 32u8 || c == 10u8 || c == 13u8 || c == 44u8 || c == 125u8 {
+            break
+        }
+        end = end + 1u64
+    }
+    if start < end && serve_json.is_char_boundary(start) && serve_json.is_char_boundary(end) {
+        let host_port: str = serve_json[start..end].clone()
+        let cleaned: str = if host_port.ends_with(":443") {
+            let cut: u64 = host_port.len() - 4u64
+            if host_port.is_char_boundary(cut) {
+                host_port[0u64..cut].clone()
+            } else {
+                host_port
+            }
+        } else {
+            host_port
+        }
+        .Some("https://$cleaned")
+    } else {
+        .Some("configured for http://127.0.0.1:$port")
+    }
+}
+
+priv fn doctor_exit_ok(exit: std.sys.Exit) -> bool {
+    match exit {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+priv fn doctor_run_cmd(prog: str, args: Vec<str>) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+        err => return .Err("$err"),
+    }
+    .Ok(out)
+}
+
+priv fn doctor_check_aria2(cfg: Config) -> DoctorCheck needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("--version")
+    match doctor_run_cmd(cfg.aria2_path, args) {
+        .Err(msg) => DoctorCheck {
+            name: "aria2c",
+            ok: false,
+            detail: "not found at ${cfg.aria2_path} ($msg)",
+        },
+        .Ok(out) => {
+            if !doctor_exit_ok(out.status) {
+                return DoctorCheck {
+                    name: "aria2c",
+                    ok: false,
+                    detail: "aria2c --version exited with non-zero status",
+                }
+            }
+            let text: str = match try std.text.from_utf8_slice(out.stdout) {
+                .Ok(t) => t,
+                .Err(_) => return DoctorCheck {
+                    name: "aria2c",
+                    ok: false,
+                    detail: "aria2c output was not valid UTF-8",
+                },
+            }
+            match doctor_parse_aria2_version(text) {
+                .Some(ver) => {
+                    if aria2_version_supported(ver) {
+                        DoctorCheck {
+                            name: "aria2c",
+                            ok: true,
+                            detail: "version $ver (${cfg.aria2_path})",
+                        }
+                    } else {
+                        DoctorCheck {
+                            name: "aria2c",
+                            ok: false,
+                            detail: "version $ver is older than required 1.36",
+                        }
+                    }
+                },
+                .None => DoctorCheck {
+                    name: "aria2c",
+                    ok: false,
+                    detail: "could not parse version from ${cfg.aria2_path}",
+                },
+            }
+        },
+    }
+}
+
+priv fn doctor_check_dir(name: str, dir: str) -> DoctorCheck needs { std.sys.Fs } {
+    let writable: bool = is_dir_writable(dir)
+    if writable {
+        DoctorCheck {
+            name: name.clone(),
+            ok: true,
+            detail: "$dir is writable",
+        }
+    } else {
+        DoctorCheck {
+            name: name.clone(),
+            ok: false,
+            detail: "$dir is missing or not writable",
+        }
+    }
+}
+
+priv fn doctor_probe_sangria_health(port: u16) -> bool
+    needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: true,
+        allow_private_ips: true,
+    }
+    let url: str = "http://127.0.0.1:$port/api/health"
+    let req: http.ClientRequest = http.ClientRequest.get(url)
+    provide {
+        http.DnsLookup,
+        http.ClientFetch(client_cfg),
+    } {
+        let resp: http.ClientResponse = match try http.Client.execute(req) {
+            .Ok(r) => r,
+            .Err(_) => return false,
+        }
+        if resp.status != 200u16 {
+            return false
+        }
+        let body: HealthResponse = match try resp.json<HealthResponse>() {
+            .Ok(h) => h,
+            .Err(_) => return false,
+        }
+        body.ok
+    }
+}
+
+priv fn doctor_check_port(port: u16) -> DoctorCheck
+    needs { std.sys.Net, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
+    let listener_res: Result<std.os.Fd, std.sys.IoError> = try http.listen(port)
+    match listener_res {
+        .Ok(fd) => {
+            let _close_res: Result<(), std.sys.IoError> = try std.sys.Fs.close(move fd)
+            DoctorCheck {
+                name: "port",
+                ok: true,
+                detail: "127.0.0.1:$port is free",
+            }
+        },
+        .Err(_) => {
+            if doctor_probe_sangria_health(port) {
+                DoctorCheck {
+                    name: "port",
+                    ok: true,
+                    detail: "127.0.0.1:$port is served by Sangria",
+                }
+            } else {
+                DoctorCheck {
+                    name: "port",
+                    ok: false,
+                    detail: "127.0.0.1:$port is in use by another process",
+                }
+            }
+        },
+    }
+}
+
+priv fn doctor_check_tailscale() -> DoctorCheck needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("status")
+    args.push("--json")
+    match doctor_run_cmd("tailscale", args) {
+        .Err(_) => DoctorCheck {
+            name: "tailscale",
+            ok: false,
+            detail: "tailscale CLI not found in PATH",
+        },
+        .Ok(out) => {
+            if !doctor_exit_ok(out.status) {
+                return DoctorCheck {
+                    name: "tailscale",
+                    ok: false,
+                    detail: "tailscale status failed (not logged in or daemon stopped)",
+                }
+            }
+            let text: str = match try std.text.from_utf8_slice(out.stdout) {
+                .Ok(t) => t,
+                .Err(_) => return DoctorCheck {
+                    name: "tailscale",
+                    ok: false,
+                    detail: "tailscale output was not valid UTF-8",
+                },
+            }
+            if doctor_tailscale_running(text) {
+                DoctorCheck {
+                    name: "tailscale",
+                    ok: true,
+                    detail: "installed and logged in",
+                }
+            } else {
+                DoctorCheck {
+                    name: "tailscale",
+                    ok: false,
+                    detail: "tailscale is not running or not logged in",
+                }
+            }
+        },
+    }
+}
+
+priv fn doctor_check_tailscale_serve(port: u16) -> DoctorCheck needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new<str>()
+    args.push("serve")
+    args.push("status")
+    args.push("--json")
+    match doctor_run_cmd("tailscale", args) {
+        .Err(_) => DoctorCheck {
+            name: "tailscale_serve",
+            ok: false,
+            detail: "tailscale CLI not found",
+        },
+        .Ok(out) => {
+            if !doctor_exit_ok(out.status) {
+                return DoctorCheck {
+                    name: "tailscale_serve",
+                    ok: false,
+                    detail: "tailscale serve status failed",
+                }
+            }
+            let text: str = match try std.text.from_utf8_slice(out.stdout) {
+                .Ok(t) => t,
+                .Err(_) => return DoctorCheck {
+                    name: "tailscale_serve",
+                    ok: false,
+                    detail: "tailscale serve output was not valid UTF-8",
+                },
+            }
+            match doctor_extract_serve_url(text, port) {
+                .Some(url) => DoctorCheck {
+                    name: "tailscale_serve",
+                    ok: true,
+                    detail: url,
+                },
+                .None => DoctorCheck {
+                    name: "tailscale_serve",
+                    ok: false,
+                    detail: "no tailscale serve entry pointing to 127.0.0.1:$port",
+                },
+            }
+        },
+    }
+}
+
+pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
+    let checks: Vec<DoctorCheck> = Vec.new<DoctorCheck>()
+    checks.push(doctor_check_aria2(cfg))
+    checks.push(doctor_check_dir("data_dir", cfg.data_dir))
+    checks.push(doctor_check_dir("default_dir", cfg.downloads_default_dir))
+    checks.push(doctor_check_port(cfg.server_port))
+    checks.push(doctor_check_tailscale())
+    checks.push(doctor_check_tailscale_serve(cfg.server_port))
+
+    let all_ok: bool = true
+    for check in checks {
+        if !check.ok {
+            all_ok = false
+        }
+        let line: str = doctor_format_line(check)
+        std.sys.Stdio.write_out("$line\n") catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("$line")
+            },
+        }
+    }
+    if all_ok { 0u8 } else { 1u8 }
+}

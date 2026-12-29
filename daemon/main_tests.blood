@@ -4,23 +4,118 @@ test "version constant is semver" {
     assert VERSION == "0.1.0"
 }
 
-test "hello server answers health and index" {
-    provide { std.sys.MemFs } {
-        std.sys.Fs.make_dir_all("/web")?
-        std.sys.write_text("/web/index.html", "<!doctype html><title>Sangria</title>")?
-        provide { HelloApp("/web") } {
-            provide { http.Call.Loopback } {
-                let h_req: http.ClientRequest = http.ClientRequest.get("http://127.0.0.1/api/health")
-                let h_resp: http.ClientResponse = http.Call.execute(h_req)?
-                assert h_resp.status == 200u16
-                let health: HealthResponse = h_resp.json<HealthResponse>()?
-                assert health.ok
-                assert health.version == VERSION
+test "doctor parsers handle aria2 and tailscale output" {
+    let sample: str = "aria2 version 1.37.0\nCopyright (C) 2006, 2019 Tatsuhiro Tsujikawa\n"
+    assert doctor_parse_aria2_version(sample) == .Some("1.37.0")
+    assert doctor_parse_aria2_version("unexpected") == .None
 
-                let idx_req: http.ClientRequest = http.ClientRequest.get("http://127.0.0.1/")
-                let idx_resp: http.ClientResponse = http.Call.execute(idx_req)?
-                assert idx_resp.status == 200u16
-                assert idx_resp.text()?.contains("Sangria")
+    assert doctor_tailscale_running("{\"BackendState\":\"Running\"}")
+    assert !doctor_tailscale_running("{\"BackendState\":\"Stopped\"}")
+
+    let serve: str = "{\"Web\":{\"box.tail1234.ts.net:443\":{\"Handlers\":{\"/\":{\"Proxy\":\"http://127.0.0.1:7264\"}}}}}"
+    assert doctor_extract_serve_url(serve, 7264u16) == .Some("https://box.tail1234.ts.net")
+    assert doctor_extract_serve_url(serve, 9999u16) == .None
+
+    let line: str = doctor_format_line(DoctorCheck {
+        name: "aria2c",
+        ok: true,
+        detail: "version 1.37.0",
+    })
+    assert line == "OK aria2c: version 1.37.0"
+}
+
+test "sangria exchange wires all routes, guard, security headers, and static SPA" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.Fs.make_dir_all("/data/probe")?
+        std.sys.Fs.make_dir_all("/home/u/Downloads")?
+        std.sys.write_text("/web/index.html", "<!doctype html><title>Sangria</title>")?
+        std.sys.write_text("/web/assets/app.js", "console.log('ok');")?
+
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile { schema: SCHEMA_VERSION, next_id: 1u64, downloads: Vec.new<StoredDownload>() },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+
+                        // 1. Health + security headers
+                        let h_resp: http.TestRes = srv.call(
+                            http.TestReq.get("/api/health").header("Host", "127.0.0.1:7264"),
+                        )
+                        assert h_resp.status == 200u16
+                        assert h_resp.header("X-Content-Type-Options") == .Some("nosniff")
+                        assert h_resp.header("X-Frame-Options") == .Some("DENY")
+                        let health: HealthResponse = h_resp.json<HealthResponse>()?
+                        assert health.ok
+                        assert health.engine_state == "running"
+
+                        // 2. State snapshot + bootstrapped default location
+                        let st_resp: http.TestRes = srv.call(
+                            http.TestReq.get("/api/state").header("Host", "127.0.0.1:7264"),
+                        )
+                        assert st_resp.status == 200u16
+                        let snap: StateSnapshot = st_resp.json<StateSnapshot>()?
+                        assert snap.locations.len() == 1u64
+
+                        // 3. Static SPA + asset cache headers + API 404 JSON
+                        let spa_resp: http.TestRes = srv.call(
+                            http.TestReq.get("/downloads/42").header("Host", "127.0.0.1:7264"),
+                        )
+                        assert spa_resp.status == 200u16
+                        assert spa_resp.body_text()?.contains("Sangria")
+                        assert spa_resp.header("Cache-Control") == .Some("no-cache")
+
+                        let asset_resp: http.TestRes = srv.call(
+                            http.TestReq.get("/assets/app.js").header("Host", "127.0.0.1:7264"),
+                        )
+                        assert asset_resp.status == 200u16
+                        assert asset_resp.header("Cache-Control")
+                            == .Some("public, max-age=31536000, immutable")
+
+                        let api404: http.TestRes = srv.call(
+                            http.TestReq.get("/api/does-not-exist").header("Host", "127.0.0.1:7264"),
+                        )
+                        assert api404.status == 404u16
+                        let env: ApiErrorEnvelope = api404.json<ApiErrorEnvelope>()?
+                        assert env.error.code == "not_found"
+
+                        // 4. Forbidden Host rejected
+                        let bad_resp: http.TestRes = srv.call(
+                            http.TestReq.get("/api/health").header("Host", "evil.example"),
+                        )
+                        assert bad_resp.status == 403u16
+                    }
+                }
             }
         }
     }

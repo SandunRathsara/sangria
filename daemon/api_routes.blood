@@ -1,0 +1,180 @@
+namespace sangria
+
+// Unified HTTP Exchange mounting all api-contract §3.1–§3.6 + §4 routes,
+// request guard (SEC-2, SEC-3, SEC-10), and security headers (SEC-9).
+
+priv const RT_HEALTH: u32 = 1u32
+priv const RT_STATE: u32 = 2u32
+priv const RT_EVENTS: u32 = 3u32
+
+priv const RT_PROBES_CREATE: u32 = 10u32
+priv const RT_PROBE_GET: u32 = 11u32
+priv const RT_PROBE_RETRY: u32 = 12u32
+priv const RT_PROBE_DELETE: u32 = 13u32
+
+priv const RT_DOWNLOADS_CREATE: u32 = 20u32
+priv const RT_DOWNLOADS_LIST: u32 = 21u32
+priv const RT_DOWNLOAD_DETAIL: u32 = 22u32
+priv const RT_DOWNLOAD_PAUSE: u32 = 23u32
+priv const RT_DOWNLOAD_RESUME: u32 = 24u32
+priv const RT_DOWNLOAD_RETRY: u32 = 25u32
+priv const RT_DOWNLOAD_DELETE: u32 = 26u32
+priv const RT_DOWNLOADS_PAUSE_ALL: u32 = 27u32
+priv const RT_DOWNLOADS_RESUME_ALL: u32 = 28u32
+priv const RT_DOWNLOADS_CLEAR_FINISHED: u32 = 29u32
+
+priv const RT_LOCATIONS_LIST: u32 = 30u32
+priv const RT_LOCATIONS_CREATE: u32 = 31u32
+priv const RT_LOCATION_PATCH: u32 = 32u32
+priv const RT_LOCATION_DELETE: u32 = 33u32
+priv const RT_LOCATIONS_ORDER: u32 = 34u32
+
+priv const RT_FS_LIST: u32 = 40u32
+priv const RT_FS_MKDIR: u32 = 41u32
+
+priv const RT_PUSH_SUBSCRIBE: u32 = 50u32
+priv const RT_PUSH_UNSUBSCRIBE: u32 = 51u32
+priv const RT_PUSH_TEST: u32 = 52u32
+
+priv const RT_STATIC_INDEX: u32 = 60u32
+priv const RT_STATIC_ANY: u32 = 61u32
+
+priv fn routes_now_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1_000_000u64
+}
+
+priv fn routes_path_str(req: http.Request) -> str {
+    std.text.from_utf8_slice(req.path()) catch {
+        std.Malformed { .. } => "/",
+    }
+}
+
+pub layer SangriaExchange(
+    web_dir: str,
+    allowed_hosts: Vec<str>,
+): http.Exchange needs {
+    Supervisor,
+    Engine,
+    Probes,
+    Locations,
+    Push,
+    http.SseHub,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Stdio,
+} {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // §3.1 Health and state
+        b.add(http.Method.Get, "/api/health", RT_HEALTH)?
+        b.add(http.Method.Get, "/api/state", RT_STATE)?
+        b.add(http.Method.Get, "/api/events", RT_EVENTS)?
+
+        // §3.2 Probes
+        b.add(http.Method.Post, "/api/probes", RT_PROBES_CREATE)?
+        b.add(http.Method.Get, "/api/probes/{id}", RT_PROBE_GET)?
+        b.add(http.Method.Post, "/api/probes/{id}/retry", RT_PROBE_RETRY)?
+        b.add(http.Method.Delete, "/api/probes/{id}", RT_PROBE_DELETE)?
+
+        // §3.3 Downloads (static bulk actions alongside {id} routes)
+        b.add(http.Method.Post, "/api/downloads", RT_DOWNLOADS_CREATE)?
+        b.add(http.Method.Get, "/api/downloads", RT_DOWNLOADS_LIST)?
+        b.add(http.Method.Post, "/api/downloads/pause-all", RT_DOWNLOADS_PAUSE_ALL)?
+        b.add(http.Method.Post, "/api/downloads/resume-all", RT_DOWNLOADS_RESUME_ALL)?
+        b.add(http.Method.Post, "/api/downloads/clear-finished", RT_DOWNLOADS_CLEAR_FINISHED)?
+        b.add(http.Method.Get, "/api/downloads/{id}", RT_DOWNLOAD_DETAIL)?
+        b.add(http.Method.Post, "/api/downloads/{id}/pause", RT_DOWNLOAD_PAUSE)?
+        b.add(http.Method.Post, "/api/downloads/{id}/resume", RT_DOWNLOAD_RESUME)?
+        b.add(http.Method.Post, "/api/downloads/{id}/retry", RT_DOWNLOAD_RETRY)?
+        b.add(http.Method.Delete, "/api/downloads/{id}", RT_DOWNLOAD_DELETE)?
+
+        // §3.4 Locations and folder browser
+        b.add(http.Method.Get, "/api/locations", RT_LOCATIONS_LIST)?
+        b.add(http.Method.Post, "/api/locations", RT_LOCATIONS_CREATE)?
+        b.add(http.Method.Put, "/api/locations/order", RT_LOCATIONS_ORDER)?
+        b.add(http.Method.Patch, "/api/locations/{id}", RT_LOCATION_PATCH)?
+        b.add(http.Method.Delete, "/api/locations/{id}", RT_LOCATION_DELETE)?
+        b.add(http.Method.Get, "/api/fs/list", RT_FS_LIST)?
+        b.add(http.Method.Post, "/api/fs/mkdir", RT_FS_MKDIR)?
+
+        // §3.5 Web Push
+        b.add(http.Method.Post, "/api/push/subscribe", RT_PUSH_SUBSCRIBE)?
+        b.add(http.Method.Post, "/api/push/unsubscribe", RT_PUSH_UNSUBSCRIBE)?
+        b.add(http.Method.Post, "/api/push/test", RT_PUSH_TEST)?
+
+        // §3.6 Static web app + SPA fallback
+        b.add(http.Method.Get, "/", RT_STATIC_INDEX)?
+        b.add(http.Method.Get, "/*path", RT_STATIC_ANY)?
+    }
+
+    fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        check_request_guard(req, allowed_hosts)
+    }
+
+    fn on_send(_meta: http.RequestMeta, mut head: http.ResponseHead) {
+        apply_security_headers(mut head)
+    }
+
+    fn handle(
+        meta: http.RequestMeta,
+        mut req: http.Request,
+        _body: http.CompletedBody,
+    ) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(resp) {
+            let raw_path: str = routes_path_str(req)
+            if raw_path == "/api" || raw_path.starts_with("/api/") {
+                if resp.status == 405u16 {
+                    return http.Outcome.Reply(
+                        api_error_response(405u16, "bad_request", "Method not allowed."),
+                    )
+                }
+                return http.Outcome.Reply(
+                    api_error_response(404u16, "not_found", "API route not found."),
+                )
+            }
+            return http.Outcome.Reply(resp)
+        }
+
+        let id: u32 = req.route_id
+        if id == RT_EVENTS {
+            return handle_events_sse(meta)
+        }
+
+        let now_ms: u64 = routes_now_ms()
+        let reply: http.Response = match id {
+            RT_HEALTH => handle_health(),
+            RT_STATE => handle_state(),
+            RT_PROBES_CREATE => handle_probes_create(req, now_ms),
+            RT_PROBE_GET => handle_probe_get(req),
+            RT_PROBE_RETRY => handle_probe_retry(req, now_ms),
+            RT_PROBE_DELETE => handle_probe_delete(req),
+            RT_DOWNLOADS_CREATE => handle_downloads_create(req, now_ms),
+            RT_DOWNLOADS_LIST => handle_downloads_list(req),
+            RT_DOWNLOAD_DETAIL => handle_download_detail(req),
+            RT_DOWNLOAD_PAUSE => handle_download_pause(req, now_ms),
+            RT_DOWNLOAD_RESUME => handle_download_resume(req, now_ms),
+            RT_DOWNLOAD_RETRY => handle_download_retry(req, now_ms),
+            RT_DOWNLOAD_DELETE => handle_download_delete(req),
+            RT_DOWNLOADS_PAUSE_ALL => handle_downloads_pause_all(now_ms),
+            RT_DOWNLOADS_RESUME_ALL => handle_downloads_resume_all(now_ms),
+            RT_DOWNLOADS_CLEAR_FINISHED => handle_downloads_clear_finished(),
+            RT_LOCATIONS_LIST => handle_locations_list(),
+            RT_LOCATIONS_CREATE => handle_locations_create(req),
+            RT_LOCATION_PATCH => handle_location_patch(req),
+            RT_LOCATION_DELETE => handle_location_delete(req),
+            RT_LOCATIONS_ORDER => handle_locations_order(req),
+            RT_FS_LIST => handle_fs_list(req),
+            RT_FS_MKDIR => handle_fs_mkdir(req),
+            RT_PUSH_SUBSCRIBE => handle_push_subscribe(req, now_ms),
+            RT_PUSH_UNSUBSCRIBE => handle_push_unsubscribe(req),
+            RT_PUSH_TEST => handle_push_test(req),
+            RT_STATIC_INDEX => serve_static_or_spa(web_dir, "/", req),
+            RT_STATIC_ANY => serve_static_or_spa(web_dir, routes_path_str(req), req),
+            _ => api_error_response(404u16, "not_found", "Route not found."),
+        }
+        http.Outcome.Reply(reply)
+    }
+
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        handle_events_close(meta)
+    }
+}
