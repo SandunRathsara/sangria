@@ -88,13 +88,18 @@ pub fn canonicalize_existing_dir(path: str) -> str needs { std.sys.Fs } fails { 
     let resolved_res: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(path)
     let resolved: str = match resolved_res {
         .Ok(v) => v,
-        .Err(_) => {
-            // Some virtual filesystems do not implement resolve. Fall back to a
-            // lexical normalization only when the target itself is a directory.
-            if !stat_dir_exists(path) {
-                fail dir_not_found_error()
+        .Err(err) => {
+            match err.kind {
+                std.sys.IoKind.Denied | std.sys.IoKind.NotPermitted => fail dir_not_readable_error(),
+                _ => {
+                    // Some virtual filesystems do not implement resolve. Fall back to a
+                    // lexical normalization only when the target itself is a directory.
+                    if !stat_dir_exists(path) {
+                        fail dir_not_found_error()
+                    }
+                    std.path.normalize(path)
+                },
             }
-            std.path.normalize(path)
         },
     }
     if !stat_dir_exists(resolved) {

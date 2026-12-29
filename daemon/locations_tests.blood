@@ -435,3 +435,103 @@ test "security_path_traversal_relative_and_nul_byte_rejected" {
         }
     }
 }
+
+test "orchestrator_adversarial_fsbrowse_and_locations_security" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/home/sam/Downloads")?
+        std.sys.write_text("/home/sam/plain.txt", "data")?
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64) } {
+            provide { Events.Recorder(ev_log) } {
+                provide { Locations.Live("/home/sam", "/home/sam/Downloads", "sam") } {
+                    let _initial: Vec<Location> = Locations.list()?
+
+                    // Both location_id and dir set -> 400 bad_request.
+                    let both: Result<ResolvedDir, SangriaError> =
+                        try Locations.resolve(.Some(1u64), .Some("/home/sam/Downloads"))
+                    expect_error(both, 400u16, "bad_request")
+
+                    // File (not dir) rejected by fs_list and mkdir.
+                    let list_file: Result<FsListResponse, SangriaError> =
+                        try Locations.fs_list(.Some("/home/sam/plain.txt"), false)
+                    expect_error(list_file, 404u16, "dir_not_found")
+                    let mkdir_file: Result<MkdirResponse, SangriaError> =
+                        try Locations.mkdir("/home/sam/plain.txt", "sub")
+                    expect_error(mkdir_file, 404u16, "dir_not_found")
+
+                    // Dot-dot traversal canonicalizes cleanly.
+                    let dotdot: FsListResponse =
+                        Locations.fs_list(.Some("/home/sam/Downloads/.."), false)?
+                    assert dotdot.path == "/home/sam"
+
+                    // 255-byte name succeeds; 256-byte name fails 422 bad_name.
+                    let name255: str = std.text.with_capacity(256u64)
+                    let i: u64 = 0u64
+                    while i < 255u64 {
+                        name255.push("a")
+                        i = i + 1u64
+                    }
+                    let ok255: MkdirResponse = Locations.mkdir("/home/sam", name255)?
+                    assert ok255.path.starts_with("/home/sam/aaa")
+                    let name256: str = name255.clone()
+                    name256.push("b")
+                    let bad256: Result<MkdirResponse, SangriaError> =
+                        try Locations.mkdir("/home/sam", name256)
+                    expect_error(bad256, 422u16, "bad_name")
+                }
+            }
+        }
+    }
+
+    // Real-OS symlink canonicalization and POSIX permission enforcement.
+    provide { std.sys.SystemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let seed = std.sys.Fs.temp_seed("sangria-t21")
+        let root: str = "/tmp/sangria-t21-sec-${seed.0}-${seed.1}"
+        let _ = try std.sys.Fs.remove_tree(root)
+        std.sys.Fs.create_dir_mode(root, 0o700u32)?
+        let real_dir: str = "$root/real"
+        let link_dir: str = "$root/link"
+        let ro_dir: str = "$root/readonly"
+        let no_read_dir: str = "$root/noread"
+        let data_dir: str = "$root/data"
+        std.sys.Fs.create_dir_mode(real_dir, 0o700u32)?
+        std.sys.Fs.create_dir_mode(data_dir, 0o700u32)?
+        std.sys.Fs.symlink(real_dir, link_dir)?
+        std.sys.Fs.create_dir_mode(ro_dir, 0o500u32)?
+        std.sys.Fs.create_dir_mode(no_read_dir, 0o000u32)?
+
+        let ev_log2: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log2.release_mutex()
+        provide { Store.Files(data_dir, 100u64) } {
+            provide { Events.Recorder(ev_log2) } {
+                provide { Locations.Live(root, real_dir, "omega") } {
+                    let listed_link: FsListResponse = Locations.fs_list(.Some(link_dir), false)?
+                    assert listed_link.path == real_dir
+
+                    let listed_ro: FsListResponse =
+                        Locations.fs_list(.Some(ro_dir.clone()), false)?
+                    assert !listed_ro.writable
+
+                    let mkdir_ro: Result<MkdirResponse, SangriaError> =
+                        try Locations.mkdir(ro_dir, "sub")
+                    expect_error(mkdir_ro, 403u16, "dir_not_writable")
+
+                    let create_ro: Result<Location, SangriaError> =
+                        try Locations.create(make_req("RO", ro_dir, "folder", false))
+                    expect_error(create_ro, 422u16, "dir_unavailable")
+
+                    let list_unreadable: Result<FsListResponse, SangriaError> =
+                        try Locations.fs_list(.Some(no_read_dir.clone()), false)
+                    expect_error(list_unreadable, 403u16, "dir_not_readable")
+                }
+            }
+        }
+
+        let _ = try std.sys.Fs.remove(no_read_dir)
+        let _ = try std.sys.Fs.remove(ro_dir)
+        let _ = try std.sys.Fs.remove_tree(root)
+    }
+}

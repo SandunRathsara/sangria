@@ -403,6 +403,9 @@ pub layer Locations.Live(
     }
 
     fn resolve(location_id: Option<u64>, dir: Option<str>) -> ResolvedDir fails { SangriaError } {
+        if location_id.is_some() && dir.is_some() {
+            fail loc_bad_request_error()
+        }
         let file: LocationsFile = loc_load_or_bootstrap(default_dir)?
         match location_id {
             .Some(lid) => {
