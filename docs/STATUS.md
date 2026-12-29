@@ -39,7 +39,7 @@
 | T-07 | Contracts | O | — | done | main | `54a16c8` | `scripts/check.sh all OK: daemon check/0 lint/passed=4 (17 fixtures roundtrip + fake layers); web svelte-check 0 err, eslint/prettier ok, vitest 12 passed (11 contract tests + smoke), bundle 11.1 KiB; shellcheck ok` |
 | T-10 | Config and paths | W | high | pending | — | — | — |
 | T-11 | Links | W | high | in_progress | — | — | — |
-| T-12 | Store | W | high | in_progress | — | — | — |
+| T-12 | Store | W | high | done | t3/store-files-atomic-persistence | `0fe74be` | `verify-task T-12 PASS; ok: check; ok: 0 lint findings; passed=11 (7 MemFs store tests + 4 baseline); check all OK` |
 | T-13 | aria2 RPC client | W | high | pending | — | — | — |
 | T-14 | aria2 fake | W | high | pending | — | — | — |
 | T-15 | Supervisor | W* | max | pending | — | — | — |
@@ -129,7 +129,7 @@
 | DL-9 | Detail view: source/path copy, times, avg speed, peers/conns, error, torrent files | T-23, T-46 | AT-2, T-52 | pending |
 | DL-10 | Header total speed and active downloading count | T-23, T-43 | AT-2, T-52 | pending |
 | DL-11 | Disconnected banner + dimmed disabled list + auto-recover; engine restarting banner | T-41, T-43 | AT-10 | pending |
-| DL-12 | History limit (`downloads.history_limit`, default 2000) | T-12 | AT-1 | pending |
+| DL-12 | History limit (`downloads.history_limit`, default 2000) | T-12 | AT-1 | covered |
 | LOC-1 | Named locations (1–40 chars unique), absolute path, fixed icon set | T-21, T-49 | AT-7 | pending |
 | LOC-2 | First-run default "Downloads" -> `~/Downloads`, always one default | T-21 | AT-7 | pending |
 | LOC-3 | Folder browser: breadcrumbs, up, shortcuts, New folder, typed path, dirs only, hidden toggle | T-21, T-49 | AT-7 | pending |
@@ -162,7 +162,7 @@
 | SEC-11 | Installer never pipes to `sudo sh`, scoped printed `sudo`, HTTPS + SHA-256 | T-63 | AT-13 | pending |
 | SEC-12 | README explains trust model and pre-alpha Blood TLS/crypto caveat | T-67 | T-67 review | pending |
 | REL-1 | No input/aria2/remote response crashes daemon; service restarts | T-11, T-13, T-22, T-62 | AT-9, AT-10 | pending |
-| REL-2 | Atomic state writes; corrupt/newer schema renamed aside with timestamp | T-12 | AT-1 | pending |
+| REL-2 | Atomic state writes; corrupt/newer schema renamed aside with timestamp | T-12 | AT-1 | covered |
 | REL-3 | Startup reconciliation with aria2 session + re-add missing unfinished downloads | T-18 | AT-3 | pending |
 | REL-4 | API list/control p95 <= 200 ms with 2000 history entries | T-12, T-23 | T-68 | pending |
 | REL-5 | First-load bundle <= 300 KiB compressed, interactive <= 2 s | T-00, T-52 | AT-1, AT-12 | pending |
