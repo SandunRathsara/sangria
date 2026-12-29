@@ -1,0 +1,277 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { expect, test, type Page } from '@playwright/test';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
+import { createServer, type ViteDevServer } from 'vite';
+
+interface MockServer {
+  port: number;
+  url: string;
+  start(): Promise<{ port: number; url: string }>;
+  close(): Promise<void>;
+}
+
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const TEST_RESULTS = path.join(WEB_ROOT, 'test-results');
+
+let mock: MockServer;
+let vite: ViteDevServer;
+let baseUrl = '';
+
+function screenshotPath(name: string): string {
+  fs.mkdirSync(TEST_RESULTS, { recursive: true });
+  return path.join(TEST_RESULTS, name);
+}
+
+function collectErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') {
+      const location = message.location();
+      const where = location.url ? ` (${location.url})` : '';
+      errors.push(message.text() + where);
+    }
+  });
+  page.on('pageerror', (error) => errors.push(error.message));
+  return errors;
+}
+
+async function resetMock(scenario = 'populated'): Promise<void> {
+  const response = await fetch(`${mock.url}/__mock/reset`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario }),
+  });
+  if (!response.ok) throw new Error(`mock reset failed: ${response.status}`);
+}
+
+async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const result = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    viewportWidth: window.innerWidth,
+  }));
+  expect(result.scrollWidth).toBeLessThanOrEqual(result.viewportWidth);
+}
+
+async function freePort(): Promise<number> {
+  return await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForConnected(page: Page): Promise<void> {
+  await expect(page.locator('.header-stats__active')).toHaveText('1 downloading');
+  await expect(page.locator('.header-stats__speed')).toContainText('MiB/s');
+  await expect(
+    page.locator('.filter-tabs__tab', { hasText: 'Completed' }).locator('.filter-tabs__count'),
+  ).toHaveText('131');
+  await expect(
+    page.locator('.filter-tabs__tab', { hasText: 'Failed' }).locator('.filter-tabs__count'),
+  ).toHaveText('6');
+  await expect(
+    page.locator('.filter-tabs__tab', { hasText: 'Active' }).locator('.filter-tabs__count'),
+  ).toHaveText('4');
+  await expect(
+    page.locator('.filter-tabs__tab', { hasText: 'All' }).locator('.filter-tabs__count'),
+  ).toHaveText('141');
+}
+
+test.describe.configure({ mode: 'serial' });
+
+test.describe('app shell with mock daemon', () => {
+  test.beforeAll(async () => {
+    const mockModuleUrl = pathToFileURL(path.join(WEB_ROOT, 'mock', 'server.mjs')).href;
+    const mockModule = (await import(mockModuleUrl)) as {
+      createMockServer: (options?: { port?: number }) => MockServer;
+    };
+    mock = mockModule.createMockServer({ port: 0 });
+    const started = await mock.start();
+    const vitePort = await freePort();
+    vite = await createServer({
+      root: WEB_ROOT,
+      configFile: false,
+      plugins: [
+        svelte(),
+        {
+          name: 'mock-shell-favicon',
+          configureServer(server) {
+            server.middlewares.use((req, _res, next) => {
+              if (req.url === '/favicon.ico') req.url = '/icon.svg';
+              next();
+            });
+          },
+        },
+      ],
+      logLevel: 'silent',
+      server: {
+        host: '127.0.0.1',
+        port: vitePort,
+        strictPort: true,
+        proxy: {
+          '/api': {
+            target: started.url,
+            changeOrigin: false,
+          },
+        },
+      },
+    });
+    await vite.listen();
+    const address = vite.httpServer?.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Could not resolve the Vite dev server port');
+    }
+    baseUrl = `http://127.0.0.1:${address.port}`;
+    fs.mkdirSync(TEST_RESULTS, { recursive: true });
+  });
+
+  test.afterAll(async () => {
+    if (vite) await vite.close();
+    if (mock) await mock.close();
+  });
+
+  test.beforeEach(async () => {
+    await resetMock('populated');
+  });
+
+  test('360x800: header stats, filter counts, narrow layout and screenshot', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/`);
+    await waitForConnected(page);
+
+    await expect(page.locator('.app-header__add')).toBeHidden();
+    await expect(page.locator('.app-header__brand')).toBeVisible();
+    await expect(page.locator('.header-stats__speed')).toBeVisible();
+
+    const filterBox = await page.locator('.filter-tabs').boundingBox();
+    const searchBox = await page.locator('.search-field').boundingBox();
+    expect(filterBox).not.toBeNull();
+    expect(searchBox).not.toBeNull();
+    expect(filterBox!.y).toBeGreaterThan(searchBox!.y);
+
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({
+      path: screenshotPath('t43-shell-360.png'),
+      fullPage: true,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test('768x1024: header add button and single-row toolbar', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/`);
+    await waitForConnected(page);
+
+    const add = page.locator('.app-header__add');
+    await expect(add).toBeVisible();
+    const addBox = await add.boundingBox();
+    expect(addBox).not.toBeNull();
+    expect((addBox as { width: number }).width).toBeGreaterThan(0);
+
+    const filterBox = await page.locator('.filter-tabs').boundingBox();
+    const searchBox = await page.locator('.search-field').boundingBox();
+    const menuBox = await page
+      .locator('.list-toolbar button[aria-label="List actions"]')
+      .boundingBox();
+    expect(filterBox).not.toBeNull();
+    expect(searchBox).not.toBeNull();
+    expect(menuBox).not.toBeNull();
+    expect(filterBox!.x).toBeLessThan(searchBox!.x);
+    expect(searchBox!.x).toBeLessThan(menuBox!.x);
+    const centers = [filterBox!, searchBox!, menuBox!].map((box) => box.y + box.height / 2);
+    expect(Math.max(...centers) - Math.min(...centers)).toBeLessThan(6);
+
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({
+      path: screenshotPath('t43-shell-768.png'),
+      fullPage: true,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test('1280x800: detail route shows list and side panel', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/downloads/42`);
+
+    await expect(page.locator('.split__list')).toBeVisible();
+    await expect(page.locator('.split__detail')).toBeVisible();
+    await expect(page.locator('.split__detail')).toContainText('tool-2.4.1-linux-x86_64.tar.gz');
+    await expect(page.locator('.app-header--list')).toBeVisible();
+    await expect(page.locator('.app-header--detail')).toBeHidden();
+
+    const listBox = await page.locator('.split__list').boundingBox();
+    const detailBox = await page.locator('.split__detail').boundingBox();
+    expect(listBox).not.toBeNull();
+    expect(detailBox).not.toBeNull();
+    expect(detailBox!.width).toBeGreaterThanOrEqual(400);
+    expect(detailBox!.x).toBeGreaterThanOrEqual(listBox!.x + listBox!.width);
+
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({
+      path: screenshotPath('t43-shell-1280.png'),
+      fullPage: true,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test('connection banner and stale list when the engine is unavailable', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/`);
+    await waitForConnected(page);
+    await expect(page.locator('.connection-banner')).toHaveCount(0);
+
+    const response = await fetch(`${mock.url}/__mock/engine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: 'unavailable' }),
+    });
+    expect(response.ok).toBe(true);
+
+    const banner = page.locator('.connection-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveAttribute('role', 'status');
+    await expect(banner).toContainText('Download engine not available');
+    await expect(banner).toContainText('homeserver');
+    await expect(banner.locator('use')).toHaveAttribute('href', '#i-warning');
+    await expect(page.locator('.stale[data-stale="true"]')).toBeVisible();
+    await expect(page.locator('.header-stats--quiet')).toHaveText('Engine down');
+    await expect(page.locator('.app-header__add')).toBeDisabled();
+    expect(errors).toEqual([]);
+  });
+
+  test('light and dark themes apply from storage on reload', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/`);
+
+    await page.evaluate(() => window.localStorage.setItem('sangria.theme', 'light'));
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#fbf5f3');
+    const lightBg = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),
+    );
+    expect(lightBg.toLowerCase()).toBe('#fbf5f3');
+
+    await page.evaluate(() => window.localStorage.setItem('sangria.theme', 'dark'));
+    await page.reload();
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#140b0f');
+    const darkBg = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),
+    );
+    expect(darkBg.toLowerCase()).toBe('#140b0f');
+    expect(errors).toEqual([]);
+  });
+});
