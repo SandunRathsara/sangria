@@ -25,7 +25,6 @@ import '../node_modules/svelte/src/internal/init-operations.js';
 vi.mock('svelte', async () => await import('../node_modules/svelte/src/index-client.js'));
 
 const webRoot = path.resolve(import.meta.dirname, '..');
-const repoRoot = path.resolve(webRoot, '..');
 const swSource = fs.readFileSync(path.join(webRoot, 'public', 'sw.js'), 'utf8');
 const DEV_CACHE = 'sangria-shell-__SANGRIA_BUILD_ID__';
 
@@ -77,9 +76,8 @@ describe('build_pwa_generates_valid_pngs_and_injects_sw_precache', () => {
       const distDir = path.join(tempWeb, 'dist');
       fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
       fs.writeFileSync(path.join(distDir, 'assets', 'index-abc.js'), 'export const ok = true;\n');
-      const svgPath = path.join(repoRoot, 'assets', 'icon.svg');
 
-      const result = buildPwa({ webRoot: tempWeb, distDir, svgPath });
+      const result = buildPwa({ webRoot: tempWeb, distDir });
       const expectedIcons: Array<[string, number]> = [
         ['icon-192.png', 192],
         ['icon-512.png', 512],
@@ -90,7 +88,7 @@ describe('build_pwa_generates_valid_pngs_and_injects_sw_precache', () => {
         expect(fs.existsSync(iconPath), file).toBe(true);
         const buf = fs.readFileSync(iconPath);
         expect(buf.length).toBeGreaterThan(100);
-        expect(buf.length).toBeLessThan(15 * 1024);
+        expect(buf.length).toBeLessThan(100 * 1024);
         expect([...buf.subarray(0, 8)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         expect(buf.toString('ascii', 12, 16)).toBe('IHDR');
         expect(buf.readUInt32BE(16)).toBe(size);
@@ -107,7 +105,7 @@ describe('build_pwa_generates_valid_pngs_and_injects_sw_precache', () => {
       expect(sw).toContain("'/icons/icon-maskable-512.png'");
       expect(() => new vm.Script(sw, { filename: 'dist/sw.js' })).not.toThrow();
 
-      const second = buildPwa({ webRoot: tempWeb, distDir, svgPath });
+      const second = buildPwa({ webRoot: tempWeb, distDir });
       expect(second.buildId).toBe(result.buildId);
     } finally {
       fs.rmSync(tempRoot, { recursive: true, force: true });

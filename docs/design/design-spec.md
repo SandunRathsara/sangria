@@ -60,7 +60,13 @@ How to read this file: a component entry in section 3 names a CSS section (for e
 
 Bar and surface gradients (`--progress-*`, `--gradient-page`) and shadows are listed in `tokens.css`.
 
-**Origin of the palette.** Wine red is the accent required by UX-1. `assets/icon.svg` is currently amber (`#d97706`), so amber is used for the leading edge of the progress bar and the focus ring: wine and orange, the drink. If the icon is redrawn in wine red, no token has to change.
+**Origin of the palette.** Wine red is the accent required by UX-1. The logo uses wine, ruby, pink and white only, with no amber. Amber stays as the leading edge of the progress bar and the focus ring.
+
+**Logo.** A glass drop, part filled with wine, falling into a tray: the download symbol with the drop as its arrow.
+
+- `assets/icon.svg` is the detailed icon, for the README and the installed app.
+- `web/public/icon.svg` is a simplified drawing for the favicon and header (16 to 32px).
+- After editing `assets/icon.svg`, run `scripts/render-icons.sh` to update `assets/icons/`.
 
 ### 2.2 Measured contrast
 

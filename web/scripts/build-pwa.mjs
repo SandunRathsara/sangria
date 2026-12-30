@@ -1,227 +1,24 @@
 #!/usr/bin/env node
 /**
  * Build the PWA assets for Sangria with zero external dependencies.
- * Generates PNG icons from assets/icon.svg and injects the built precache list
- * plus a deterministic content-hash BUILD_ID into dist/sw.js.
+ * Copies the PNG icons from assets/icons/ (see scripts/render-icons.sh) and
+ * injects the built precache list plus a deterministic content-hash BUILD_ID into dist/sw.js.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_WEB_ROOT = path.resolve(SCRIPT_DIR, '..');
 const DEFAULT_REPO_ROOT = path.resolve(DEFAULT_WEB_ROOT, '..');
-const DEFAULT_SVG_PATH = path.join(DEFAULT_REPO_ROOT, 'assets', 'icon.svg');
+const DEFAULT_ICONS_DIR = path.join(DEFAULT_REPO_ROOT, 'assets', 'icons');
 const SHELL_URLS = ['/', '/index.html', '/theme.js', '/icon.svg', '/manifest.webmanifest'];
 const ICON_SPECS = [
-  { file: 'icon-192.png', size: 192, maskable: false },
-  { file: 'icon-512.png', size: 512, maskable: false },
-  { file: 'icon-maskable-512.png', size: 512, maskable: true },
+  { file: 'icon-192.png', size: 192 },
+  { file: 'icon-512.png', size: 512 },
+  { file: 'icon-maskable-512.png', size: 512 },
 ];
-
-const S_STROKE_RADIUS = 0.08;
-const S_HALF_WIDTH = 0.31;
-const S_HALF_HEIGHT = 0.54;
-const S_SKELETON = buildSSkeleton();
-
-/** @returns {Array<[number, number]>} */
-function buildSSkeleton() {
-  /** @type {Array<[number, number]>} */
-  const points = [];
-  const radius = 0.23;
-  const arcSteps = 56;
-
-  // Top lobe: right-upper over the top and down the left to the middle.
-  for (let i = 0; i <= arcSteps; i++) {
-    const angle = -Math.PI / 6 - (i / arcSteps) * Math.PI;
-    points.push([radius * Math.cos(angle), -radius + radius * Math.sin(angle)]);
-  }
-
-  // Middle diagonal from the end of the top lobe to the start of the bottom lobe.
-  const startX = radius * Math.cos((5 * Math.PI) / 6);
-  const startY = -radius + radius * Math.sin((5 * Math.PI) / 6);
-  const endX = radius * Math.cos(-Math.PI / 6);
-  const endY = radius + radius * Math.sin(-Math.PI / 6);
-  const middleSteps = 24;
-  for (let i = 1; i < middleSteps; i++) {
-    const t = i / middleSteps;
-    points.push([startX + (endX - startX) * t, startY + (endY - startY) * t]);
-  }
-
-  // Bottom lobe: right-upper around the right, bottom and left.
-  for (let i = 0; i <= arcSteps; i++) {
-    const angle = -Math.PI / 6 + (i / arcSteps) * ((4 * Math.PI) / 3);
-    points.push([radius * Math.cos(angle), radius + radius * Math.sin(angle)]);
-  }
-
-  return points;
-}
-
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
-
-/** @param {Buffer} buf */
-function crc32(buf) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-/**
- * @param {string} type
- * @param {Buffer} data
- */
-function pngChunk(type, data) {
-  const length = Buffer.alloc(4);
-  length.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, 'ascii');
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
-  return Buffer.concat([length, typeBuf, data, crc]);
-}
-
-/**
- * @param {number} width
- * @param {number} height
- * @param {Buffer} rgba
- */
-function encodePng(width, height, rgba) {
-  const stride = width * 4;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    const rowStart = y * (stride + 1);
-    raw[rowStart] = 0;
-    rgba.copy(raw, rowStart + 1, y * stride, (y + 1) * stride);
-  }
-  const compressed = zlib.deflateSync(raw, { level: 9 });
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 6;
-  ihdr[10] = 0;
-  ihdr[11] = 0;
-  ihdr[12] = 0;
-  return Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', compressed),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ]);
-}
-
-/**
- * @param {string} svg
- * @param {string} svgPath
- */
-function extractAccentHex(svg, svgPath) {
-  if (!/<svg\b/i.test(svg)) {
-    throw new Error(`icon SVG is not valid SVG: ${svgPath}`);
-  }
-  const rect = svg.match(/<rect\b[^>]*\bfill\s*=\s*["'](#[0-9a-fA-F]{6})["']/i);
-  const fallback = svg.match(/#[0-9a-fA-F]{6}/);
-  const hex = rect ? rect[1] : fallback ? fallback[0] : null;
-  if (!hex) {
-    throw new Error(`icon SVG has no #rrggbb fill: ${svgPath}`);
-  }
-  return hex.toLowerCase();
-}
-
-/** @param {string} hex @returns {[number, number, number]} */
-function hexToRgb(hex) {
-  return [
-    parseInt(hex.slice(1, 3), 16),
-    parseInt(hex.slice(3, 5), 16),
-    parseInt(hex.slice(5, 7), 16),
-  ];
-}
-
-/**
- * @param {{ file: string, size: number, maskable: boolean }} spec
- * @param {string} accentHex
- */
-function rasterizeIcon(spec, accentHex) {
-  const { size, maskable } = spec;
-  const [bgR, bgG, bgB] = hexToRgb(accentHex);
-  const pixels = Buffer.alloc(size * size * 4);
-  const cornerRadius = maskable ? 0 : (14 / 64) * size;
-  const glyphHeight = size * 0.46;
-  const scale = glyphHeight / (S_HALF_HEIGHT * 2);
-  const strokeSq = S_STROKE_RADIUS * S_STROKE_RADIUS;
-  const half = size / 2;
-
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      let inside = true;
-      if (!maskable) {
-        const px = x + 0.5;
-        const py = y + 0.5;
-        const cx = Math.min(Math.max(px, cornerRadius), size - cornerRadius);
-        const cy = Math.min(Math.max(py, cornerRadius), size - cornerRadius);
-        const dx = px - cx;
-        const dy = py - cy;
-        inside = dx * dx + dy * dy <= cornerRadius * cornerRadius;
-      }
-      if (!inside) continue;
-      const offset = (y * size + x) * 4;
-      pixels[offset] = bgR;
-      pixels[offset + 1] = bgG;
-      pixels[offset + 2] = bgB;
-      pixels[offset + 3] = 255;
-    }
-  }
-
-  const x0 = Math.max(0, Math.floor(half - S_HALF_WIDTH * scale));
-  const x1 = Math.min(size - 1, Math.ceil(half + S_HALF_WIDTH * scale));
-  const y0 = Math.max(0, Math.floor(half - S_HALF_HEIGHT * scale));
-  const y1 = Math.min(size - 1, Math.ceil(half + S_HALF_HEIGHT * scale));
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      const lx = (x + 0.5 - half) / scale;
-      const ly = (y + 0.5 - half) / scale;
-      let minSq = Infinity;
-      for (const [px, py] of S_SKELETON) {
-        const dx = lx - px;
-        const dy = ly - py;
-        const d = dx * dx + dy * dy;
-        if (d < minSq) minSq = d;
-      }
-      if (minSq <= strokeSq) {
-        const offset = (y * size + x) * 4;
-        pixels[offset] = 255;
-        pixels[offset + 1] = 255;
-        pixels[offset + 2] = 255;
-        pixels[offset + 3] = 255;
-      }
-    }
-  }
-
-  return encodePng(size, size, pixels);
-}
-
-/**
- * @param {string} dir
- * @param {Map<string, Buffer>} pngByFile
- */
-function writeIcons(dir, pngByFile) {
-  fs.mkdirSync(dir, { recursive: true });
-  for (const [file, png] of pngByFile) {
-    fs.writeFileSync(path.join(dir, file), png);
-  }
-}
 
 /**
  * @param {string} dir
@@ -278,33 +75,16 @@ function readPngSize(distDir) {
 
 /**
  * Run the PWA build: icons in dist/icons, precache list and BUILD_ID in dist/sw.js.
- * @param {{ webRoot?: string, distDir?: string, svgPath?: string, writePublic?: boolean }} [options]
+ * @param {{ webRoot?: string, distDir?: string }} [options]
  */
 export function buildPwa(options = {}) {
   const webRoot = options.webRoot ?? DEFAULT_WEB_ROOT;
   const distDir = options.distDir ?? path.join(webRoot, 'dist');
-  const svgPath = options.svgPath ?? DEFAULT_SVG_PATH;
-  const writePublic = options.writePublic === true;
 
-  if (!fs.existsSync(svgPath)) {
-    throw new Error(`icon SVG not found: ${svgPath}`);
-  }
-  const svg = fs.readFileSync(svgPath, 'utf8');
-  const accentHex = extractAccentHex(svg, svgPath);
-
-  fs.mkdirSync(distDir, { recursive: true });
   const iconsDir = path.join(distDir, 'icons');
-  /** @type {Map<string, Buffer>} */
-  const pngByFile = new Map();
-  for (const spec of ICON_SPECS) {
-    pngByFile.set(spec.file, rasterizeIcon(spec, accentHex));
-  }
-  writeIcons(iconsDir, pngByFile);
-
-  let publicIconsDir = null;
-  if (writePublic) {
-    publicIconsDir = path.join(webRoot, 'public', 'icons');
-    writeIcons(publicIconsDir, pngByFile);
+  fs.mkdirSync(iconsDir, { recursive: true });
+  for (const { file } of ICON_SPECS) {
+    fs.copyFileSync(path.join(DEFAULT_ICONS_DIR, file), path.join(iconsDir, file));
   }
 
   const relativeFiles = walkFiles(distDir);
@@ -347,7 +127,6 @@ export function buildPwa(options = {}) {
   return {
     distDir,
     iconsDir,
-    publicIconsDir,
     buildId,
     precacheUrls,
     icons: ICON_SPECS.map((spec) => spec.file),
@@ -395,7 +174,7 @@ const isMain =
 if (isMain) {
   const args = new Set(process.argv.slice(2));
   try {
-    const result = buildPwa({ writePublic: args.has('--public') });
+    const result = buildPwa();
     if (args.has('--check')) {
       validateBuild(result.distDir);
     }
