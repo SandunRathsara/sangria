@@ -1,0 +1,120 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install system packages
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang aria2 shellcheck ca-certificates curl
+          clang --version
+          aria2c --version
+          shellcheck --version
+          docker --version
+
+      - name: Install pinned Blood toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          BLOOD_VERSION="$(tr -d '[:space:]' < .blood-version)"
+          if [ -z "$BLOOD_VERSION" ]; then
+            echo "error: .blood-version is empty" >&2
+            exit 1
+          fi
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          RELEASE_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+            "${RELEASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 \
+            "${RELEASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+
+          EXPECTED="$(awk -v archive="$ARCHIVE" \
+            '$2 == archive || $2 == "*" archive { print $1 }' \
+            "${TMP_DIR}/SHA256SUMS.txt")"
+          ENTRY_COUNT="$(printf '%s\n' "$EXPECTED" | grep -c . || true)"
+          if [ "$ENTRY_COUNT" -ne 1 ]; then
+            echo "error: expected 1 checksum entry for ${ARCHIVE}, got ${ENTRY_COUNT}" >&2
+            exit 1
+          fi
+          if ! [[ "$EXPECTED" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "error: checksum for ${ARCHIVE} is not a 64-hex SHA-256" >&2
+            exit 1
+          fi
+          printf '%s  %s\n' "$EXPECTED" "$ARCHIVE" > "${TMP_DIR}/expected.sha256"
+          (cd "$TMP_DIR" && sha256sum -c expected.sha256)
+
+          DEST="${HOME}/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$DEST" "${HOME}/.blood/bin"
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$DEST"
+          ln -sfn "toolchains/v${BLOOD_VERSION}" "${HOME}/.blood/default"
+          ln -sfn "../default/blood" "${HOME}/.blood/bin/blood"
+          printf '%s\n' "${HOME}/.blood/bin" >> "$GITHUB_PATH"
+
+          BLOOD_OUTPUT="$("${HOME}/.blood/bin/blood" --version)"
+          printf '%s\n' "$BLOOD_OUTPUT"
+          case "$BLOOD_OUTPUT" in
+            "blood ${BLOOD_VERSION} "* | "blood ${BLOOD_VERSION}") ;;
+            *)
+              echo "error: expected Blood ${BLOOD_VERSION}, got: ${BLOOD_OUTPUT}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Install web dependencies and Playwright Chromium
+        working-directory: web
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Run verification suite
+        run: ./scripts/check.sh all
+
+      - name: Run web mock and polish Playwright suite
+        working-directory: web
+        run: npx playwright test e2e/mock/
+
+      - name: Run real-daemon end-to-end suite
+        run: |
+          set -euo pipefail
+          SANGRIA_E2E_SKIP_BUILD=1 ./scripts/e2e.sh
+
+      - name: Upload Playwright test results on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-test-results
+          path: web/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
