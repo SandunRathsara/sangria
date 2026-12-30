@@ -5,6 +5,24 @@ All notable changes to Sangria are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-30
+
+### Changed
+
+- New logo: a glass drop, part filled with wine, falling into a tray. It comes
+  as a detailed icon for the installed app and a simplified one for the browser
+  tab and the header. If you already installed the web app, you may need to
+  remove and reinstall it to see the new icon.
+- Rose replaces amber as the secondary colour, in the running progress bar and
+  the keyboard focus ring, in both themes.
+- Design mockup screenshots show the new logo and colours.
+- CI and release workflows use GitHub Actions versions that run on Node 24.
+
+### Fixed
+
+- `install.sh` resolves the latest release version correctly. Its log output no
+  longer ends up in the version number.
+
 ## [0.1.0] - 2026-12-29
 
 Initial release.
@@ -49,4 +67,5 @@ Initial release.
 - Automated gates (`scripts/check.sh`), end-to-end harness (`scripts/e2e.sh`),
   contract fixtures, and CI/release workflows.
 
+[0.2.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.2.0
 [0.1.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.1.0
