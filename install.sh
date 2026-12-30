@@ -369,7 +369,8 @@ resolve_latest_version() {
   esac
   RL_TAG=${RL_TAG%%[?#]*}
   RL_VER=${RL_TAG#v}
-  normalize_version "$RL_VER"
+  VERSION=$(normalize_version "$RL_VER")
+  log "==> resolved latest release: v$VERSION"
 }
 
 download_https() {
@@ -453,7 +454,7 @@ verify_checksum() {
 fetch_archive() {
   if [ "$DOWNLOAD_MODE" -eq 1 ]; then
     if [ -z "$VERSION" ]; then
-      VERSION=$(resolve_latest_version)
+      resolve_latest_version
     fi
     FA_ARCHIVE="sangria-$VERSION-$TARGET.tar.gz"
     FA_BASE_URL="https://github.com/$REPO/releases/download/v$VERSION"
