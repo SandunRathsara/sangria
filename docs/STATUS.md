@@ -2,17 +2,15 @@
 
 ## Hand-over (latest wave boundary)
 
-- **Current wave:** **Wave 8 COMPLETE (Phases 0, 1, and 2 100% DONE: T-00..T-52)**! 36/36 workers passed on the first attempt! Now executing Wave 9 (**T-60** done; dispatching **T-61** real-daemon E2E and **T-62** packaging in parallel, followed by **T-63** & **T-64** installer `W*`).
-- **Next action:** Verify and merge T-61 (`scripts/e2e.sh` green 3x in a row) and T-62 (release tarball + unit files), then dispatch T-63 (`install.sh` install/update `W*`) and T-64 (`--uninstall`/`--purge` + container smoke `W*`), then Wave 10 (T-65..T-69).
-- **Wave 6 summary:**
-  - T-15 (`d35ab41`, W*): `daemon/aria2_supervisor.blood` (`Aria2Proc.Live`, `Supervisor.Process`, 0600 conf, version check, 1s->30s backoff, clean stop).
-  - T-16 (`f933fcf`): `daemon/engine.blood` (`EngineState`, start/tick/snapshot/history/detail, monotonic progress, Fallback B magnet start).
-  - T-19 (`2b1deda`) + T-20 (`8044dad`): `daemon/probes.blood` (HTTP/FTP dry-run + full T-05 magnet metadata lifecycle).
-  - T-21 (`d54f35f`, W*): `daemon/fsbrowse.blood`, `daemon/locations.blood` + orchestrator hardening & real-OS symlink/POSIX permission tests.
-  - T-23 (`9aa7b37`), T-24 (`e260214`), T-25 (`db04706`): Complete §3.1–§3.5 & §4 HTTP/SSE handler modules tested through `http.TestServer` / `http.SseHub.Memory`.
-  - T-26 (`a8462b0`, W*), T-27 (`7b3ff5d`, W*): VAPID keypair/JWT signing + RFC 8291 `aes128gcm` encryption & 1000-byte UTF-8-safe payload builder.
-  - T-43 (`37d0e2b` + favicon `1866852`), T-44 (`a97250a`): App shell, router, header, toolbar, connection banner (Playwright verified at 360/768/1280px), and DownloadCard/ProgressBar/StatusLabel/Skeleton.
-- **Baseline gate (`main`):** `./scripts/check.sh all` green — 103 daemon tests (0 lint), 162 web Vitest tests + 19 Playwright mock/polish tests (20 route/viewport/theme states audited for a11y/CSP/overflow + visually verified; 93.0/300 KiB gzip), `shellcheck` clean.
+- **Current wave:** **Wave 9 COMPLETE (Phases 0, 1, 2, and Wave 9: T-00..T-64, T-67 DONE!)** 41/41 workers passed on the first attempt! Now starting final **Wave 10**: delegating **T-65** (`ci.yml`) and **T-66** (`release.yml`, `W*`) in parallel, executing **T-68 (O)** (real-daemon visual & PWA/performance pass) in parallel, then **T-69 (O)** (final AT-1..AT-14 acceptance & owner hand-over).
+- **Next action:** Verify and merge T-65 (`ci.yml`) and T-66 (`release.yml`, full `W*` review), complete T-68 (O), then execute T-69 (O) and push final `main`.
+- **Wave 9 summary:**
+  - T-60 (`2fafaa6`): `scripts/fixture-server.mjs` + `scripts/e2e.sh` (deterministic range/rate-limited/flaky HTTP fixture server + real-daemon E2E harness; 1-line `cleanup_status=$?` ordering fix applied on `main`).
+  - T-61 (`9c4396f`): `web/e2e/real/{helpers.ts,flows.spec.ts}` (AT-2, 3, 4, 5, 7, 8, 10, 14 against real `sangria` + `aria2c`; passed 3× consecutive runs with zero orphan `aria2c`).
+  - T-62 (`83f48ec`): `scripts/build-release.sh`, `packaging/sangria.service`, `packaging/dev.sangria.daemon.plist` (verified release archive, `SHA256SUMS.txt`, adjacent `web/` discovery, `plistlib`).
+  - T-63 (`d07ccd5`, `W*`) + T-64 (`d56af9b`, `W*`): `install.sh` (install, idempotent update, `--uninstall`, `--purge`) + `scripts/test-installer.sh` wired into `scripts/check.sh installer` (clean `ubuntu:24.04` `--network none` 8-step AT-13 suite).
+  - T-67 (`c21c8a8`): `README.md` (INS-1 one-liner, SEC-12 trust model & Blood caveat, config, env vars, verified screenshot links), `CONTRIBUTING.md`, `CHANGELOG.md`, `THIRD-PARTY-NOTICES.md`, `docs/manual-acceptance.md` (MT-1..MT-7).
+- **Baseline gate (`main`):** `./scripts/check.sh all` green — 103 daemon tests (0 lint), 162 web Vitest tests (93.0/300 KiB gzip), installer `shellcheck` + Docker `ubuntu:24.04` AT-13 8-step smoke test passed; `./scripts/e2e.sh` 3× consecutive runs passed (7 passed, 1 skipped AT-14 offline, 0 orphan `aria2c`).
 - **Tools verified:** `blood 0.0.26`, `clang 23.1.5`, `node v26.13.1`, `npm 11.20.0`, `aria2c 1.37.0`, `shellcheck 0.11.0` (enabled via `mise use -g shellcheck@0.11.0`), `rg 16.0.0`, `chromium 159.0.8154.112`, `docker`, `podman`, `actionlint`.
 - **Worker model verified:** `orchestrator_capabilities` confirmed provider `pi`, model `opencode-go/deepseek-v4.1-flash` ("DeepSeek V4.1 Flash 1214"), option `thinking` (`low`, `high`, `max`).
 
@@ -81,14 +79,14 @@
 | T-51 | PWA | W* | max | done | t3/pwa-service-worker-update-prompt | `b72d444` | `verify-task T-51 PASS + W* full review; sw.js never caches /api/*, manifest/share_target, 3 valid PNGs + deterministic BUILD_ID/precache, pwa.ts & UpdatePrompt (20 tests); wired into build & index.html` |
 | T-52 | Web polish gate | O | — | done | main | `bb66d8d` | `Playwright 19 passed (shell+downloads+add+previews+polish); 20 states (5 routes x mobile/desktop x dark/light) 0 a11y/overflow/CSP/console errors; Dialog scroll-lock moved to CSS class; screenshots visually verified; bundle 93.0/300 KiB; check all OK` |
 | T-60 | End-to-end harness | W | high | done | t3/e2e-test-harness | `2fafaa6` | `verify-task T-60 PASS; shellcheck scripts/e2e.sh ok; ./scripts/e2e.sh ran twice cleanly (65536B byte-verified download + delete + SIGTERM exit 0 + 0 orphan aria2c); check all OK` |
-| T-61 | End-to-end tests | W | max | in_progress | — | — | — |
+| T-61 | End-to-end tests | W | max | done | t3/real-daemon-e2e-playwright | `9c4396f` | `verify-task T-61 PASS; 3x consecutive real-daemon ./scripts/e2e.sh runs (7 passed AT-2/3/4/5/7/8/10, 1 skipped AT-14 offline, 0 orphan aria2c); fixed cleanup_status ordering in scripts/e2e.sh; check all OK` |
 | T-62 | Packaging | W | high | done | t3/release-packaging-service-units | `83f48ec` | `verify-task T-62 PASS; build-release.sh + SHA256SUMS.txt OK; unpacked binary served adjacent web/ with SANGRIA_WEB_DIR unset & SIGTERM exit 0; plistlib + shellcheck OK` |
 | T-63 | Installer: install and update | W* | max | done | t3/installer-install-update | `d07ccd5` | `verify-task T-63 PASS + W* full line-by-line review + adversarial container tests (root refusal, bad checksum, bad port/repo, fresh+update sentinel preservation, stubbed tailscale 443->8443 fallback); shellcheck OK` |
-| T-64 | Installer: uninstall and smoke test | W* | high | in_progress | — | — | — |
-| T-65 | CI workflow | W | high | pending | — | — | — |
-| T-66 | Release workflow | W* | high | pending | — | — | — |
-| T-67 | Documentation | W | low | in_progress | — | — | — |
-| T-68 | Real-daemon visual and device pass | O | — | pending | — | — | — |
+| T-64 | Installer: uninstall and smoke test | W* | high | done | t3/installer-uninstall-purge-smoke | `d56af9b` | `verify-task T-64 PASS + W* full line-by-line review + adversarial checks (--purge alone rejected, unrelated ~/.local/bin/sangria preserved); check installer (shellcheck + Docker ubuntu:24.04 AT-13 8-step suite) OK` |
+| T-65 | CI workflow | W | high | in_progress | — | — | — |
+| T-66 | Release workflow | W* | high | in_progress | — | — | — |
+| T-67 | Documentation | W | low | done | t3/docs-readme-contributing-acceptance | `c21c8a8` | `verify-task T-67 PASS; README (INS-1, SEC-12, config, env vars, verified screenshot links), CONTRIBUTING, CHANGELOG, THIRD-PARTY-NOTICES, docs/manual-acceptance.md (MT-1..MT-7); all relative links & commands verified; check all OK` |
+| T-68 | Real-daemon visual and device pass | O | — | in_progress | — | — | — |
 | T-69 | Final acceptance | O | — | pending | — | — | — |
 
 ---

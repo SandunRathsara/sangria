@@ -90,11 +90,11 @@ stop_fixture() {
 }
 
 cleanup() {
+  cleanup_status=$?
   if [ "$CLEANED" -eq 1 ]; then
     return 0
   fi
   CLEANED=1
-  cleanup_status=$?
   trap - EXIT INT TERM
   set +e
   if [ -n "$DAEMON_PID" ]; then
