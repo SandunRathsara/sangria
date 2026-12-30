@@ -126,7 +126,7 @@
   --color-on-accent: #ffffff;
   --color-accent-text: #f591ab;
   --color-accent-soft: #451524;
-  --color-focus: #ffb454;
+  --color-focus: #ffb3c4;
 
   --color-success: #63d199;
   --color-success-soft: #14301f;
@@ -144,10 +144,10 @@
   --color-skeleton-shine: #4a303b;
 
   --progress-track: #38232c;
-  --progress-fill: linear-gradient(90deg, #8e1f3f 0%, #c42c56 45%, #ee5a4f 78%, #ffab3d 100%);
+  --progress-fill: linear-gradient(90deg, #8e1f3f 0%, #c42c56 45%, #f04a74 78%, #ff9db3 100%);
   --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.5) 50%, rgb(255 255 255 / 0) 100%);
   --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.28) 0%, rgb(255 255 255 / 0) 55%);
-  --progress-tip: radial-gradient(closest-side, rgb(255 178 74 / 0.75) 0%, rgb(255 178 74 / 0) 100%);
+  --progress-tip: radial-gradient(closest-side, rgb(255 143 166 / 0.75) 0%, rgb(255 143 166 / 0) 100%);
   --progress-fizz: rgb(255 255 255 / 0.32);
   --progress-paused: #9a7484;
   --progress-completed: linear-gradient(90deg, #2c9a64 0%, #63d199 100%);
@@ -184,7 +184,7 @@
     --color-on-accent: #ffffff;
     --color-accent-text: #8e1f3f;
     --color-accent-soft: #fbe3e8;
-    --color-focus: #b34700;
+    --color-focus: #d01c49;
 
     --color-success: #17693f;
     --color-success-soft: #e0f3e7;
@@ -202,10 +202,10 @@
     --color-skeleton-shine: #f9f0f0;
 
     --progress-track: #f0dfe1;
-    --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #dc4537 78%, #c25a00 100%);
+    --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #c42850 78%, #d42f5c 100%);
     --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.6) 50%, rgb(255 255 255 / 0) 100%);
     --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.35) 0%, rgb(255 255 255 / 0) 55%);
-    --progress-tip: radial-gradient(closest-side, rgb(224 122 16 / 0.45) 0%, rgb(224 122 16 / 0) 100%);
+    --progress-tip: radial-gradient(closest-side, rgb(212 47 92 / 0.45) 0%, rgb(212 47 92 / 0) 100%);
     --progress-fizz: rgb(255 255 255 / 0.4);
     --progress-paused: #94747f;
     --progress-completed: linear-gradient(90deg, #17693f 0%, #1f8a55 100%);
@@ -242,7 +242,7 @@
   --color-on-accent: #ffffff;
   --color-accent-text: #8e1f3f;
   --color-accent-soft: #fbe3e8;
-  --color-focus: #b34700;
+  --color-focus: #d01c49;
 
   --color-success: #17693f;
   --color-success-soft: #e0f3e7;
@@ -260,10 +260,10 @@
   --color-skeleton-shine: #f9f0f0;
 
   --progress-track: #f0dfe1;
-  --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #dc4537 78%, #c25a00 100%);
+  --progress-fill: linear-gradient(90deg, #7a1734 0%, #b3264c 45%, #c42850 78%, #d42f5c 100%);
   --progress-sheen: linear-gradient(100deg, rgb(255 255 255 / 0) 0%, rgb(255 255 255 / 0.6) 50%, rgb(255 255 255 / 0) 100%);
   --progress-gloss: linear-gradient(180deg, rgb(255 255 255 / 0.35) 0%, rgb(255 255 255 / 0) 55%);
-  --progress-tip: radial-gradient(closest-side, rgb(224 122 16 / 0.45) 0%, rgb(224 122 16 / 0) 100%);
+  --progress-tip: radial-gradient(closest-side, rgb(212 47 92 / 0.45) 0%, rgb(212 47 92 / 0) 100%);
   --progress-fizz: rgb(255 255 255 / 0.4);
   --progress-paused: #94747f;
   --progress-completed: linear-gradient(90deg, #17693f 0%, #1f8a55 100%);

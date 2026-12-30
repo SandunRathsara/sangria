@@ -549,7 +549,7 @@ Wave 4 is a pilot: two Blood tasks (T-11, T-12) and one web task (T-40). After i
 | R-4 | `changeOption` cannot move a paused torrent | T-05 | Fallback B in api-contract §9.5: remove the paused job and re-add the magnet with the chosen directory |
 | R-5 | Workers cannot write correct Blood at an acceptable rate | Pilot (9.6) | Smaller tasks and richer briefs; then the orchestrator writes the hard modules (T-15, T-16, T-18, T-25, T-28) itself; then ask the owner about a stronger worker model |
 | R-6 | Go usage windows or rate limits stall the run | Usage endpoint, 429s | Fewer workers, off-peak scheduling, continue next window; orchestrator work (reviews, wiring) fills the wait |
-| R-12 | The amber app icon and the wine-red accent look unrelated | Owner review of `docs/design/screens/` | Keep as designed (amber is the secondary colour), or the owner supplies a redrawn `assets/icon.svg`; no token changes are needed either way |
+| R-12 | The amber app icon and the wine-red accent look unrelated | Owner review of `docs/design/screens/` | Resolved: the icon was redrawn in wine red, and rose replaced amber as the secondary colour |
 | R-7 | Release binaries need a newer glibc than users have | `objdump -T` in the release job | Build on the oldest runner image; if still too new, document the minimum distribution versions |
 | R-8 | iOS limits (clipboard prompt, push only when installed, no share target) | Manual tests MT-3…5 | Already reflected in the requirements; the UI explains instead of failing |
 | R-9 | Parallel work trees corrupt or thrash the shared Blood store | T-00 experiment | One `BLOOD_DB` per work tree |

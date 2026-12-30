@@ -247,7 +247,7 @@ The trust model: every device on the tailnet that Tailscale's access rules let r
 
 | ID | P | Requirement |
 |---|---|---|
-| UX-1 | M | Visual identity: a dark-first interface with a deep wine-red accent and the amber of `assets/icon.svg` as the secondary colour (progress-bar tip, focus ring), plus a light theme. Design tokens (colour, spacing, radius, type scale, motion) are defined once as CSS custom properties. |
+| UX-1 | M | Visual identity: a dark-first interface with a deep wine-red accent and the rose of `assets/icon.svg` as the secondary colour (progress-bar tip, focus ring), plus a light theme. Design tokens (colour, spacing, radius, type scale, motion) are defined once as CSS custom properties. |
 | UX-2 | M | Text and interactive elements meet WCAG 2.1 AA contrast in both themes. Every control is reachable and operable by keyboard with a visible focus ring. Progress bars expose `role="progressbar"` with current values. Touch targets are at least 44 × 44 px. |
 | UX-3 | M | Layout: one column with a bottom-anchored add button below 640 px; a centred column of at most 880 px with header actions from 640 px; from 1100 px the detail view opens as a side panel beside the list instead of replacing it. Dialogs are bottom sheets on narrow screens and centred modals on wide ones. |
 | UX-4 | M | Every destructive action is confirmed or undoable. Every failed action shows a human-readable message; raw error codes appear only in the detail view. |

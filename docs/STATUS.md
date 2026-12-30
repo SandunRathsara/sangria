@@ -179,7 +179,7 @@
 | REL-4 | API list/control p95 <= 200 ms with 2000 history entries | T-12, T-23 | T-68 benchmark (p95 1.8 / 2.6 / 6.1 ms) | verified (T-68) |
 | REL-5 | First-load bundle <= 300 KiB compressed, interactive <= 2 s | T-00, T-52 | AT-1 (93.0 KiB), AT-12 (interactive 674 ms) | verified (AT-1, AT-12) |
 | REL-6 | SSE keep-alive <= 20 s; client backoff 1s->15s + full resync | T-25, T-41 | AT-1 (`api_events_tests`, `lib_and_stores`), AT-2 | verified (AT-1, AT-2) |
-| UX-1 | Dark-first wine-red + amber palette, light theme, CSS custom property tokens | T-40 | T-52, T-68 visual review | verified (T-52, T-68) |
+| UX-1 | Dark-first wine-red + rose palette, light theme, CSS custom property tokens | T-40 | T-52, T-68 visual review | verified (T-52, T-68) |
 | UX-2 | WCAG 2.1 AA contrast, keyboard nav + focus ring, progressbar ARIA, >=44px touch targets | T-40, T-44, T-52 | T-52, T-68 (0 a11y issues) | verified (T-52, T-68) |
 | UX-3 | Responsive breakpoints (<640, >=640, >=1100 side panel) and bottom sheets/modals | T-43, T-46 | T-52, T-68 (360 & 1280 px) | verified (T-52, T-68) |
 | UX-4 | Destructive actions confirmed/undoable; human-readable errors; raw codes in detail only | T-46, T-49 | AT-4, AT-8, T-52 | verified (AT-4, AT-8, T-52) |

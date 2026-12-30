@@ -11,7 +11,7 @@ How to read this file: a component entry in section 3 names a CSS section (for e
 ## 1. Design principles
 
 1. **The progress bar is the brand.** It is the only element with a multi-colour gradient, a glow or continuous motion. Everything around it stays flat and quiet.
-2. **Colour means something.** Wine (`accent`) is for the primary action and the current selection. Amber is the tip of a running bar and the focus ring. Green, yellow, red and violet are statuses. No other decoration is coloured.
+2. **Colour means something.** Wine (`accent`) is for the primary action and the current selection. Rose is the tip of a running bar and the focus ring. Green, yellow, red and violet are statuses. No other decoration is coloured.
 3. **Status is never colour alone.** Every status has an icon and a word.
 4. **One tap to the common action.** Pause, resume, retry and remove are on the card. Locations are chips. Nothing depends on hover, swipe or long press.
 5. **Numbers hold still.** Live figures use tabular digits, reserved widths and fixed positions. They are replaced, never counted up.
@@ -43,7 +43,7 @@ How to read this file: a component entry in section 3 names a CSS section (for e
 | `--color-on-accent` | `#ffffff` | `#ffffff` | Text on accent |
 | `--color-accent-text` | `#f591ab` | `#8e1f3f` | Accent-coloured text, icons and selected outlines |
 | `--color-accent-soft` | `#451524` | `#fbe3e8` | Selected chip, badge, active tile |
-| `--color-focus` | `#ffb454` | `#b34700` | Focus ring |
+| `--color-focus` | `#ffb3c4` | `#d01c49` | Focus ring |
 | `--color-success` | `#63d199` | `#17693f` | Completed |
 | `--color-success-soft` | `#14301f` | `#e0f3e7` | Success tile background |
 | `--color-warning` | `#f3b95f` | `#7f4b00` | Paused, warnings |
@@ -60,7 +60,7 @@ How to read this file: a component entry in section 3 names a CSS section (for e
 
 Bar and surface gradients (`--progress-*`, `--gradient-page`) and shadows are listed in `tokens.css`.
 
-**Origin of the palette.** Wine red is the accent required by UX-1. The logo uses wine, ruby, pink and white only, with no amber. Amber stays as the leading edge of the progress bar and the focus ring.
+**Origin of the palette.** Wine red is the accent required by UX-1. The logo uses wine, ruby, pink and white, and its rose is the leading edge of the progress bar and the focus ring.
 
 **Logo.** A glass drop, part filled with wine, falling into a tray: the download symbol with the drop as its arrow.
 
@@ -116,11 +116,11 @@ Calculated with the WCAG 2.1 relative-luminance formula from the values in `toke
 | `preparing` | `surface-2` | Preparing status | 4.5:1 | 8.46 | 6.47 |
 | `border-strong` | `surface` | Input and checkbox outline (non-text) | 3:1 | 3.90 | 4.15 |
 | `border-strong` | `surface-2` | Input and checkbox outline (non-text) | 3:1 | 3.59 | 3.64 |
-| `focus` | `bg` | Focus ring (non-text) | 3:1 | 10.98 | 5.10 |
-| `focus` | `surface` | Focus ring (non-text) | 3:1 | 10.23 | 5.50 |
-| `focus` | `surface-2` | Focus ring (non-text) | 3:1 | 9.39 | 4.82 |
-| `focus` | `surface-3` | Focus ring (non-text) | 3:1 | 8.24 | 4.33 |
-| `focus` | `accent-soft` | Focus ring (non-text) | 3:1 | 8.59 | 4.52 |
+| `focus` | `bg` | Focus ring (non-text) | 3:1 | 11.52 | 4.93 |
+| `focus` | `surface` | Focus ring (non-text) | 3:1 | 10.73 | 5.32 |
+| `focus` | `surface-2` | Focus ring (non-text) | 3:1 | 9.85 | 4.67 |
+| `focus` | `surface-3` | Focus ring (non-text) | 3:1 | 8.65 | 4.19 |
+| `focus` | `accent-soft` | Focus ring (non-text) | 3:1 | 9.02 | 4.37 |
 
 Text at the brightest point of the page gradient (`--gradient-page`, first stop):
 
@@ -142,7 +142,7 @@ Progress bar parts against `--progress-track`:
 
 | Part | Point | Dark | Light |
 |---|---|---|---|
-| `--progress-fill` | tip (last stop) | 7.71 | 3.44 |
+| `--progress-fill` | tip (last stop) | 7.42 | 3.75 |
 | `--progress-fill` | start (first stop) | 1.67 | 8.18 |
 | `--progress-paused` | fill | 3.60 | 3.23 |
 | `--progress-completed` | start | 4.09 | 5.22 |
@@ -150,7 +150,7 @@ Progress bar parts against `--progress-track`:
 | `--progress-failed` | fill | 4.11 | 3.85 |
 | `--progress-preparing` | bright end | 7.42 | 5.74 |
 
-The wine-red start of the dark downloading bar is below 3:1 on purpose. The information in the bar is the position of its leading edge, which is the amber stop, and the percentage is always written as text. Disabled controls (opacity 0.45) are exempt from contrast rules.
+The wine-red start of the dark downloading bar is below 3:1 on purpose. The information in the bar is the position of its leading edge, which is the rose stop, and the percentage is always written as text. Disabled controls (opacity 0.45) are exempt from contrast rules.
 
 Combinations that are **not** allowed because they were not measured: `text-3` on `surface-3`, any status colour on another status's soft background, any text on a progress bar.
 
@@ -612,7 +612,7 @@ Only `transform` and `opacity` are animated, plus background and border colours 
 1. **Value.** `.progress__fill` is as wide as the track and shifted: `transform: translateX(calc(var(--progress) * 1% - 100%))`. Each server update sets a new `--progress`; `transition: transform 1000ms linear` spreads it over the second until the next update.
 2. **Never backwards.** While the status stays `downloading`, display `max(previous, new)`. Reset only when the status changes or on Retry.
 3. **Jump instead of sweep.** Set `data-instant="true"` for one frame when the value comes from a `state` event or when the page becomes visible again.
-4. **Colour.** The gradient belongs to the fill, not the track: the bright amber end is always the leading edge.
+4. **Colour.** The gradient belongs to the fill, not the track: the bright rose end is always the leading edge.
 5. **Sheen.** `progress-sheen`: a band 30% of the bar wide moves from `translateX(-100%)` to `translateX(334%)` in 2200 ms, `--ease-in-out`, forever.
 6. **Tip.** `progress-pulse`: glow at the leading edge, opacity 0.45 ↔ 1 in 1600 ms, alternating. It lies outside the track and moves with the same transform as the fill.
 7. **Fizz** (only `lg`): small bubbles drift right by one 64px tile in 3200 ms, linear.
