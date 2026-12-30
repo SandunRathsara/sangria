@@ -20,6 +20,18 @@ export class ProbesStore {
     }
   }
 
+  get(id: number): Probe | undefined {
+    return this.items.find((item) => item.id === id);
+  }
+
+  /**
+   * Apply an API response. `before` is the stored probe when the request was sent.
+   * If a live event replaced it meanwhile, that event is newer, so it is kept.
+   */
+  applyResponse(probe: Probe, before?: Probe): void {
+    if (this.get(probe.id) === before) this.upsert(probe);
+  }
+
   remove(id: number): void {
     this.items = this.items.filter((item) => item.id !== id);
   }

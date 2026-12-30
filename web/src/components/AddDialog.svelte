@@ -293,7 +293,7 @@
         serverRejected = response.rejected;
         return;
       }
-      for (const probe of response.probes) probesStore.upsert(probe);
+      for (const probe of response.probes) probesStore.applyResponse(probe);
       probeIds = response.probes.map((probe) => probe.id);
       batchRejected = response.rejected;
       resetPreviewState();
@@ -414,7 +414,10 @@
         dir: selection.kind === 'dir' ? selection.dir : null,
         name: probe.kind === 'magnet' ? null : overrideName,
       });
-      downloadsStore.upsert(download);
+      // A live event for this new download is newer than the response.
+      if (!downloadsStore.items.some((item) => item.id === download.id)) {
+        downloadsStore.upsert(download);
+      }
       probeIds = probeIds.filter((id) => id !== probeId);
       probesStore.remove(probeId);
       overrides = withoutKey(overrides, probeId);
@@ -456,9 +459,10 @@
   async function handleRetry(probeId: number): Promise<void> {
     if (retryingIds.includes(probeId)) return;
     retryingIds = [...retryingIds, probeId];
+    const before = probesStore.get(probeId);
     try {
       const updated = await retryProbe(probeId);
-      probesStore.upsert(updated);
+      probesStore.applyResponse(updated, before);
       startErrors = withoutKey(startErrors, probeId);
     } catch {
       toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });

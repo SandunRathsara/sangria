@@ -296,6 +296,35 @@ test.describe('previews and location chips with mock daemon', () => {
     expect(errors).toEqual([]);
   });
 
+  test('late_probe_responses_do_not_overwrite_newer_live_events', async ({ page }) => {
+    const errors = collectErrors(page);
+    await silenceClipboard(page);
+    // Hold each response until well after the mock has streamed the result (150 ms).
+    await page.route(/\/api\/probes(\/\d+\/retry)?$/, async (route) => {
+      const response = await route.fetch();
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      await route.fulfill({ response });
+    });
+    await page.goto(`${baseUrl}/?add=1`);
+    const dialog = page.getByRole('dialog');
+    await dialog
+      .getByLabel('Links')
+      .fill('https://files.test/quick.iso\nhttps://notfound.test/missing.zip');
+    await dialog.getByRole('button', { name: 'Show preview' }).click();
+
+    const cards = dialog.locator('.preview-card');
+    await expect(cards).toHaveCount(2);
+    await expect(cards.nth(0)).toHaveAttribute('data-state', 'ready', { timeout: 2000 });
+    await expect(cards.nth(1)).toHaveAttribute('data-state', 'failed', { timeout: 2000 });
+
+    const retried = page.waitForResponse(/\/retry$/);
+    await cards.nth(1).getByRole('button', { name: 'Retry' }).click();
+    await retried;
+    await page.waitForTimeout(200); // Let the page apply the late response.
+    await expect(cards.nth(1)).toHaveAttribute('data-state', 'failed', { timeout: 2000 });
+    expect(errors).toEqual([]);
+  });
+
   test('failed_probe_retry_and_start_anyway_plus_start_error', async ({ page }) => {
     const errors = collectErrors(page);
     await silenceClipboard(page);

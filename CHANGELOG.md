@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A link preview could stay on "Looking up file details…" forever when the
+  result arrived before the server's reply to the request. Retrying a preview
+  and starting a very small download had the same problem.
 - `install.sh` resolves the latest release version correctly. Its log output no
   longer ends up in the version number.
 
