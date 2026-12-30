@@ -205,7 +205,12 @@ priv fn quarantine_corrupt(
     path: str,
     label: str,
 ) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    let wall_ns: i64 = std.sys.Clock.wall().ns
+    let now_ms: u64 = if wall_ns > 0 {
+        (wall_ns / 1_000_000).to_u64()
+    } else {
+        std.sys.Clock.now() / 1_000_000u64
+    }
     let backup: str = "$path.corrupt.$now_ms"
     let moved: Result<(), std.sys.IoError> = try std.sys.Fs.rename(path, backup)
     match moved {

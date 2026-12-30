@@ -10,7 +10,12 @@ struct TickState {
 }
 
 priv fn main_now_ms() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() / 1_000_000u64
+    let wall_ns: i64 = std.sys.Clock.wall().ns
+    if wall_ns > 0 {
+        (wall_ns / 1_000_000).to_u64()
+    } else {
+        std.sys.Clock.now() / 1_000_000u64
+    }
 }
 
 priv fn tick_should_run(
@@ -125,16 +130,15 @@ layer SangriaTicker(
     std.sys.Signals,
     std.sys.Stdio,
 } {
-    fn on_tick(_monotonic_ms: u64) -> http.TickAction {
+    fn on_tick(monotonic_ms: u64) -> http.TickAction {
         let sig: Option<std.sys.Signal> = std.sys.Signals.try_recv(signals) catch {
             std.sys.IoError { .. } => .None,
         }
         if sig is .Some(_) {
             return http.TickAction.Stop
         }
-        let now_ms: u64 = main_now_ms()
-        if tick_should_run(tick_state, now_ms) {
-            tick_step(tick_state, now_ms)
+        if tick_should_run(tick_state, monotonic_ms) {
+            tick_step(tick_state, main_now_ms())
         }
         http.TickAction.Continue
     }

@@ -534,7 +534,12 @@ pub fn push_run_worker(
         let job: PushJob = ch.recv() catch {
             std.sync.ChannelClosed {} => break,
         }
-        let now_sec: u64 = std.sys.Clock.now() / 1_000_000_000u64
+        let wall_ns: i64 = std.sys.Clock.wall().ns
+        let now_sec: u64 = if wall_ns > 0 {
+            (wall_ns / 1_000_000_000).to_u64()
+        } else {
+            std.sys.Clock.now() / 1_000_000_000u64
+        }
         let _delivered: bool = push_deliver_job(
             state,
             job,

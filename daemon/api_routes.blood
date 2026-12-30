@@ -40,7 +40,12 @@ priv const RT_STATIC_INDEX: u32 = 60u32
 priv const RT_STATIC_ANY: u32 = 61u32
 
 priv fn routes_now_ms() -> u64 needs { std.sys.Clock } {
-    std.sys.Clock.now() / 1_000_000u64
+    let wall_ns: i64 = std.sys.Clock.wall().ns
+    if wall_ns > 0 {
+        (wall_ns / 1_000_000).to_u64()
+    } else {
+        std.sys.Clock.now() / 1_000_000u64
+    }
 }
 
 priv fn routes_path_str(req: http.Request) -> str {
