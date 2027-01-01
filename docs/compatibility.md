@@ -541,7 +541,8 @@ Installer exit codes: `0` on success or `--help`; `1` on validation,
 download, checksum, service, or Tailscale publish failure; `129` on SIGHUP;
 `130` when interrupted by SIGINT; `143` when terminated by SIGTERM. The
 installer refuses to run as root (`exit 1`). During `--uninstall`,
-`SANGRIA_NO_SERVICE=1` skips service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
+`SANGRIA_NO_SERVICE=1` skips service removal and `SANGRIA_NO_TAILSCALE=1`
+skips `tailscale serve` cleanup.
 
 ## Compatibility gates
 

@@ -4,6 +4,7 @@ done
 
 ## COMMIT
 
+- Retry 1 Round-2 review fixes and drills — `e9165b590dd4c8c273f01afafaee06d753d4046b`
 - Strike 1 installer fixes and drills — `4a4da34274451eef6271c36f7dcb49d947000653`
 - Initial implementation — `ba5e5c7beb5cee639bf989810bd4b34589df0703`
 
@@ -18,7 +19,8 @@ done
 - `README.md` and `docs/compatibility.md`
 - `reports/WP-MIGRATE.md` in the subsequent report commit
 
-Strike 1 changed only the installer, its Docker harness, both runbooks and
+Retry 1 changed `install.sh`, `scripts/test-installer.sh`, `README.md`,
+`docs/compatibility.md` and this report. Strike 1 changed only the installer, its Docker harness, both runbooks and
 this report.
 
 **Release capture on nemeton**
@@ -117,6 +119,81 @@ isolated namespace. Ports, timestamps, aria2 GIDs and test keys vary by run.
    after path substitution and checked the decoded subscription key sizes.
 
 ## ACCEPTANCE OUTPUT
+
+**Retry 1, Round-2 review fixes on nemeton**
+
+The exact acceptance command exited 0 in 2 min 24 s with Docker and without
+`SANGRIA_ALLOW_NO_CONTAINER`. It ran on the commit above. Only a line wrap
+in `docs/compatibility.md` and this report changed afterwards.
+
+```sh
+(cd web && [ -d node_modules ] || npm ci) && ./scripts/check.sh all
+```
+
+```text
+ok: 0 lint findings
+ok listed=0 picked=163 executed=163 passed=163 failed=0 skipped=0 refused=0
+      Tests  177 passed (177)
+  budget total: 95387 / 307200 B (93.2 KiB)
+==> all AT-13 checks passed (failures)
+==> all AT-13 checks passed (interrupts)
+==> all AT-13 checks passed (repairs)
+==> all AT-13 checks passed (leftovers)
+```
+
+How each finding is covered by a live drill:
+
+- Blocking: scenario A is step 19, B is step 20, C is step 21 and D is
+  step 22. C uses SIGKILL because SIGHUP now triggers recovery. Step 14a
+  proves an unhealthy failed release stays excluded.
+- Minor 1: step 23 (`HOME` with a trailing slash). Step 24 also uninstalls
+  a program symlink that an earlier installer wrote with repeated slashes.
+- Minor 2: step 13a. Minor 3: step 13b, which closes the output pipe first.
+- Minor 4: step 16. Minor 5: step 17. Minor 6: step 24.
+- Minor 7: step 18.
+
+Ignoring PIPE alone was not enough. The failed `printf` then returned
+nonzero and `set -e` ended recovery with exit 1, so `log` and `warn` now
+tolerate write errors. This also covers a terminal lost through SIGHUP.
+
+I broke each fix in a temporary copy of the installer, eleven variants in
+all, and a drill failed every time. Every group also passed with the
+installer running under bash instead of dash.
+
+Last 30 lines of the Retry 1 full gate
+
+```text
+==> trailing slash OK
+==> step 24: purge removes what a killed installer left behind
+==> using port 42459 from /home/tester/.config/sangria/config.toml
+==> aria2c 1.37.0 OK
+==> SHA-256 OK: broken.tar.gz
+==> extracting broken.tar.gz
+==> archive contents OK
+==> keeping existing configuration: /home/tester/.config/sangria/config.toml
+==> wrote systemd user unit: /home/tester/.config/systemd/user/sangria.service
+==> running: systemctl --user daemon-reload
+==> running: systemctl --user enable sangria.service
+install.sh: warning: could not enable linger automatically; run: sudo loginctl enable-linger "tester"
+==> installed Sangria 0.3.0 in /home/tester/.local/share/sangria/versions/0.3.0
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:42459/api/health (up to 30 s)
+==> using port 42459 from /home/tester/.config/sangria/config.toml
+==> uninstalling Sangria (with purge)
+==> skipping service removal (SANGRIA_NO_SERVICE=1)
+==> skipping tailscale serve cleanup (SANGRIA_NO_TAILSCALE=1)
+==> removed /home/tester/.local/bin/sangria
+==> removed /home/tester/.local/share/sangria/current
+==> removed /home/tester/.local/share/sangria/versions
+==> removed configuration: /home/tester/.config/sangria
+==> removed data: /home/tester/.local/share/sangria/data
+==> downloaded files were not touched
+==> Sangria uninstall complete
+==> purge after KILL OK
+==> all AT-13 checks passed (leftovers)
+==> installer smoke test passed
+==> [check] all OK
+```
 
 **Strike 1 review fixes on nemeton**
 
@@ -257,7 +334,22 @@ Uninstall:      curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sang
 
 ## DEVIATIONS FROM THE BRIEF
 
-None. The container uses a systemctl stand-in to manage real daemon
+**Retry 1**
+
+- The drills now run as four independent groups in parallel containers.
+  The brief did not ask for this. The longer serial run had passed 4.5
+  minutes, mostly in 30-second health timeouts. The installer gate now
+  takes 1 min 45 s. Existing drills were regrouped, none were removed.
+- As specified for Minor 4, a reinstall of an unmarked current version has
+  no automatic fallback. This also applies when it fails its health check,
+  which previously reverted to the recorded release. It now stays selected,
+  is marked failed and prints the `--rollback` command.
+- SIGINT was not drilled directly because a background shell job ignores
+  it. It shares its handler with the drilled TERM and HUP paths.
+
+**Earlier rounds**
+
+The container uses a systemctl stand-in to manage real daemon
 processes and a small Perl HTTP client in place of curl, which is absent
 from the offline base image. The installer drill stubs aria2c discovery
 and checks daemon health, independent of engine readiness. Native macOS
@@ -268,7 +360,9 @@ Clang 23.1.5 during optimized compilation. The build and tests passed.
 
 ## QUESTIONS
 
-None.
+Should a same-version reinstall that fails its health check, rather than
+being interrupted, revert to the recorded release as it did before? I
+followed the wording of Minor 4, which removes that fallback.
 
 ## NOTES ADDED TO blood-notes.md
 
