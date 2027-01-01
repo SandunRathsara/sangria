@@ -406,11 +406,13 @@ offset). A leading `~/` in path values expands to the home directory.
 | `torrent.seed_minutes` | integer `>= 0` | `0` |
 | `push.enabled` | boolean | `true` |
 | `push.contact` | string (`https:` or `mailto:`) | `"https://github.com/SandunRathsara/sangria"` |
+| `push.allowed_hosts` | string array | `[]` |
 
 `server.port` and `aria2.rpc_port` must differ. `aria2.extra_options` entries
 are trimmed allowlisted `key=value` lines; keys are normalized to lowercase,
 managed/unsafe/hook keys are rejected, and diagnostics never echo option
-values.
+values. `push.allowed_hosts` adds extra exact or `*.suffix` push service hosts
+to the built-in Web Push allowlist.
 
 Daemon environment overrides: `SANGRIA_CONFIG` (config file path),
 `SANGRIA_DATA_DIR` (state directory), `SANGRIA_WEB_DIR` (built web directory),
@@ -490,11 +492,15 @@ service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
   rejects removed/renamed/retyped fields and unknown enum values, accepts
   additive fields, iterates the snapshot routes and dispatches each through
   `SangriaExchange` (including `GET /api/events`), cross-checks that all
-  snapshot routes are compiled (allowing future additive routes), verifies live
-  error code/status responses, validates all seven SSE event payloads, and
-  replays `fixtures/v02_client_replay.json` against an upgraded daemon with
-  representative `v0.2.0` client requests (allowlisted push endpoint and valid
-  RFC 8291 keys).
+  snapshot routes are compiled (allowing future additive routes), verifies
+  representative live error code/status responses, validates all seven SSE
+  event payloads, checks frozen `LocationIcon` values against the live daemon
+  validator, and replays `fixtures/v02_client_replay.json` against an upgraded
+  daemon with representative `v0.2.0` client requests (allowlisted push
+  endpoint and valid RFC 8291 keys). Adding new routes, SSE events, or HTTP
+  error pairs to `fixtures/v1_api_snapshot.json` in a future minor release
+  requires updating the pinned baseline counts in `daemon/compat_tests.blood`
+  and `web/tests/contracts.test.ts`.
 - `web/tests/contracts.test.ts` validates the snapshot against the TypeScript
   web contract types, enums, HTTP error pairs, SSE events, and existing
   fixtures, and runs the same additive-only and enum validator negative tests.

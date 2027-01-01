@@ -17,7 +17,7 @@ Contents: 1 Conventions · 2 Objects · 3 Endpoints · 4 Event stream · 5 Error
 - IDs are positive integers below 2^53, unique per object type, never reused.
 - Every non-GET request must send `Content-Type: application/json` (an empty body is sent as `{}`). See SEC-2 and SEC-3 for `Host` and `Origin` rules.
 - Unknown fields in requests are ignored. Clients must ignore unknown fields in responses and unknown event names.
-- Success codes: `200` with a body, `201` for a created object, `204` with no body. Errors: section 5.
+- Success codes: `200` with a body, `201` for a created object, `202` for an accepted asynchronous action, `204` with no body. Errors: section 5.
 
 ---
 
@@ -296,9 +296,10 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 
 | Status | Codes |
 |---|---|
-| 400 | `bad_json` (body is not valid JSON), `bad_request` |
+| 400 | `bad_json` (body is not valid JSON), `bad_request`, `bad_path` (invalid static path) |
 | 403 | `forbidden_host`, `forbidden_origin`, `bad_content_type`, `dir_not_readable`, `dir_not_writable` |
 | 404 | `not_found`, `download_not_found`, `probe_not_found`, `location_not_found`, `dir_not_found`, `subscription_not_found`, `push_disabled` |
+| 405 | `bad_request` (defined path with an unsupported method) |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
 | 413 | `body_too_large` (over 256 KiB) |
 | 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable` |

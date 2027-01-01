@@ -257,6 +257,15 @@ priv fn compat_check_frozen_enums(snapshot: V1ApiSnapshot) -> Option<str> {
                         )
                     }
                 }
+                if expected.name == "LocationIcon" {
+                    for value in actual.values {
+                        if !is_valid_location_icon(value) {
+                            return .Some(
+                                "daemon rejected frozen LocationIcon value '$value'",
+                            )
+                        }
+                    }
+                }
             },
         }
     }
@@ -899,7 +908,7 @@ priv layer CompatPush(
         req: PushSubscribeRequest,
         _now_ms: u64,
     ) fails { SangriaError } {
-        let _origin: str = vapid_endpoint_origin(req.endpoint)?
+        push_validate_endpoint(req.endpoint, Vec.new<str>())?
         push_validate_keys(req.keys.p256dh, req.keys.auth)?
         std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, ()>(
             subs,
