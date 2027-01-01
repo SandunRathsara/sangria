@@ -260,6 +260,31 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
 
+Request guard rules enforced before any handler runs:
+
+- `Host` must be `127.0.0.1`, `localhost`, a name ending in `.ts.net`, or an
+  entry in `server.allowed_hosts` (port ignored). Otherwise HTTP 403
+  `forbidden_host`.
+- Every state-changing request (any method other than `GET` or `HEAD`) must
+  carry `Content-Type: application/json` (parameters such as `charset` are
+  allowed). Otherwise HTTP 403 `bad_content_type`.
+- When an `Origin` header is present, its host must equal the request's
+  `Host` host. This is enforced on every state-changing request and on
+  `GET`/`HEAD` requests whose path is `/api` or starts with `/api/` (for
+  example `/api/events`, `/api/state` and `/api/fs/list`). `Origin: null` and
+  malformed `Origin` values fail closed. Otherwise HTTP 403
+  `forbidden_origin`. Static `GET`/`HEAD` requests outside `/api/*` ignore
+  `Origin` so page navigation still works.
+- A declared request body over 262,144 bytes (256 KiB) returns HTTP 413
+  `body_too_large`; an invalid `Content-Length` returns HTTP 400
+  `bad_request`.
+
+Some malformed framing is refused by the embedded `http` server before the
+request guard or the response `on_send` hook runs. Those responses are plain
+text and do not use the JSON error envelope or carry security headers: an
+invalid `Content-Length` returns `400`, an HTTP/1.1 request with no `Host`
+returns `400`, and a chunked request body over the 256 KiB cap returns `413`.
+
 ### 5.2 Error object on a failed download or probe
 
 ```json

@@ -1,0 +1,747 @@
+namespace sangria
+
+// Automated route security matrix for SEC-2, SEC-3, SEC-9, and SEC-10.
+// Sweeps every route mounted by SangriaExchange (29 total: 27 API routes plus
+// / and /assets/app.js) across Host allow-listing, Origin checks, Content-Type,
+// body-size limits, and security response headers.
+
+priv struct MatrixRoute {
+    method: http.Method,
+    target: str,
+    is_api: bool,
+    is_mutating: bool,
+}
+
+priv fn matrix_routes() -> Vec<MatrixRoute> {
+    let routes: Vec<MatrixRoute> = Vec.new<MatrixRoute>()
+
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/health",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/state",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/events",
+        is_api: true,
+        is_mutating: false,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/probes",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/probes/1",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/probes/1/retry",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Delete,
+        target: "/api/probes/1",
+        is_api: true,
+        is_mutating: true,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/downloads",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/pause-all",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/resume-all",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/clear-finished",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/downloads/1",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/1/pause",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/1/resume",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/1/retry",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Delete,
+        target: "/api/downloads/1?delete_files=false",
+        is_api: true,
+        is_mutating: true,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/locations",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/locations",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Put,
+        target: "/api/locations/order",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Patch,
+        target: "/api/locations/1",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Delete,
+        target: "/api/locations/1",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/api/fs/list",
+        is_api: true,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/fs/mkdir",
+        is_api: true,
+        is_mutating: true,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/push/subscribe",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/push/unsubscribe",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/push/test",
+        is_api: true,
+        is_mutating: true,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/",
+        is_api: false,
+        is_mutating: false,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Get,
+        target: "/assets/app.js",
+        is_api: false,
+        is_mutating: false,
+    })
+
+    routes
+}
+
+priv fn matrix_base_req(route: MatrixRoute, host: str) -> http.TestReq {
+    let req: http.TestReq = match route.method {
+        http.Method.Get => http.TestReq.get(route.target),
+        http.Method.Post => http.TestReq.post(route.target),
+        http.Method.Put => http.TestReq.put(route.target),
+        http.Method.Patch => http.TestReq.patch(route.target),
+        http.Method.Delete => http.TestReq.delete(route.target),
+        _ => http.TestReq.get(route.target),
+    }
+    req.host(host)
+}
+
+priv fn matrix_valid_req(route: MatrixRoute, host: str) -> http.TestReq {
+    let req: http.TestReq = matrix_base_req(route, host)
+    if route.is_mutating {
+        req.body_json("{}")
+    } else {
+        req
+    }
+}
+
+priv fn matrix_error_code(res: http.TestRes) -> str {
+    let env: ApiErrorEnvelope = res.json<ApiErrorEnvelope>() catch {
+        std.Malformed { .. } => return "",
+        std.json.Bad { .. } => return "",
+    }
+    env.error.code.clone()
+}
+
+priv fn matrix_guard_code(res: http.TestRes) -> str {
+    let code: str = matrix_error_code(res)
+    if code == "forbidden_host"
+        || code == "forbidden_origin"
+        || code == "bad_content_type"
+        || code == "body_too_large"
+    {
+        return code
+    }
+    ""
+}
+
+priv fn matrix_is_router_unmatched(res: http.TestRes) -> bool {
+    if res.status == 405u16 {
+        return true
+    }
+    if res.status == 404u16 && matrix_error_code(res) == "not_found" {
+        return true
+    }
+    false
+}
+
+priv fn matrix_assert_route_accepted(res: http.TestRes) {
+    let code: str = matrix_guard_code(res)
+    assert code == ""
+    assert !matrix_is_router_unmatched(res)
+}
+
+priv fn matrix_assert_error(res: http.TestRes, status: u16, code: str) {
+    assert res.status == status
+    assert matrix_error_code(res) == code
+}
+
+priv fn matrix_response_error_code(resp: http.Response) -> str {
+    match resp.body {
+        http.Body.Text(raw) => {
+            let env: ApiErrorEnvelope = std.json.decode<ApiErrorEnvelope>(raw) catch {
+                std.json.Bad { .. } => return "",
+            }
+            env.error.code.clone()
+        },
+        _ => "",
+    }
+}
+
+priv fn matrix_bare_request(method: http.Method, target: str) -> http.Request {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(target)
+    let target_len: u32 = target.len().to_u32()
+    let head: http.RequestHead = http.RequestHead {
+        method,
+        target: std.bytes.Span { off: 0u32, len: target_len },
+        path_len: target_len,
+        minor: 1u8,
+        headers: std.bytes.Span { off: 0u32, len: 0u32 },
+        header_count: 0u32,
+        content_length: 0u64,
+        chunked: false,
+        keep_alive: true,
+    }
+    let wire: http.WireRequest = http.WireRequest {
+        head,
+        body: std.bytes.Span { off: 0u32, len: 0u32 },
+        trailers: std.bytes.Span { off: 0u32, len: 0u32 },
+    }
+    http.Request.from_wire(wire, move rx)
+}
+
+priv fn matrix_assert_security_headers(res: http.TestRes) {
+    assert res.header("X-Content-Type-Options") == .Some("nosniff")
+    assert res.header("Referrer-Policy") == .Some("no-referrer")
+    assert res.header("X-Frame-Options") == .Some("DENY")
+    let csp: str = match res.header("Content-Security-Policy") {
+        .Some(v) => v.to_owned(),
+        .None => "",
+    }
+    assert csp == SANGRIA_CSP
+}
+
+priv fn matrix_setup_web() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/web/assets")?
+    std.sys.Fs.make_dir_all("/data/probe")?
+    std.sys.Fs.make_dir_all("/home/u/Downloads")?
+    std.sys.write_text("/web/index.html", "<!doctype html><title>Sangria Matrix</title>")?
+    std.sys.write_text("/web/assets/app.js", "console.log('matrix-ok');")?
+}
+
+test "security_matrix_host_allowlist_all_routes" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let routes: Vec<MatrixRoute> = matrix_routes()
+        assert routes.len() == 29u64
+        let api_count: u64 = 0u64
+        let mutating_count: u64 = 0u64
+        for route in routes {
+            if route.is_api {
+                api_count = api_count + 1u64
+            }
+            if route.is_mutating {
+                mutating_count = mutating_count + 1u64
+            }
+        }
+        assert api_count == 27u64
+        assert mutating_count == 19u64
+
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let router: http.Router = http.compile_exchange()?
+                        assert http.Router.len(router) == 29u64
+                        assert http.Router.len(router) == routes.len()
+                        let srv: http.TestServer = http.TestServer.new()?
+                        for route in routes {
+                            let loopback: http.TestRes = srv.call(
+                                matrix_valid_req(route, "127.0.0.1:7264"),
+                            )
+                            matrix_assert_route_accepted(loopback)
+
+                            let tailnet: http.TestRes = srv.call(
+                                matrix_valid_req(route, "box.tail1234.ts.net"),
+                            )
+                            matrix_assert_route_accepted(tailnet)
+
+                            let forbidden: http.TestRes = srv.call(
+                                matrix_valid_req(route, "evil.example"),
+                            )
+                            matrix_assert_error(forbidden, 403u16, "forbidden_host")
+                        }
+
+                        // Missing Host is exercised directly because TestReq always
+                        // serializes a Host header. Check_request_guard rejects at the
+                        // Host check before routing, for every route method.
+                        let none: Vec<str> = Vec.new<str>()
+                        for route in routes {
+                            let bare: http.Request =
+                                matrix_bare_request(route.method, route.target)
+                            match check_request_guard(bare, none) {
+                                http.ExchangeHeadVerdict.Reply(resp) => {
+                                    assert resp.status == 403u16
+                                    assert matrix_response_error_code(resp) == "forbidden_host"
+                                },
+                                _ => assert false,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "security_matrix_origin_guard_all_api_routes" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let routes: Vec<MatrixRoute> = matrix_routes()
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+                        let api_seen: u64 = 0u64
+                        for route in routes {
+                            if route.is_api {
+                                api_seen = api_seen + 1u64
+
+                                let req_evil: http.TestReq =
+                                    matrix_valid_req(route, "box.tail1234.ts.net")
+                                let req_evil: http.TestReq = req_evil.header(
+                                    "Origin",
+                                    "https://evil.example",
+                                )
+                                let evil: http.TestRes = srv.call(req_evil)
+                                matrix_assert_error(evil, 403u16, "forbidden_origin")
+
+                                let req_null: http.TestReq =
+                                    matrix_valid_req(route, "box.tail1234.ts.net")
+                                let req_null: http.TestReq =
+                                    req_null.header("Origin", "null")
+                                let null_origin: http.TestRes = srv.call(req_null)
+                                matrix_assert_error(null_origin, 403u16, "forbidden_origin")
+
+                                let req_same: http.TestReq =
+                                    matrix_valid_req(route, "box.tail1234.ts.net")
+                                let req_same: http.TestReq = req_same.header(
+                                    "Origin",
+                                    "https://box.tail1234.ts.net",
+                                )
+                                let same: http.TestRes = srv.call(req_same)
+                                matrix_assert_route_accepted(same)
+
+                                if !route.is_mutating {
+                                    let head_evil: http.TestRes = srv.call(
+                                        http.TestReq.head(route.target)
+                                            .host("box.tail1234.ts.net")
+                                            .header("Origin", "https://evil.example"),
+                                    )
+                                    assert head_evil.status == 403u16
+                                    assert head_evil.body.is_empty()
+
+                                    let head_same: http.TestRes = srv.call(
+                                        http.TestReq.head(route.target)
+                                            .host("box.tail1234.ts.net")
+                                            .header(
+                                                "Origin",
+                                                "https://box.tail1234.ts.net",
+                                            ),
+                                    )
+                                    matrix_assert_route_accepted(head_same)
+                                }
+                            } else {
+                                // Static GET routes ignore Origin for navigation.
+                                let req_static: http.TestReq =
+                                    matrix_valid_req(route, "box.tail1234.ts.net")
+                                let req_static: http.TestReq = req_static.header(
+                                    "Origin",
+                                    "https://evil.example",
+                                )
+                                let static_ok: http.TestRes = srv.call(req_static)
+                                assert static_ok.status == 200u16
+                                matrix_assert_route_accepted(static_ok)
+                            }
+                        }
+                        assert api_seen == 27u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "security_matrix_content_type_required_on_mutations" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let routes: Vec<MatrixRoute> = matrix_routes()
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+                        let mutations_seen: u64 = 0u64
+                        for route in routes {
+                            if route.is_mutating {
+                                mutations_seen = mutations_seen + 1u64
+
+                                let missing_ct: http.TestReq = matrix_base_req(
+                                    route,
+                                    "127.0.0.1:7264",
+                                )
+                                let missing_ct: http.TestReq =
+                                    missing_ct.body_text("{}")
+                                let missing_res: http.TestRes = srv.call(missing_ct)
+                                matrix_assert_error(
+                                    missing_res,
+                                    403u16,
+                                    "bad_content_type",
+                                )
+
+                                let wrong_ct: http.TestReq = matrix_base_req(
+                                    route,
+                                    "127.0.0.1:7264",
+                                )
+                                let wrong_ct: http.TestReq = wrong_ct
+                                    .header("Content-Type", "text/plain")
+                                    .body_text("{}")
+                                let wrong_res: http.TestRes = srv.call(wrong_ct)
+                                matrix_assert_error(
+                                    wrong_res,
+                                    403u16,
+                                    "bad_content_type",
+                                )
+                            }
+                        }
+                        assert mutations_seen == 19u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "security_matrix_oversized_body_413_all_routes" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let routes: Vec<MatrixRoute> = matrix_routes()
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+                        let checked: u64 = 0u64
+                        for route in routes {
+                            checked = checked + 1u64
+                            let req: http.TestReq = matrix_valid_req(route, "127.0.0.1:7264")
+                            let req: http.TestReq =
+                                req.header("Content-Length", "262145")
+                            let res: http.TestRes = srv.call(req)
+                            matrix_assert_error(res, 413u16, "body_too_large")
+                        }
+                        assert checked == 29u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "security_matrix_security_headers" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+
+                        let ok: http.TestRes = srv.call(
+                            http.TestReq.get("/api/health").host("127.0.0.1:7264"),
+                        )
+                        assert ok.status == 200u16
+                        matrix_assert_security_headers(ok)
+
+                        let forbidden: http.TestRes = srv.call(
+                            http.TestReq.get("/api/health").host("evil.example"),
+                        )
+                        matrix_assert_error(forbidden, 403u16, "forbidden_host")
+                        matrix_assert_security_headers(forbidden)
+
+                        let api_not_found: http.TestRes = srv.call(
+                            http.TestReq.get("/api/does-not-exist").host("127.0.0.1:7264"),
+                        )
+                        matrix_assert_error(api_not_found, 404u16, "not_found")
+                        matrix_assert_security_headers(api_not_found)
+
+                        let static_not_found: http.TestRes = srv.call(
+                            http.TestReq.get("/assets/nope.css").host("127.0.0.1:7264"),
+                        )
+                        assert static_not_found.status == 404u16
+                        matrix_assert_security_headers(static_not_found)
+
+                        let bad_origin: http.TestRes = srv.call(
+                            http.TestReq.get("/api/health")
+                                .host("box.tail1234.ts.net")
+                                .header("Origin", "https://evil.example"),
+                        )
+                        matrix_assert_error(bad_origin, 403u16, "forbidden_origin")
+                        matrix_assert_security_headers(bad_origin)
+                    }
+                }
+            }
+        }
+    }
+}
