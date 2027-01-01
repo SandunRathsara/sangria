@@ -1,0 +1,188 @@
+## STATUS
+
+done
+
+## COMMIT
+
+`ba5e5c7beb5cee639bf989810bd4b34589df0703`
+
+## FILES CHANGED
+
+- `fixtures/state/v0.1.0/` and `fixtures/state/v0.2.0/` each contain
+  `downloads.json`, `locations.json`, `push.json` and `vapid.json`.
+- `daemon/store.blood` and `daemon/store_tests.blood`
+- `daemon/config.blood` and `daemon/config_tests.blood`
+- `daemon/main.blood` and `daemon/main_tests.blood`
+- `install.sh` and `scripts/test-installer.sh`
+- `README.md` and `docs/compatibility.md`
+- `reports/WP-MIGRATE.md` in the subsequent report commit
+
+**Release capture on nemeton**
+
+From the repository root, download the official Linux x86_64 assets and
+check each release against its own published checksums.
+
+```sh
+set -eu
+work=$(mktemp -d)
+for v in 0.1.0 0.2.0; do
+  d="$work/$v"
+  mkdir "$d"
+  a="sangria-$v-linux-x86_64.tar.gz"
+  gh release download "v$v" -R SandunRathsara/sangria \
+    -p "$a" -p SHA256SUMS.txt -D "$d"
+  (
+    cd "$d"
+    grep -F "$a" SHA256SUMS.txt | sha256sum -c -
+    tar xzf "$a"
+    ./sangria version
+  )
+done
+```
+
+The binaries identified themselves as `sangria 0.1.0` and `sangria 0.2.0`.
+The verified archive SHA-256 digests were
+
+```text
+0.1.0  c5bab8ecaeccbe87320fabdcfe595e78a0ed3dbd6f2dc7cf996fa9dfe95d70d6
+0.2.0  be92e4268e8fc21ce6cc06ee9dc5fc5fae757dadd91c54a46cbd09f6d54c58b2
+```
+
+I ran a Python standard-library capture driver under
+`unshare -Urn` with only `ip link set lo up`. Repeat these steps separately
+for each extracted release. The fixture server and Sangria run in that same
+isolated namespace. Ports, timestamps, aria2 GIDs and test keys vary by run.
+
+1. Create a fresh temporary home under the release directory with empty
+   `Downloads` and `Media` directories. Allocate distinct ephemeral ports
+   by binding to `127.0.0.1:0`. Write `[aria2]` followed by
+   `rpc_port = <rpc port>` on its own line in `$HOME/config.toml`.
+2. Start a Python `ThreadingHTTPServer` on loopback. Answer HEAD and GET
+   for `/guide.pdf` and `/movie.mp4` with HTTP 200 and Content-Length
+   65536 and 8388608 respectively. For GET write 16384-byte blocks of
+   ASCII x, sleeping 50 ms after each movie block. Return HTTP 404 on
+   HEAD and GET for `/missing.zip`.
+3. Run the extracted `sangria serve` from the temporary home with a fresh
+   environment containing `HOME`, `USER=fixture`, `PATH=/usr/bin:/bin`,
+   `SANGRIA_CONFIG=$HOME/config.toml`, `SANGRIA_DATA_DIR=$HOME/data`,
+   `SANGRIA_PORT=<daemon port>` and `SANGRIA_WEB_DIR=<release>/web`.
+   The real aria2c was 1.37.0. Poll GET `/api/health` every 200 ms until
+   `engine_state` is `running`. All requests use the daemon's loopback
+   URL and `Content-Type: application/json`.
+4. GET `/api/state` to bootstrap Downloads and read its ID. POST
+   `/api/locations` with the following object, expanding the home path.
+
+   ```json
+   {"name":"Media","path":"<home>/Media","icon":"film","is_default":false}
+   ```
+
+5. In order, submit guide.pdf and missing.zip to Downloads and movie.mp4
+   to Media. For each POST `/api/probes` with
+   `{"text":"http://127.0.0.1:<fixture port>/<filename>"}`. Poll GET
+   `/api/probes/{id}` until ready or failed, then POST `/api/downloads`
+   using the returned probe ID and the selected location ID.
+
+   ```json
+   {"probe_id":1,"location_id":1,"dir":null,"name":null}
+   ```
+
+   Poll GET `/api/downloads/{id}` at 200 ms intervals. Wait for completed,
+   failed and downloading respectively. For the movie wait another 1.1 s,
+   POST `{}` to `/api/downloads/{id}/pause` and confirm paused. Both 404
+   records have aria2 code 3 and both movie records have 655360 bytes.
+6. After those transitions, generate a fresh ephemeral subscriber key
+   with `openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256`.
+   Pipe it into `openssl pkey -pubout -outform DER` and take the last 65
+   bytes (uncompressed public point). Encode those and 16 bytes from
+   `os.urandom(16)` separately as unpadded base64url. POST
+   `/api/push/subscribe` with the object below, using suffix `v010` or
+   `v020`. Sangria generated its own disposable VAPID pair for each run.
+   No real subscription or production key was used.
+
+   ```json
+   {
+     "endpoint": "https://fcm.googleapis.com/fcm/send/fixture-token-v010",
+     "keys": {"p256dh":"<point>","auth":"<random bytes>"}
+   }
+   ```
+
+7. Send SIGTERM, wait for clean shutdown, then stop the fixture server.
+   Read the four JSON files from the data directory, replace the temporary
+   home prefix with `/home/fixture`, and pretty-print with two spaces and
+   a final newline. I compared all eight parsed documents to the originals
+   after path substitution and checked the decoded subscription key sizes.
+
+## ACCEPTANCE OUTPUT
+
+All four acceptance commands exited 0 on nemeton. Blood 0.0.26 passed 163
+tests with zero lint findings. The web suite passed 177 tests and the gzip
+budget measured 95,387 of 307,200 bytes. Docker ran Ubuntu 24.04 with
+`--network none`. The failed upgrade exited 1 and reported successful
+recovery after a real 30-second timeout. Live HTTP checks independently
+confirmed 0.1.0-test, 0.2.0 and the restored 0.1.0-test.
+
+I also ran the compiled CLI with bad commands and flags (exit 2), verified
+strict config rejection, and exercised both serve flag forms and the exact
+environment opt-in on isolated loopback. Warnings named the ignored keys
+and sections without their test values.
+
+```sh
+./scripts/check.sh daemon
+./scripts/check.sh web
+./scripts/check.sh installer
+./scripts/check.sh all
+```
+
+Last 30 lines of the full gate
+
+```text
+==> archive contents OK
+==> using version 0.2.0 from archive filename
+==> keeping existing configuration: /home/tester/.config/sangria/config.toml
+==> wrote systemd user unit: /home/tester/.config/systemd/user/sangria.service
+==> running: systemctl --user daemon-reload
+==> running: systemctl --user enable sangria.service
+install.sh: warning: could not enable linger automatically; run: sudo loginctl enable-linger "tester"
+==> installed Sangria 0.2.0 in /home/tester/.local/share/sangria/versions/0.2.0
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:45189/api/health (up to 30 s)
+==> health check OK: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> skipping Tailscale publishing (SANGRIA_NO_TAILSCALE=1)
+
+Sangria 0.2.0 is installed.
+Tailscale:      publishing skipped (SANGRIA_NO_TAILSCALE=1)
+Local URL:      http://127.0.0.1:45189
+Status:         systemctl --user status sangria.service
+Logs:           journalctl --user -u sangria.service -f
+Uninstall:      curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sangria/main/install.sh | sh -s -- --uninstall
+==> live health: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> using port 45189 from /home/tester/.config/sangria/config.toml
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:45189/api/health (up to 30 s)
+==> health check OK: {"ok":true,"version":"0.1.0-test","engine_state":"starting"}
+==> restored Sangria 0.1.0-test
+==> live health: {"ok":true,"version":"0.1.0-test","engine_state":"starting"}
+==> live rollback OK
+==> all AT-13 checks passed
+==> installer smoke test passed
+==> [check] all OK
+```
+
+## DEVIATIONS FROM THE BRIEF
+
+None. The container uses a systemctl stand-in to manage real daemon
+processes and a small Perl HTTP client in place of curl, which is absent
+from the offline base image. The installer drill stubs aria2c discovery
+and checks daemon health, independent of engine readiness. Native macOS
+launchd was not exercised on this Linux host.
+
+Blood warned about a known loop-vectorization issue in the installed
+Clang 23.1.5 during optimized compilation. The build and tests passed.
+
+## QUESTIONS
+
+None.
+
+## NOTES ADDED TO blood-notes.md
+
+None.
