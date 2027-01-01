@@ -4,6 +4,7 @@ done
 
 ## COMMIT
 
+- Retry 3 Round-4 review fixes and drills — `c76a8cfeab7b37e02eea30c579b8da397e88b2bd`
 - Retry 2 Round-3 review fixes and drills — `33bd7c3751de5aa8a0ee3a8186ac47e1a580fd0c`
 - Retry 1 Round-2 review fixes and drills — `e9165b590dd4c8c273f01afafaee06d753d4046b`
 - Strike 1 installer fixes and drills — `4a4da34274451eef6271c36f7dcb49d947000653`
@@ -20,7 +21,7 @@ done
 - `README.md` and `docs/compatibility.md`
 - `reports/WP-MIGRATE.md` in the subsequent report commit
 
-Retry 2 changed `install.sh`, `scripts/test-installer.sh`,
+Retries 2 and 3 changed `install.sh`, `scripts/test-installer.sh`,
 `docs/compatibility.md` and this report.
 Retry 1 changed `install.sh`, `scripts/test-installer.sh`, `README.md`,
 `docs/compatibility.md` and this report. Strike 1 changed only the installer, its Docker harness, both runbooks and
@@ -122,6 +123,76 @@ isolated namespace. Ports, timestamps, aria2 GIDs and test keys vary by run.
    after path substitution and checked the decoded subscription key sizes.
 
 ## ACCEPTANCE OUTPUT
+
+**Retry 3, Round-4 review fixes on nemeton**
+
+`./scripts/check.sh all` exited 0 in 1 min 59 s with Docker and with
+`SANGRIA_ALLOW_NO_CONTAINER` unset. It ran on the Retry 3 commit above.
+Only this report changed afterwards. `shellcheck -s sh` on both scripts and
+`git diff --check` were clean.
+
+```text
+ok: 0 lint findings
+ok listed=0 picked=163 executed=142 passed=163 failed=0 skipped=0 refused=0 cached=21
+      Tests  177 passed (177)
+  budget total: 95387 / 307200 B (93.2 KiB)
+==> all AT-13 checks passed (failures)
+==> all AT-13 checks passed (interrupts)
+==> all AT-13 checks passed (repairs)
+==> all AT-13 checks passed (unattended)
+==> all AT-13 checks passed (paths)
+```
+
+- B1: `replace_link` removes a stale staged link first, and
+  `wait_for_health` requires the expected version. Step 14c combines KILL
+  with a retry stopped by TERM during `ln`. It checks exit 143, `current`,
+  the live version, the marker, the refused rollback and that the release
+  directory contains no links. Step 23a proves that a healthy daemon of
+  another version fails verification and is reverted.
+- M1: `cleanup` undoes the marker while `SWITCHING` is set, even when a
+  reinstall selects the same version throughout. Step 18a covers a failing
+  `ln` during a routine reinstall. Step 16a is unchanged.
+- `cleanup` now ignores signals from its first line, so a second signal
+  cannot cut the undo short.
+
+All five groups also passed with the installer running under bash. Four
+deliberately broken installers each failed their drill. Removing both B1
+changes reproduced the reviewed fault, with `current` still at 0.2.0.
+
+Last 30 lines of the Retry 3 full gate
+
+```text
+==> version mismatch OK
+==> step 24: purge removes what a killed installer left behind
+==> using port 51687 from /home/tester/.config/sangria/config.toml
+==> aria2c 1.37.0 OK
+==> SHA-256 OK: broken.tar.gz
+==> extracting broken.tar.gz
+==> archive contents OK
+==> keeping existing configuration: /home/tester/.config/sangria/config.toml
+==> wrote systemd user unit: /home/tester/.config/systemd/user/sangria.service
+==> running: systemctl --user daemon-reload
+==> running: systemctl --user enable sangria.service
+install.sh: warning: could not enable linger automatically; run: sudo loginctl enable-linger "tester"
+==> installed Sangria 9.9.9-broken in /home/tester/.local/share/sangria/versions/9.9.9-broken
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:51687/api/health (up to 30 s)
+==> using port 51687 from /home/tester/.config/sangria/config.toml
+==> uninstalling Sangria (with purge)
+==> skipping service removal (SANGRIA_NO_SERVICE=1)
+==> skipping tailscale serve cleanup (SANGRIA_NO_TAILSCALE=1)
+==> removed /home/tester/.local/bin/sangria
+==> removed /home/tester/.local/share/sangria/current
+==> removed /home/tester/.local/share/sangria/versions
+==> removed configuration: /home/tester/.config/sangria
+==> removed data: /home/tester/.local/share/sangria/data
+==> downloaded files were not touched
+==> Sangria uninstall complete
+==> purge after KILL OK
+==> all AT-13 checks passed (paths)
+==> installer smoke test passed
+==> [check] all OK
+```
 
 **Retry 2, Round-3 review fixes on nemeton**
 
@@ -411,6 +482,17 @@ Uninstall:      curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sang
 ```
 
 ## DEVIATIONS FROM THE BRIEF
+
+**Retry 3**
+
+- M1 reuses the existing `SWITCHING` flag instead of adding
+  `LINK_REPLACED`.
+- The strict version check means a service install with a custom
+  `SANGRIA_VERSION` or archive name fails verification unless it matches
+  the version built into the daemon. Official releases always match.
+  `docs/compatibility.md` states this.
+- The harness builds a second synthetic daemon, because the 0.0.9 rollback
+  drill previously ran a 0.1.0-test binary.
 
 **Retry 2**
 
