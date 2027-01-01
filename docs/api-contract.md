@@ -411,7 +411,7 @@ requests made. The line never contains the endpoint, a key or the error detail. 
 
 ## 8. Configuration file
 
-`${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is optional. Unknown keys are an error (to catch typos).
+`${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is optional. Unknown keys are an error by default (to catch typos). During a downgrade, pass `--allow-unknown-config` (to `sangria`, `sangria serve`, or `sangria doctor`) or set `SANGRIA_ALLOW_UNKNOWN_CONFIG=1` to skip unknown sections and keys with a stderr warning while still rejecting syntax errors, wrong types, and invalid values for known keys.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -460,7 +460,7 @@ unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`,
 `unknown or unsupported option '<key>'`. Allowlisted options are written before Sangria's
 security-critical managed directives in `<data>/aria2.conf` so managed values win.
 
-A leading `~/` in path values is expanded to the home directory. Environment overrides for development and tests: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`.
+A leading `~/` in path values is expanded to the home directory. Environment overrides for development, tests, and downgrades: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`, `SANGRIA_ALLOW_UNKNOWN_CONFIG=1`.
 
 ---
 
