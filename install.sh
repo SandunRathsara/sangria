@@ -204,7 +204,11 @@ load_env() {
 
   CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
   CONFIG_ROOT="$CONFIG_BASE/sangria"
-  DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/sangria"
+  DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
+  while [ "${DATA_BASE%/}" != "$DATA_BASE" ]; do
+    DATA_BASE=${DATA_BASE%/}
+  done
+  DATA_ROOT="$DATA_BASE/sangria"
   BIN_DIR="$HOME/.local/bin"
 }
 
@@ -608,6 +612,8 @@ installed_version() {
 
 current_version() {
   CV_LINK=$(readlink "$DATA_ROOT/current" 2>/dev/null) || return 1
+  # Earlier installers kept a trailing slash from XDG_DATA_HOME in the link.
+  CV_LINK=$(printf '%s\n' "$CV_LINK" | sed 's|//*|/|g')
   case "$CV_LINK" in
     "$DATA_ROOT"/versions/*) CV_NAME=${CV_LINK#"$DATA_ROOT"/versions/} ;;
     versions/*) CV_NAME=${CV_LINK#versions/} ;;
@@ -621,7 +627,7 @@ current_version() {
 # follows a destination symlink to a directory on both supported platforms.
 replace_entry() {
   if [ "$OS_KIND" = macos ]; then
-    mv -fh "$1" "$2"
+    /bin/mv -fh "$1" "$2"
   else
     mv -Tf "$1" "$2"
   fi
@@ -632,33 +638,64 @@ replace_link() {
   replace_entry "$TMP_SWITCH/current" "$DATA_ROOT/current"
 }
 
+# A release under test stays ineligible even if the installer is killed.
+eligible_version() {
+  [ "$1" != "$2" ] && installed_version "$1" &&
+    [ ! -e "$DATA_ROOT/versions/.failed-$1" ]
+}
+
+recorded_version() {
+  RV_FILE="$DATA_ROOT/.previous-version"
+  [ -f "$RV_FILE" ] && [ ! -L "$RV_FILE" ] || return 1
+  RV_NAME=$(cat "$RV_FILE") || return 1
+  eligible_version "$RV_NAME" "$1" || return 1
+  printf '%s\n' "$RV_NAME"
+}
+
 switch_version() {
   TMP_SWITCH=$(mktemp -d "$DATA_ROOT/.switch.XXXXXX")
-  if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$1" ]; then
+  if eligible_version "$PREVIOUS" "$VERSION"; then
+    REVERT_TO=$PREVIOUS
     printf '%s\n' "$PREVIOUS" > "$TMP_SWITCH/previous"
     if [ -f "$DATA_ROOT/.previous-version" ] && [ ! -L "$DATA_ROOT/.previous-version" ]; then
       cp "$DATA_ROOT/.previous-version" "$TMP_SWITCH/before"
     fi
     replace_entry "$TMP_SWITCH/previous" "$DATA_ROOT/.previous-version"
+  else
+    # A retry after SIGKILL may already point at the unverified version.
+    REVERT_TO=$(recorded_version "$VERSION") || REVERT_TO=""
   fi
-  replace_link "$1"
+  if [ "$NO_SERVICE" -eq 0 ]; then
+    : > "$TMP_SWITCH/pending"
+    replace_entry "$TMP_SWITCH/pending" "$DATA_ROOT/versions/.failed-$VERSION"
+    trap 'interrupt_switch 130' INT
+    trap 'interrupt_switch 143' TERM
+  fi
+  replace_link "$VERSION"
 }
 
 rollback_target() {
-  RT_SAVED="$DATA_ROOT/.previous-version"
-  if [ -f "$RT_SAVED" ] && [ ! -L "$RT_SAVED" ]; then
-    RT_NAME=$(cat "$RT_SAVED")
-    if [ "$RT_NAME" != "$PREVIOUS" ] && installed_version "$RT_NAME"; then
-      printf '%s\n' "$RT_NAME"
-      return 0
-    fi
+  if recorded_version "$PREVIOUS"; then
+    return 0
   fi
-  for RT_DIR in "$DATA_ROOT"/versions/*; do
-    RT_NAME=${RT_DIR##*/}
-    if [ "$RT_NAME" != "$PREVIOUS" ] && installed_version "$RT_NAME"; then
-      printf '%s\n' "$RT_NAME"
-    fi
-  done | LC_ALL=C sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+  # Sort the current version together with the candidates. Prefer its
+  # immediate predecessor, using the highest other release only if needed.
+  # The fourth key places prereleases before the corresponding stable build.
+  {
+    printf '%s\n' "$PREVIOUS"
+    for RT_DIR in "$DATA_ROOT"/versions/*; do
+      RT_NAME=${RT_DIR##*/}
+      if eligible_version "$RT_NAME" "$PREVIOUS"; then
+        printf '%s\n' "$RT_NAME"
+      fi
+    done
+  } | LC_ALL=C awk -F. '{ print $1+0, $2+0, $3+0, ($0 !~ /-/), $0 }' |
+    LC_ALL=C sort -k1,1n -k2,2n -k3,3n -k4,4n -k5,5 |
+    awk -v current="$PREVIOUS" '
+      $5 == current { lower = last; next }
+      { last = $5 }
+      END { print (lower != "" ? lower : last) }
+    '
 }
 
 rollback() {
@@ -671,10 +708,13 @@ rollback() {
     require_tool curl
   fi
   setup_temp
-  switch_version "$VERSION"
+  switch_version
   if [ "$NO_SERVICE" -eq 0 ]; then
-    if ! restart_service || ! wait_for_health; then
-      fail "restored $VERSION but service is unhealthy; check logs"
+    if ! verify_switch; then
+      warn "restored $VERSION but the service is unhealthy; check logs"
+      warn "Run sh install.sh --rollback again to return to $PREVIOUS."
+      warn "See README.md for downgrade guidance. Remove unsupported keys such as push.allowed_hosts."
+      fail "For compatible daemons, you can also set SANGRIA_ALLOW_UNKNOWN_CONFIG=1."
     fi
   fi
   log "==> restored Sangria $VERSION"
@@ -835,6 +875,8 @@ EOF
 
 restart_service() {
   if [ "$OS_KIND" = linux ]; then
+    # A crash loop can exhaust systemd's start limit before any restart.
+    systemctl --user reset-failed sangria.service 2>/dev/null || true
     log "==> running: systemctl --user restart sangria.service"
     systemctl --user restart sangria.service || return 1
     return 0
@@ -846,7 +888,13 @@ restart_service() {
     log "==> LaunchAgent was not loaded (continuing)"
   fi
   log "==> running: launchctl bootstrap gui/$IL_UID \"$IL_PLIST\""
-  launchctl bootstrap "gui/$IL_UID" "$IL_PLIST"
+  # bootout can return while the previous job is still unloading.
+  IL_RETRIES=5
+  until launchctl bootstrap "gui/$IL_UID" "$IL_PLIST"; do
+    [ "$IL_RETRIES" -gt 0 ] || return 1
+    IL_RETRIES=$((IL_RETRIES - 1))
+    sleep 1
+  done
 }
 
 print_service_logs() {
@@ -893,29 +941,42 @@ wait_for_health() {
   return 1
 }
 
-start_or_revert() {
-  if restart_service && wait_for_health; then
-    return 0
+verify_switch() {
+  restart_service && wait_for_health || return 1
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  rm -f "$DATA_ROOT/versions/.failed-$VERSION"
+}
+
+interrupt_switch() {
+  trap '' INT TERM
+  if [ "$(current_version || true)" = "$VERSION" ]; then
+    revert_upgrade "$1" "was interrupted before health verification"
   fi
-  if [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$VERSION" ]; then
-    fail "Sangria $VERSION failed to start or pass health checks"
+  exit "$1"
+}
+
+revert_upgrade() {
+  # Do not interrupt recovery a second time while restoring the old service.
+  trap '' INT TERM
+  if [ -z "$REVERT_TO" ]; then
+    warn "Sangria $VERSION $2 and no previous version is available"
+    exit "$1"
   fi
-  warn "Sangria $VERSION failed health checks; reverting to $PREVIOUS"
-  replace_link "$PREVIOUS"
-  # Keep any older rollback choice after a failed upgrade.
+  warn "Sangria $VERSION $2; reverting to $REVERT_TO"
+  replace_link "$REVERT_TO"
+  # Restore the older choice only if this switch changed the record.
   if [ -f "$TMP_SWITCH/before" ]; then
     replace_entry "$TMP_SWITCH/before" "$DATA_ROOT/.previous-version"
-  else
+  elif [ "$PREVIOUS" = "$REVERT_TO" ]; then
     rm -f "$DATA_ROOT/.previous-version"
   fi
-  if [ "$OS_KIND" = linux ]; then
-    # A crash loop can exhaust systemd's start limit.
-    systemctl --user reset-failed sangria.service 2>/dev/null || true
-  fi
   if restart_service && wait_for_health; then
-    fail "upgrade failed health checks; automatically reverted to $PREVIOUS (healthy)"
+    warn "upgrade $2; automatically reverted to $REVERT_TO (healthy)"
+  else
+    warn "reverted current to $REVERT_TO but the service is unhealthy; check logs"
   fi
-  fail "reverted current to $PREVIOUS but the service is unhealthy; check logs"
+  exit "$1"
 }
 
 tailscale_guide() {
@@ -1455,11 +1516,11 @@ main() {
   if [ "$NO_SERVICE" -eq 0 ]; then
     install_service
   fi
-  switch_version "$VERSION"
+  switch_version
   log "==> installed Sangria $VERSION in $VERSION_DIR"
 
   if [ "$NO_SERVICE" -eq 0 ]; then
-    start_or_revert
+    verify_switch || revert_upgrade 1 "failed health checks"
   else
     log "==> skipping service installation (SANGRIA_NO_SERVICE=1)"
   fi

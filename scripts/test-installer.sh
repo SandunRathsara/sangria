@@ -358,21 +358,31 @@ assert_file "$VERSION_DIR/sangria"
 assert_version "$VERSION" "$OLD"
 install_sangria
 assert_version "$VERSION" "$OLD"
-# Simulate a legacy installation with unusable metadata and additional
-# version folders. Numeric order must put 0.10 above 0.9.
-mkdir "$VERSIONS/0.9.0" "$VERSIONS/0.10.0"
-cp "$BIN" "$VERSIONS/0.9.0/sangria"
-cp "$BIN" "$VERSIONS/0.10.0/sangria"
-ln -s "$VERSION_DIR" "$VERSIONS/99.0.0"
+# Invalid metadata must fall back to a lower release, with stable above rc.
+for candidate in 0.1.0 0.1.0-rc1 99.9.0 99.10.0; do
+  mkdir "$VERSIONS/$candidate"
+  cp "$BIN" "$VERSIONS/$candidate/sangria"
+done
+ln -s "$VERSION_DIR" "$VERSIONS/999.0.0"
 printf '../current\n' > "$PREVIOUS"
 files_only --rollback
-assert_version 0.10.0 "$VERSION"
+assert_version 0.1.0 "$VERSION"
 files_only --rollback
-assert_version "$VERSION" 0.10.0
-rm -rf "$VERSIONS/0.9.0" "$VERSIONS/0.10.0" "$VERSIONS/99.0.0"
+assert_version "$VERSION" 0.1.0
+rm -rf "$VERSIONS/0.1.0" "$VERSIONS/0.1.0-rc1"
 rm "$PREVIOUS"
 files_only --rollback
 assert_version "$OLD" "$VERSION"
+# Without a lower release, numeric order must put 99.10 above 99.9.
+rm "$PREVIOUS"
+files_only --rollback
+assert_version 99.10.0 "$OLD"
+files_only --rollback
+assert_version "$OLD" 99.10.0
+rm -rf "$VERSIONS/99.9.0" "$VERSIONS/99.10.0" "$VERSIONS/999.0.0"
+# Start the first-upgrade drill with only A installed.
+rm -rf "$VERSION_DIR"
+rm "$PREVIOUS"
 log "upgrade, files-only rollback and fallback OK"
 
 log "step 10: failed live upgrade automatically restores the healthy daemon"
@@ -395,8 +405,14 @@ cat > "$STUB_DIR/systemctl" <<'SERVICE'
 #!/bin/sh
 set -eu
 case "$*" in
-  "--user daemon-reload" | "--user enable sangria.service" | "--user reset-failed sangria.service") exit 0 ;;
-  "--user restart sangria.service" | "--user stop sangria.service") ;;
+  "--user daemon-reload" | "--user enable sangria.service") exit 0 ;;
+  "--user reset-failed sangria.service") touch "$HOME/reset"; exit 0 ;;
+  "--user restart sangria.service")
+    # Model systemd's start limit on every restart, including recovery.
+    [ -f "$HOME/reset" ] || { echo start-limit-hit >&2; exit 1; }
+    rm "$HOME/reset"
+    ;;
+  "--user stop sangria.service") ;;
   *) exit 1 ;;
 esac
 if [ -f "$HOME/pid" ]; then
@@ -413,6 +429,10 @@ fi
 if [ "$2" = restart ]; then
   current="$HOME/.local/share/sangria/current"
   readlink "$current" >> "$HOME/restarts"
+  if [ -f "$HOME/fail-restart" ]; then
+    rm "$HOME/fail-restart"
+    exit 1
+  fi
   "$current/sangria" serve </dev/null >>"$HOME/service.log" 2>&1 &
   echo "$!" > "$HOME/pid"
 fi
@@ -434,33 +454,110 @@ assert_healthy() {
   printf '%s' "$health" | grep -Fq "\"version\":\"$1\"" || fail "wrong running version"
 }
 
+assert_rollback_refused() {
+  before=$(cat "$HOME/restarts")
+  expect_failure sh /mnt/install.sh --rollback
+  grep -q 'no previous version installed' /tmp/expected-failure.log ||
+    fail "failed release was eligible for rollback"
+  [ "$(readlink "$CURRENT")" = "$VERSIONS/$OLD" ] || fail "refusal changed current"
+  [ "$(cat "$HOME/restarts")" = "$before" ] || fail "refusal restarted the service"
+  assert_healthy "$OLD"
+  assert_preserved
+}
+
+failed_upgrade() {
+  expect_failure env SANGRIA_VERSION="$VERSION" SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
+  cat /tmp/expected-failure.log
+  grep -Fq "automatically reverted to $OLD (healthy)" /tmp/expected-failure.log ||
+    fail "missing automatic revert diagnostic"
+  [ "$(tail -n 2 "$HOME/restarts" | head -n 1)" = "$VERSION_DIR" ] || fail "upgrade never started"
+  [ "$(tail -n 1 "$HOME/restarts")" = "$VERSIONS/$OLD" ] || fail "previous daemon never restarted"
+  assert_file "$VERSIONS/.failed-$VERSION"
+  assert_rollback_refused
+}
+
 SANGRIA_VERSION="$OLD" SANGRIA_TARBALL=/mnt/old.tar.gz sh /mnt/install.sh
 assert_healthy "$OLD"
-# A failed upgrade must preserve any older rollback choice.
-mkdir "$VERSIONS/0.0.9"
-cp "$BIN" "$VERSIONS/0.0.9/sangria"
-printf '0.0.9\n' > "$PREVIOUS"
-expect_failure env SANGRIA_VERSION="$VERSION" SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
-cat /tmp/expected-failure.log
-grep -Fq "automatically reverted to $OLD (healthy)" /tmp/expected-failure.log ||
-  fail "missing automatic revert diagnostic"
-assert_version "$OLD" 0.0.9
-[ "$(tail -n 2 "$HOME/restarts" | head -n 1)" = "$VERSION_DIR" ] || fail "upgrade never started"
-[ "$(tail -n 1 "$HOME/restarts")" = "$VERSIONS/$OLD" ] || fail "previous daemon never restarted"
-assert_healthy "$OLD"
-log "failed upgrade auto-revert OK"
+assert_missing "$PREVIOUS"
+# The original symlink has no redundant separators.
+export XDG_DATA_HOME="$HOME/.local/share///"
+failed_upgrade
+assert_missing "$PREVIOUS"
+log "first failed upgrade auto-revert and rollback refusal OK"
 
 log "step 11: healthy upgrade and live manual rollback"
 SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+assert_missing "$VERSIONS/.failed-$VERSION"
 assert_version "$VERSION" "$OLD"
 assert_healthy "$VERSION"
 sh /mnt/install.sh --rollback
 assert_version "$OLD" "$VERSION"
 assert_healthy "$OLD"
+log "live rollback OK"
+
+log "step 12: failed reinstall of the recorded rollback target"
+failed_upgrade
+assert_version "$OLD" "$VERSION"
+log "stale recorded release and failed fallback both refused"
+
+interrupt_upgrade() {
+  # Confirm the candidate is eligible before each interruption so a marker
+  # from an earlier drill cannot hide a missing write during the switch.
+  SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+  sh /mnt/install.sh --rollback
+  assert_missing "$VERSIONS/.failed-$VERSION"
+  assert_version "$OLD" "$VERSION"
+  signal=$1
+  log_file="$HOME/interrupt-$signal.log"
+  SANGRIA_TARBALL=/mnt/broken.tar.gz SANGRIA_VERSION="$VERSION" \
+    sh /mnt/install.sh >"$log_file" 2>&1 &
+  installer=$!
+  retries=100
+  until grep -q "waiting for http://127.0.0.1:$PORT/api/health" "$log_file"; do
+    if ! kill -0 "$installer" 2>/dev/null || [ "$retries" -eq 0 ]; then
+      cat "$log_file" >&2
+      fail "installer did not enter health wait"
+    fi
+    retries=$((retries - 1))
+    sleep 0.1
+  done
+  assert_version "$VERSION" "$OLD"
+  assert_file "$VERSIONS/.failed-$VERSION"
+  kill -s "$signal" "$installer"
+  rc=0
+  wait "$installer" || rc=$?
+  cat "$log_file"
+  [ "$rc" -eq "$2" ] || fail "$signal exited $rc, expected $2"
+}
+
+log "step 13: TERM during health wait restores the running release"
+interrupt_upgrade TERM 143
+assert_rollback_refused
+log "interrupted upgrade auto-revert OK"
+
+log "step 14: KILL during health wait and retry of the same version"
+interrupt_upgrade KILL 137
+assert_version "$VERSION" "$OLD"
+failed_upgrade
+log "hard-kill retry recovery OK"
+
+log "step 15: failed manual rollback explains how to recover"
+SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+assert_healthy "$VERSION"
+touch "$HOME/fail-restart"
+expect_failure sh /mnt/install.sh --rollback
+grep -Fq -- '--rollback' /tmp/expected-failure.log || fail "missing rollback retry guidance"
+grep -Fq 'README.md' /tmp/expected-failure.log || fail "missing downgrade guidance"
+grep -Fq 'SANGRIA_ALLOW_UNKNOWN_CONFIG=1' /tmp/expected-failure.log || fail "missing config guidance"
+assert_file "$VERSIONS/.failed-$OLD"
+assert_version "$OLD" "$VERSION"
+sh /mnt/install.sh --rollback
+assert_healthy "$VERSION"
+log "manual rollback failure guidance and recovery OK"
+
 systemctl --user stop sangria.service
 trap - EXIT
 assert_preserved
-log "live rollback OK"
 
 log "all AT-13 checks passed"
 HARNESS

@@ -241,9 +241,14 @@ The installer keeps the previous release alongside the new one, switches
 state and downloaded files stay in place.
 
 **If the new service fails to start or pass health checks**, the installer
-switches back to the previous version when available, restarts it and checks
-health again. It exits `1` even when recovery succeeds. Check the reported
-version and [service logs](#status-and-logs) before retrying.
+switches back to the previous eligible version when available, restarts it
+and checks health again. It exits `1` even when recovery succeeds. The same
+recovery runs if you interrupt the switch with Ctrl-C or SIGTERM.
+Check the reported version and [service logs](#status-and-logs).
+
+**After a power loss or forced kill**, rerun the installer for the same
+release. If the retry fails, the installer can recover using the recorded
+previous version. To go straight back, use the rollback command below.
 
 **To undo a successful upgrade**, run the saved installer and verify the
 running version. Substitute your configured port if needed.
@@ -253,12 +258,18 @@ sh install.sh --rollback
 curl -fsS http://127.0.0.1:7264/api/health
 ```
 
-Rollback uses the previous installed release or the highest other installed
-version. If only one remains, install the desired release explicitly, for
-example `SANGRIA_VERSION=0.2.0 sh install.sh`. With `SANGRIA_NO_SERVICE=1`,
-restart and verify the service yourself. Rolling back changes the program
-version only. Back up state before downgrading because older writers can
-drop fields they do not recognize.
+Rollback prefers the recorded previous release, then the highest installed
+version below the current one. If no lower version qualifies, it uses the
+highest other eligible version. A failed or interrupted release stays
+excluded until an explicit installation passes its health check. If no
+candidate remains, install a release explicitly, for example
+`SANGRIA_VERSION=0.2.0 sh install.sh`.
+
+If manual rollback leaves the service unhealthy, run `sh install.sh --rollback`
+again to return to the version you left. With `SANGRIA_NO_SERVICE=1`, restart
+and verify the service yourself. Rolling back changes the program version
+only. Back up state before downgrading because older writers can drop fields
+they do not recognize.
 
 **If a downgrade reports unknown configuration**, check for typos first.
 Temporarily run `sangria doctor --allow-unknown-config` to see which names
