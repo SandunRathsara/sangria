@@ -872,6 +872,48 @@ test "push_deliver_logs_encryption_and_signing_failures_by_category" {
     }
 }
 
+test "push_deliver_logs_request_build_failure_by_category" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg) } {
+                // Keep a valid signing key, but corrupt `public_key_b64` with CRLF so
+                // VAPID signing succeeds and `Authorization` header building fails.
+                std.sync.Shared.with_mutex<PushState, ()>(
+                    state,
+                    |mut st: PushState| -> () {
+                        match st.keypair.clone() {
+                            .Some(kp) => {
+                                let broken: VapidKeyPair = kp.clone()
+                                broken.public_key_b64 = "bad\r\nheader"
+                                st.keypair = .Some(broken)
+                            },
+                            .None => (),
+                        }
+                    },
+                )
+                let ep: str = "https://push.example.test/sub/secret"
+                assert !push_deliver_job(
+                    state,
+                    t28_job(ep, "{}"),
+                    1_893_456_000u64,
+                    t28_zero_delays3(),
+                )
+                assert std.sys.Stdio.Capture.stderr_text()?
+                    == "sangria push: delivery failed category=request_build_failed attempts=0\n"
+                assert http.ClientStubCtrl.request_count() == 0u64
+            }
+        }
+    }
+}
+
 test "push_deliver_never_contacts_a_stored_endpoint_that_is_not_allowed" {
     provide {
         std.sys.MemFs,
@@ -1247,6 +1289,7 @@ impl http.Handler for T28RedirectHandler {
 // Accept one connection, or `.None` when none arrives within `wait_ms`.
 priv fn t28_accept_within(listener: std.os.Fd, wait_ms: u64) -> Option<std.os.Fd>
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(listener, true)?
     let poller = std.sys.Poll.open()?
     defer {
         let _closed: Result<(), std.sys.IoError> = try std.sys.Poll.close(mut poller)
@@ -1259,12 +1302,22 @@ priv fn t28_accept_within(listener: std.os.Fd, wait_ms: u64) -> Option<std.os.Fd
     )?
     let end_ns: u64 = std.sys.Clock.now() + wait_ms * 1_000_000u64
     let ready: Vec<std.sys.PollEvent> = []
-    // A wait can end early with nothing ready, so wait again until the deadline.
+    // A wait can end early with nothing ready, and readiness can go stale before
+    // `accept`, so keep the listener nonblocking and retry `WouldBlock` until the
+    // deadline.
     loop {
         let now_ns: u64 = std.sys.Clock.now()
         if now_ns >= end_ns { return .None }
         if std.sys.Poll.wait(mut poller, mut ready, .Some(end_ns - now_ns))? > 0u64 {
-            return .Some(std.sys.Net.accept(listener)?)
+            let accepted: Result<std.os.Fd, std.sys.IoError> =
+                try std.sys.Net.accept(listener)
+            match accepted {
+                .Ok(fd) => return .Some(fd),
+                .Err(err) => match err.kind {
+                    std.sys.IoKind.WouldBlock => continue,
+                    _ => fail err,
+                },
+            }
         }
     }
 }
