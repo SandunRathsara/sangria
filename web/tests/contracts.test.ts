@@ -9,22 +9,29 @@ import {
   type ApiErrorEnvelope,
   type CreateProbesResponse,
   type Download,
+  type DownloadKind,
   type DownloadDetail,
   type DownloadError,
   type DownloadErrorCode,
   type DownloadFile,
   type DownloadPageResponse,
+  type DownloadStatus,
   type EngineInfo,
+  type EngineState,
   type FsEntry,
   type FsListResponse,
   type FsShortcut,
   type HealthResponse,
   type IdEventPayload,
+  type LinkRejectReason,
   type Location,
+  type LocationIcon,
   type LocationsResponse,
   type MkdirResponse,
   type Probe,
   type ProbeFile,
+  type ProbeStatus,
+  type FsShortcutKind,
   type PushInfo,
   type RejectedLink,
   type ServerInfo,
@@ -172,14 +179,25 @@ interface SnapshotSseSpec {
   payload: string;
 }
 
+interface SnapshotEnumSpec {
+  name: string;
+  values: string[];
+}
+
+interface SnapshotErrorPair {
+  code: string;
+  status: number;
+}
+
 interface ApiSnapshot {
   schema: number;
   api_version: string;
   error_envelope: string;
+  enums: SnapshotEnumSpec[];
   types: SnapshotTypeSpec[];
   routes: SnapshotRouteSpec[];
   sse_events: SnapshotSseSpec[];
-  error_codes: string[];
+  http_errors: SnapshotErrorPair[];
   download_error_codes: string[];
 }
 
@@ -356,6 +374,69 @@ const EXPECTED_DOWNLOAD_ERROR_CODES: readonly DownloadErrorCode[] = [
   'unknown',
 ];
 
+const EXPECTED_ENUMS = {
+  EngineState: [
+    'starting',
+    'running',
+    'restarting',
+    'unavailable',
+  ] as const satisfies readonly EngineState[],
+  DownloadKind: ['http', 'ftp', 'magnet'] as const satisfies readonly DownloadKind[],
+  DownloadStatus: [
+    'queued',
+    'preparing',
+    'downloading',
+    'paused',
+    'completed',
+    'failed',
+  ] as const satisfies readonly DownloadStatus[],
+  ProbeStatus: ['probing', 'ready', 'failed'] as const satisfies readonly ProbeStatus[],
+  LocationIcon: [...LOCATION_ICONS] as readonly LocationIcon[],
+  LinkRejectReason: [
+    'not_a_link',
+    'unsupported_scheme',
+    'bad_magnet',
+  ] as const satisfies readonly LinkRejectReason[],
+  FsShortcutKind: ['home', 'location', 'volume'] as const satisfies readonly FsShortcutKind[],
+  ApiErrorCode: [...EXPECTED_API_ERROR_CODES] as readonly ApiErrorCode[],
+  DownloadErrorCode: [...EXPECTED_DOWNLOAD_ERROR_CODES] as readonly DownloadErrorCode[],
+} satisfies Record<string, readonly string[]>;
+
+const EXPECTED_HTTP_ERRORS: ReadonlyArray<SnapshotErrorPair> = [
+  { code: 'bad_json', status: 400 },
+  { code: 'bad_request', status: 400 },
+  { code: 'bad_path', status: 400 },
+  { code: 'forbidden_host', status: 403 },
+  { code: 'forbidden_origin', status: 403 },
+  { code: 'bad_content_type', status: 403 },
+  { code: 'dir_not_readable', status: 403 },
+  { code: 'dir_not_writable', status: 403 },
+  { code: 'not_found', status: 404 },
+  { code: 'download_not_found', status: 404 },
+  { code: 'probe_not_found', status: 404 },
+  { code: 'location_not_found', status: 404 },
+  { code: 'dir_not_found', status: 404 },
+  { code: 'subscription_not_found', status: 404 },
+  { code: 'push_disabled', status: 404 },
+  { code: 'bad_request', status: 405 },
+  { code: 'bad_status', status: 409 },
+  { code: 'probe_not_failed', status: 409 },
+  { code: 'name_taken', status: 409 },
+  { code: 'last_location', status: 409 },
+  { code: 'already_exists', status: 409 },
+  { code: 'body_too_large', status: 413 },
+  { code: 'missing_parameter', status: 422 },
+  { code: 'too_many_links', status: 422 },
+  { code: 'bad_name', status: 422 },
+  { code: 'bad_icon', status: 422 },
+  { code: 'bad_path', status: 422 },
+  { code: 'bad_order', status: 422 },
+  { code: 'bad_subscription', status: 422 },
+  { code: 'dir_unavailable', status: 422 },
+  { code: 'internal', status: 500 },
+  { code: 'engine_unavailable', status: 503 },
+];
+
 const EXPECTED_ROUTES: ReadonlyArray<readonly [string, string, number]> = [
   ['GET', '/api/health', 200],
   ['GET', '/api/state', 200],
@@ -402,6 +483,12 @@ function snapshotType(snapshot: ApiSnapshot, name: string): SnapshotTypeSpec {
   return spec;
 }
 
+function snapshotEnum(snapshot: ApiSnapshot, name: string): SnapshotEnumSpec {
+  const spec = snapshot.enums.find((item) => item.name === name);
+  if (!spec) throw new Error(`snapshot enum not found: ${name}`);
+  return spec;
+}
+
 function jsonKind(value: unknown): string {
   if (value === null) return 'null';
   if (Array.isArray(value)) return 'array';
@@ -437,6 +524,17 @@ function validateSnapshotField(
     return kind === 'null' || kind === 'number'
       ? null
       : `${label}: expected number or null, got ${kind}`;
+  }
+  if (desc.startsWith('enum:')) {
+    const enumName = desc.slice('enum:'.length);
+    if (kind !== 'string') {
+      return `${label}: expected enum:${enumName} string, got ${kind}`;
+    }
+    const spec = snapshotEnum(snapshot, enumName);
+    if (!spec.values.includes(value as string)) {
+      return `${label}: value '${String(value)}' is not in frozen enum:${enumName}`;
+    }
+    return null;
   }
   if (desc.startsWith('object:')) {
     const ref = desc.slice('object:'.length);
@@ -530,7 +628,7 @@ describe('v1 API compatibility snapshot', () => {
     }
   });
 
-  it('matches the TypeScript contract types and error codes', () => {
+  it('matches the TypeScript contract types, enums, and error pairs', () => {
     expect(snapshot.types.map((item) => item.name).sort()).toEqual(
       Object.keys(EXPECTED_TYPE_FIELDS).sort(),
     );
@@ -538,19 +636,54 @@ describe('v1 API compatibility snapshot', () => {
       const spec = snapshotType(snapshot, typeName);
       expect(spec.fields.map((field) => field.name).sort()).toEqual([...expectedFields].sort());
     }
-    expect(snapshot.error_codes).toEqual([...EXPECTED_API_ERROR_CODES]);
+
+    for (const [enumName, expectedValues] of Object.entries(EXPECTED_ENUMS)) {
+      const spec = snapshotEnum(snapshot, enumName);
+      for (const value of expectedValues) {
+        expect(spec.values, `${enumName}.${value}`).toContain(value);
+      }
+    }
+    for (const spec of snapshot.enums) {
+      expect(spec.values.length).toBeGreaterThan(0);
+      expect(new Set(spec.values).size).toBe(spec.values.length);
+    }
+
+    const fieldType = (typeName: string, fieldName: string): string | undefined =>
+      snapshotType(snapshot, typeName).fields.find((field) => field.name === fieldName)?.type;
+    expect(fieldType('HealthResponse', 'engine_state')).toBe('enum:EngineState');
+    expect(fieldType('Download', 'kind')).toBe('enum:DownloadKind');
+    expect(fieldType('Download', 'status')).toBe('enum:DownloadStatus');
+    expect(fieldType('Probe', 'kind')).toBe('enum:DownloadKind');
+    expect(fieldType('Probe', 'status')).toBe('enum:ProbeStatus');
+    expect(fieldType('Location', 'icon')).toBe('enum:LocationIcon');
+    expect(fieldType('RejectedLink', 'reason')).toBe('enum:LinkRejectReason');
+    expect(fieldType('FsShortcut', 'kind')).toBe('enum:FsShortcutKind');
+    expect(fieldType('EngineInfo', 'state')).toBe('enum:EngineState');
+    expect(fieldType('DownloadError', 'code')).toBe('enum:DownloadErrorCode');
+    expect(fieldType('ApiErrorDetail', 'code')).toBe('enum:ApiErrorCode');
+
     expect(snapshot.download_error_codes).toEqual([...EXPECTED_DOWNLOAD_ERROR_CODES]);
+    const expectedPairs = EXPECTED_HTTP_ERRORS.map((item) => `${item.status} ${item.code}`).sort();
+    const actualPairs = snapshot.http_errors.map((item) => `${item.status} ${item.code}`).sort();
+    expect(actualPairs).toEqual(expectedPairs);
 
     const validTypes = new Set(snapshot.types.map((item) => item.name));
+    const validEnums = new Set(snapshot.enums.map((item) => item.name));
     for (const spec of snapshot.types) {
       expect(spec.fields.length).toBeGreaterThan(0);
       for (const field of spec.fields) {
         const desc = field.type;
         const knownBase = ['string', 'number', 'boolean', 'nullable_string', 'nullable_number'];
         if (!knownBase.includes(desc)) {
-          const match = /^(object|array|nullable_object):(.+)$/.exec(desc);
+          const match = /^(object|array|nullable_object|enum):(.+)$/.exec(desc);
           expect(match, `${spec.name}.${field.name}: ${desc}`).not.toBeNull();
-          expect(validTypes.has(match?.[2] ?? '')).toBe(true);
+          const kind = match?.[1];
+          const ref = match?.[2] ?? '';
+          if (kind === 'enum') {
+            expect(validEnums.has(ref), `${spec.name}.${field.name}: ${desc}`).toBe(true);
+          } else {
+            expect(validTypes.has(ref), `${spec.name}.${field.name}: ${desc}`).toBe(true);
+          }
         }
       }
     }
@@ -561,12 +694,20 @@ describe('v1 API compatibility snapshot', () => {
       http_errors: Array<{ status: number; body: ApiErrorEnvelope }>;
       download_errors: DownloadError[];
     }>('errors.json');
-    expect(errors.http_errors.map((item) => item.body.error.code)).toEqual([
-      ...EXPECTED_API_ERROR_CODES,
-    ]);
+    const expectedPairs = EXPECTED_HTTP_ERRORS.map((item) => `${item.status} ${item.code}`).sort();
+    const fixturePairs = errors.http_errors
+      .map((item) => `${item.status} ${item.body.error.code}`)
+      .sort();
+    const snapshotPairs = snapshot.http_errors.map((item) => `${item.status} ${item.code}`).sort();
+    expect(fixturePairs).toEqual(expectedPairs);
+    expect(snapshotPairs).toEqual(expectedPairs);
     expect(errors.download_errors.map((item) => item.code)).toEqual([
       ...EXPECTED_DOWNLOAD_ERROR_CODES,
     ]);
+    for (const item of errors.http_errors) {
+      const encoded = JSON.stringify(item.body);
+      expect(validateSnapshotJson(snapshot, 'ApiErrorEnvelope', item.body), encoded).toBeNull();
+    }
 
     const fixtures: Array<[string, string]> = [
       ['health.json', 'HealthResponse'],
@@ -621,6 +762,13 @@ describe('v1 API compatibility snapshot', () => {
     });
     expect(retyped).toContain('expected string, got number');
 
+    const badEnum = validateSnapshotJson(snapshot, 'HealthResponse', {
+      ok: true,
+      version: '1.0.0',
+      engine_state: 'sleeping',
+    });
+    expect(badEnum).toContain('not in frozen enum:EngineState');
+
     const state = readFixture<StateSnapshot>('state.json');
     const stateRecord = JSON.parse(JSON.stringify(state)) as {
       server: { engine: Record<string, unknown>; extra?: boolean };
@@ -649,12 +797,32 @@ describe('v1 API compatibility snapshot', () => {
     expect(validateSnapshotJson(snapshot, 'StateSnapshot', retypedState)).toBeNull();
   });
 
-  it('validates the recorded v0.2.x client replay fixture', () => {
+  it('validates the recorded v0.2.0 client replay fixture', () => {
     const replay = readFixture<V02ReplayFixture>('v02_client_replay.json');
     expect(replay.schema).toBe(1);
-    expect(replay.client_version.startsWith('0.2.')).toBe(true);
+    expect(replay.client_version).toBe('0.2.0');
     expect(replay.host).toBe('127.0.0.1:7264');
     expect(replay.steps.length).toBeGreaterThanOrEqual(17);
+
+    const pushEndpoint = 'https://fcm.googleapis.com/fcm/send/example-v02-token';
+    const pushP256dh =
+      'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4';
+    const pushAuth = 'BTBZMqHH6r4Tts7J_aSIgg';
+    const subscribeStep = replay.steps.find((step) => step.name === 'push_subscribe');
+    expect(subscribeStep).toBeDefined();
+    const subscribeBody = JSON.parse(subscribeStep?.body ?? '{}') as {
+      endpoint: string;
+      keys: { p256dh: string; auth: string };
+    };
+    expect(subscribeBody.endpoint).toBe(pushEndpoint);
+    expect(subscribeBody.keys.p256dh).toBe(pushP256dh);
+    expect(subscribeBody.keys.auth).toBe(pushAuth);
+    for (const name of ['push_test', 'push_unsubscribe']) {
+      const step = replay.steps.find((item) => item.name === name);
+      expect(step).toBeDefined();
+      const body = JSON.parse(step?.body ?? '{}') as { endpoint: string };
+      expect(body.endpoint).toBe(pushEndpoint);
+    }
 
     const requiredNames = [
       'health',

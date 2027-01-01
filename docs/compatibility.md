@@ -2,8 +2,8 @@
 
 This document declares the frozen **v1 public surface** of Sangria and the
 SemVer rules that protect it. The companion machine-checked snapshot is
-`fixtures/v1_api_snapshot.json`; the recorded `v0.2.x` old-client request
-sequence is `fixtures/v02_client_replay.json`. Both are enforced by
+`fixtures/v1_api_snapshot.json`; the recorded representative `v0.2.0`
+old-client request sequence is `fixtures/v02_client_replay.json`. Both are enforced by
 `daemon/compat_tests.blood` and `web/tests/contracts.test.ts` in CI.
 
 ## SemVer compatibility rules
@@ -19,16 +19,25 @@ releases when fixing bugs):
 - adding a new optional request field, with a server-side default when absent;
 - adding a new response field to an existing object;
 - adding a new `/api/*` route or a new SSE event name;
-- adding a new `ApiErrorCode` or download/probe error code, or a new location
-  `icon` value;
+- adding a new enum value or a new error code, subject to the enum policy
+  below;
 - adding a new optional `config.toml` key with a default;
 - adding a new additive CLI subcommand/flag or installer environment variable;
 - adding a new optional field or new top-level metadata to `schema: 1` state
   files while keeping `schema: 1` readable.
 
-Clients must ignore unknown response fields and unknown SSE event names. The
-daemon ignores unknown request fields. Unknown error codes fall back to the
-human-readable `error.message`.
+Clients must ignore unknown response fields, unknown enum values, and unknown
+SSE event names. The daemon ignores unknown request fields. Unknown error
+codes fall back to the human-readable `error.message`.
+
+### Enum values
+
+Frozen enum values listed below must never be removed, renamed, or change
+meaning in a 1.x release. Adding a new enum value is an additive minor change
+only when existing clients safely handle unknown values with a fallback (for
+example, fall back to `error.message`, ignore an unknown event, or display a
+default icon). The snapshot must be updated in the same minor change. Removing
+or renaming an existing enum value is breaking and requires `2.0.0`.
 
 ### Breaking changes require 2.0.0
 
@@ -36,6 +45,8 @@ The following changes are **breaking** and require a major version (`2.0.0`):
 
 - removing, renaming, or changing the method or path of an existing v1 route;
 - changing the success status code of an existing route behavior;
+- changing the HTTP status code paired with an existing error code;
+- removing or renaming a frozen enum value;
 - removing, renaming, or changing the JSON type of a required response field;
 - removing or renaming an SSE event or a required payload field;
 - removing, renaming, or changing the type or default meaning of a
@@ -64,7 +75,7 @@ still requires a major version.
 
 All request and response bodies are UTF-8 JSON with `snake_case` field names.
 A value that is not known is `null`; response fields are never omitted.
-Success statuses are `200`, `201`, and `204`. Every state-changing request
+Success statuses are `200`, `201`, `202`, and `204`. Every state-changing request
 (methods other than `GET` and `HEAD`) must send
 `Content-Type: application/json`; request bodies are limited to 256 KiB.
 `Host` must be `127.0.0.1`, `localhost`, `*.ts.net`, or listed in
@@ -111,7 +122,10 @@ Query parameters: `GET /api/downloads` accepts `before_id` and `limit`
 home) and `hidden` (`true` or `false`).
 
 Static web delivery: any `GET` outside `/api/` serves the built web app from
-the web directory with single-page-app fallback to `index.html`.
+the web directory. If no file matches and the path's last segment has no file
+extension, `index.html` is returned with status `200` (single-page-app
+fallback). A missing path whose last segment has a file extension returns
+`404`. A static path containing `..`, `\`, or NUL returns `400 bad_path`.
 
 ### Request bodies
 
@@ -121,9 +135,10 @@ POST /api/probes
 POST /api/probes/{id}/retry                {}
 POST /api/downloads
   { "probe_id": number,
-    "location_id": number | null,
-    "dir": string | null,
-    "name": string | null }
+    "location_id"?: number | null,
+    "dir"?: string | null,
+    "name"?: string | null }
+  exactly one of location_id and dir must be non-null
 POST /api/downloads/{id}/pause             {}
 POST /api/downloads/{id}/resume            {}
 POST /api/downloads/{id}/retry             {}
@@ -131,10 +146,11 @@ POST /api/downloads/pause-all              {}
 POST /api/downloads/resume-all             {}
 POST /api/downloads/clear-finished         {}
 POST /api/locations
-  { "name": string, "path": string, "icon": string,
-    "is_default": boolean }
+  { "name": string, "path": string, "icon": enum LocationIcon,
+    "is_default"?: boolean }              (defaults to false)
 PATCH /api/locations/{id}
-  subset of { "name", "path", "icon", "is_default" }
+  subset of { "name", "path", "icon", "is_default" };
+  only true is accepted for is_default
 PUT /api/locations/order                   { "ids": [number] }
 POST /api/fs/mkdir                         { "parent": string, "name": string }
 POST /api/push/subscribe
@@ -152,10 +168,10 @@ POST /api/push/test                        { "endpoint": string }
 HealthResponse
   ok: boolean
   version: string
-  engine_state: string
+  engine_state: enum EngineState
 
 EngineInfo
-  state: string
+  state: enum EngineState
   version: string | null
 
 PushInfo
@@ -181,14 +197,14 @@ StateSnapshot
 
 Download
   id: number
-  kind: string
+  kind: enum DownloadKind
   source: string
   name: string
   dir: string
   path: string | null
   location_id: number | null
   location_name: string
-  status: string
+  status: enum DownloadStatus
   total_bytes: number | null
   completed_bytes: number
   speed_bps: number
@@ -212,14 +228,14 @@ DownloadFile
   completed_bytes: number
 
 DownloadError
-  code: string
+  code: enum DownloadErrorCode
   message: string
   aria2_code: number | null
 
 Probe
   id: number
-  status: string
-  kind: string
+  status: enum ProbeStatus
+  kind: enum DownloadKind
   source: string
   host: string | null
   name: string
@@ -239,7 +255,7 @@ Location
   id: number
   name: string
   path: string
-  icon: string
+  icon: enum LocationIcon
   is_default: boolean
   position: number
   available: boolean
@@ -251,7 +267,7 @@ CreateProbesResponse
 RejectedLink
   line: number
   text: string
-  reason: string
+  reason: enum LinkRejectReason
 
 DownloadPageResponse
   downloads: Download[]
@@ -277,7 +293,7 @@ FsEntry
 FsShortcut
   name: string
   path: string
-  kind: string
+  kind: enum FsShortcutKind
 
 MkdirResponse
   path: string
@@ -291,6 +307,28 @@ IdEvent
 
 `POST /api/push/test` returns `OkResponse` (`{ "ok": true }`) with status
 `202`.
+
+### Enums
+
+Frozen v1 enum values (JSON strings):
+
+- `EngineState`: `starting`, `running`, `restarting`, `unavailable`
+- `DownloadKind`: `http`, `ftp`, `magnet`
+- `DownloadStatus`: `queued`, `preparing`, `downloading`, `paused`,
+  `completed`, `failed`
+- `ProbeStatus`: `probing`, `ready`, `failed`
+- `LocationIcon`: `folder`, `download`, `film`, `tv`, `music`, `image`,
+  `book`, `document`, `package`, `game`, `archive`, `drive`
+- `LinkRejectReason`: `not_a_link`, `unsupported_scheme`, `bad_magnet`
+- `FsShortcutKind`: `home`, `location`, `volume`
+- `ApiErrorCode`: all HTTP error codes listed under Error codes below
+- `DownloadErrorCode`: `not_found`, `timed_out`, `network`, `access_denied`,
+  `bad_response`, `no_space`, `file_error`, `bad_link`, `interrupted`,
+  `probe_timeout`, `unknown`
+
+`ApiErrorDetail.code` is an `ApiErrorCode`; `DownloadError.code` is a
+`DownloadErrorCode`. `Location.icon` uses `LocationIcon`, and `RejectedLink.reason`
+uses `LinkRejectReason`.
 
 ### SSE event stream (`GET /api/events`)
 
@@ -316,27 +354,31 @@ HTTP errors use the envelope:
 { "error": { "code": "dir_unavailable", "message": "Human-readable text." } }
 ```
 
-The complete set of v1 `ApiErrorCode` values by HTTP status:
+The complete set of frozen v1 `{ code, status }` error pairs:
 
-- `400`: `bad_json`, `bad_request`
+- `400`: `bad_json`, `bad_request`, `bad_path` (invalid static path)
 - `403`: `forbidden_host`, `forbidden_origin`, `bad_content_type`,
   `dir_not_readable`, `dir_not_writable`
 - `404`: `not_found`, `download_not_found`, `probe_not_found`,
   `location_not_found`, `dir_not_found`, `subscription_not_found`,
   `push_disabled`
+- `405`: `bad_request` (defined path with an unsupported method)
 - `409`: `bad_status`, `probe_not_failed`, `name_taken`, `last_location`,
   `already_exists`
 - `413`: `body_too_large`
 - `422`: `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`,
-  `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable`
+  `bad_path` (invalid folder-browser path), `bad_order`,
+  `bad_subscription`, `dir_unavailable`
 - `500`: `internal`
 - `503`: `engine_unavailable`
 
-`405 bad_request` is returned for a defined path with an unsupported method.
-Malformed HTTP framing (invalid `Content-Length`, missing HTTP/1.1 `Host`, or
-an oversized chunked body) is rejected by the embedded HTTP server before the
-JSON error envelope applies. `bad_config` is a CLI/config-file diagnostic
-(printed to stderr, exit code `1`), not an HTTP API error code.
+Both the code and the HTTP status are frozen; changing the status paired with
+an existing error code requires `2.0.0`. `bad_subscription` remains `422`.
+`bad_path` is `400` for invalid static paths and `422` for invalid
+folder-browser paths. Malformed HTTP framing (invalid `Content-Length`, missing
+HTTP/1.1 `Host`, or an oversized chunked body) is rejected by the embedded HTTP
+server before the JSON error envelope applies. `bad_config` is a CLI/config-file
+diagnostic (printed to stderr, exit code `1`), not an HTTP API error code.
 
 A failed download or probe carries an embedded `DownloadError` object
 (`code`, `message`, `aria2_code`). Its v1 `code` values are: `not_found`,
@@ -347,7 +389,8 @@ A failed download or probe carries an embedded `DownloadError` object
 
 Path: `${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is
 optional; unknown keys or invalid values stop the daemon with a message naming
-the key and line. A leading `~/` in path values expands to the home directory.
+the key. Only TOML syntax errors include a line number (plus column and byte
+offset). A leading `~/` in path values expands to the home directory.
 
 | Key | Type | Default |
 |---|---|---|
@@ -431,22 +474,28 @@ Environment variables:
 | `SANGRIA_SHA256SUMS` | Checksum file used with `SANGRIA_TARBALL` |
 | `SANGRIA_PORT` | Daemon loopback port (default `7264`) |
 | `SANGRIA_HTTPS_PORT` | `tailscale serve` HTTPS port (default tries `443`, `8443`, `10000`) |
-| `SANGRIA_NO_TAILSCALE` | `1` skips `tailscale serve` publishing |
-| `SANGRIA_NO_SERVICE` | `1` installs files only and skips service setup |
+| `SANGRIA_NO_TAILSCALE` | `1` skips `tailscale serve` publish/cleanup |
+| `SANGRIA_NO_SERVICE` | `1` installs files only; skips service setup/removal |
 
 Installer exit codes: `0` on success or `--help`; `1` on validation,
-download, checksum, service, or Tailscale publish failure. The installer
-refuses to run as root (`exit 1`).
+download, checksum, service, or Tailscale publish failure; `130` when
+interrupted by SIGINT; `143` when terminated by SIGTERM. The installer refuses
+to run as root (`exit 1`). During `--uninstall`, `SANGRIA_NO_SERVICE=1` skips
+service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
 
 ## Compatibility gates
 
-- `daemon/compat_tests.blood` validates `fixtures/v1_api_snapshot.json`,
-  rejects removed/renamed/retyped fields and accepts additive fields, executes
-  every v1 route against `SangriaExchange`, cross-checks the compiled router
-  count (27 API routes + 2 static routes), validates all seven SSE event
-  payloads, and replays `fixtures/v02_client_replay.json` against an upgraded
-  daemon with a cached `v0.2.x` client request sequence.
+- `daemon/compat_tests.blood` validates `fixtures/v1_api_snapshot.json`
+  (including frozen enum values and HTTP error `{ code, status }` pairs),
+  rejects removed/renamed/retyped fields and unknown enum values, accepts
+  additive fields, iterates the snapshot routes and dispatches each through
+  `SangriaExchange` (including `GET /api/events`), cross-checks that all
+  snapshot routes are compiled (allowing future additive routes), verifies live
+  error code/status responses, validates all seven SSE event payloads, and
+  replays `fixtures/v02_client_replay.json` against an upgraded daemon with
+  representative `v0.2.0` client requests (allowlisted push endpoint and valid
+  RFC 8291 keys).
 - `web/tests/contracts.test.ts` validates the snapshot against the TypeScript
-  web contract types, error codes, SSE events, and existing fixtures, and runs
-  the same additive-only validator negative tests.
+  web contract types, enums, HTTP error pairs, SSE events, and existing
+  fixtures, and runs the same additive-only and enum validator negative tests.
 - CI commands: `./scripts/check.sh daemon` and `./scripts/check.sh web`.

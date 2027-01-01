@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "client_version": "0.2.4",
+  "client_version": "0.2.0",
   "host": "127.0.0.1:7264",
   "steps": [
     {
@@ -11,7 +11,11 @@
       "body": null,
       "expected_status": 200,
       "response_type": "HealthResponse",
-      "expected_fields": ["ok", "version", "engine_state"]
+      "expected_fields": [
+        "ok",
+        "version",
+        "engine_state"
+      ]
     },
     {
       "name": "state",
@@ -21,7 +25,12 @@
       "body": null,
       "expected_status": 200,
       "response_type": "StateSnapshot",
-      "expected_fields": ["server", "downloads", "locations", "probes"]
+      "expected_fields": [
+        "server",
+        "downloads",
+        "locations",
+        "probes"
+      ]
     },
     {
       "name": "probes_create",
@@ -31,7 +40,10 @@
       "body": "{\"text\":\"https://example.test/files/release.tar.gz\"}",
       "expected_status": 200,
       "response_type": "CreateProbesResponse",
-      "expected_fields": ["probes", "rejected"]
+      "expected_fields": [
+        "probes",
+        "rejected"
+      ]
     },
     {
       "name": "probe_get",
@@ -168,7 +180,9 @@
       "body": null,
       "expected_status": 200,
       "response_type": "LocationsResponse",
-      "expected_fields": ["locations"]
+      "expected_fields": [
+        "locations"
+      ]
     },
     {
       "name": "locations_create",
@@ -214,7 +228,9 @@
       "body": "{\"ids\":[2,1]}",
       "expected_status": 200,
       "response_type": "LocationsResponse",
-      "expected_fields": ["locations"]
+      "expected_fields": [
+        "locations"
+      ]
     },
     {
       "name": "locations_delete",
@@ -234,14 +250,20 @@
       "body": null,
       "expected_status": 200,
       "response_type": "FsListResponse",
-      "expected_fields": ["path", "parent", "writable", "entries", "shortcuts"]
+      "expected_fields": [
+        "path",
+        "parent",
+        "writable",
+        "entries",
+        "shortcuts"
+      ]
     },
     {
       "name": "push_subscribe",
       "method": "POST",
       "path": "/api/push/subscribe",
       "content_type": "application/json",
-      "body": "{\"endpoint\":\"https://push.test/s\",\"keys\":{\"p256dh\":\"k\",\"auth\":\"a\"}}",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\",\"keys\":{\"p256dh\":\"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4\",\"auth\":\"BTBZMqHH6r4Tts7J_aSIgg\"}}",
       "expected_status": 204,
       "response_type": null,
       "expected_fields": []
@@ -251,17 +273,19 @@
       "method": "POST",
       "path": "/api/push/test",
       "content_type": "application/json",
-      "body": "{\"endpoint\":\"https://push.test/s\"}",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\"}",
       "expected_status": 202,
       "response_type": "OkResponse",
-      "expected_fields": ["ok"]
+      "expected_fields": [
+        "ok"
+      ]
     },
     {
       "name": "push_unsubscribe",
       "method": "POST",
       "path": "/api/push/unsubscribe",
       "content_type": "application/json",
-      "body": "{\"endpoint\":\"https://push.test/s\"}",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\"}",
       "expected_status": 204,
       "response_type": null,
       "expected_fields": []

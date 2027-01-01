@@ -2,19 +2,113 @@
   "schema": 1,
   "api_version": "v1",
   "error_envelope": "ApiErrorEnvelope",
+  "enums": [
+    {
+      "name": "EngineState",
+      "values": ["starting", "running", "restarting", "unavailable"]
+    },
+    {
+      "name": "DownloadKind",
+      "values": ["http", "ftp", "magnet"]
+    },
+    {
+      "name": "DownloadStatus",
+      "values": ["queued", "preparing", "downloading", "paused", "completed", "failed"]
+    },
+    {
+      "name": "ProbeStatus",
+      "values": ["probing", "ready", "failed"]
+    },
+    {
+      "name": "LocationIcon",
+      "values": [
+        "folder",
+        "download",
+        "film",
+        "tv",
+        "music",
+        "image",
+        "book",
+        "document",
+        "package",
+        "game",
+        "archive",
+        "drive"
+      ]
+    },
+    {
+      "name": "LinkRejectReason",
+      "values": ["not_a_link", "unsupported_scheme", "bad_magnet"]
+    },
+    {
+      "name": "FsShortcutKind",
+      "values": ["home", "location", "volume"]
+    },
+    {
+      "name": "ApiErrorCode",
+      "values": [
+        "bad_json",
+        "bad_request",
+        "forbidden_host",
+        "forbidden_origin",
+        "bad_content_type",
+        "dir_not_readable",
+        "dir_not_writable",
+        "not_found",
+        "download_not_found",
+        "probe_not_found",
+        "location_not_found",
+        "dir_not_found",
+        "subscription_not_found",
+        "push_disabled",
+        "bad_status",
+        "probe_not_failed",
+        "name_taken",
+        "last_location",
+        "already_exists",
+        "body_too_large",
+        "missing_parameter",
+        "too_many_links",
+        "bad_name",
+        "bad_icon",
+        "bad_path",
+        "bad_order",
+        "bad_subscription",
+        "dir_unavailable",
+        "internal",
+        "engine_unavailable"
+      ]
+    },
+    {
+      "name": "DownloadErrorCode",
+      "values": [
+        "not_found",
+        "timed_out",
+        "network",
+        "access_denied",
+        "bad_response",
+        "no_space",
+        "file_error",
+        "bad_link",
+        "interrupted",
+        "probe_timeout",
+        "unknown"
+      ]
+    }
+  ],
   "types": [
     {
       "name": "HealthResponse",
       "fields": [
         { "name": "ok", "type": "boolean" },
         { "name": "version", "type": "string" },
-        { "name": "engine_state", "type": "string" }
+        { "name": "engine_state", "type": "enum:EngineState" }
       ]
     },
     {
       "name": "DownloadError",
       "fields": [
-        { "name": "code", "type": "string" },
+        { "name": "code", "type": "enum:DownloadErrorCode" },
         { "name": "message", "type": "string" },
         { "name": "aria2_code", "type": "nullable_number" }
       ]
@@ -23,14 +117,14 @@
       "name": "Download",
       "fields": [
         { "name": "id", "type": "number" },
-        { "name": "kind", "type": "string" },
+        { "name": "kind", "type": "enum:DownloadKind" },
         { "name": "source", "type": "string" },
         { "name": "name", "type": "string" },
         { "name": "dir", "type": "string" },
         { "name": "path", "type": "nullable_string" },
         { "name": "location_id", "type": "nullable_number" },
         { "name": "location_name", "type": "string" },
-        { "name": "status", "type": "string" },
+        { "name": "status", "type": "enum:DownloadStatus" },
         { "name": "total_bytes", "type": "nullable_number" },
         { "name": "completed_bytes", "type": "number" },
         { "name": "speed_bps", "type": "number" },
@@ -56,14 +150,14 @@
       "name": "DownloadDetail",
       "fields": [
         { "name": "id", "type": "number" },
-        { "name": "kind", "type": "string" },
+        { "name": "kind", "type": "enum:DownloadKind" },
         { "name": "source", "type": "string" },
         { "name": "name", "type": "string" },
         { "name": "dir", "type": "string" },
         { "name": "path", "type": "nullable_string" },
         { "name": "location_id", "type": "nullable_number" },
         { "name": "location_name", "type": "string" },
-        { "name": "status", "type": "string" },
+        { "name": "status", "type": "enum:DownloadStatus" },
         { "name": "total_bytes", "type": "nullable_number" },
         { "name": "completed_bytes", "type": "number" },
         { "name": "speed_bps", "type": "number" },
@@ -90,8 +184,8 @@
       "name": "Probe",
       "fields": [
         { "name": "id", "type": "number" },
-        { "name": "status", "type": "string" },
-        { "name": "kind", "type": "string" },
+        { "name": "status", "type": "enum:ProbeStatus" },
+        { "name": "kind", "type": "enum:DownloadKind" },
         { "name": "source", "type": "string" },
         { "name": "host", "type": "nullable_string" },
         { "name": "name", "type": "string" },
@@ -110,7 +204,7 @@
         { "name": "id", "type": "number" },
         { "name": "name", "type": "string" },
         { "name": "path", "type": "string" },
-        { "name": "icon", "type": "string" },
+        { "name": "icon", "type": "enum:LocationIcon" },
         { "name": "is_default", "type": "boolean" },
         { "name": "position", "type": "number" },
         { "name": "available", "type": "boolean" }
@@ -119,7 +213,7 @@
     {
       "name": "EngineInfo",
       "fields": [
-        { "name": "state", "type": "string" },
+        { "name": "state", "type": "enum:EngineState" },
         { "name": "version", "type": "nullable_string" }
       ]
     },
@@ -158,7 +252,7 @@
       "fields": [
         { "name": "line", "type": "number" },
         { "name": "text", "type": "string" },
-        { "name": "reason", "type": "string" }
+        { "name": "reason", "type": "enum:LinkRejectReason" }
       ]
     },
     {
@@ -199,7 +293,7 @@
       "fields": [
         { "name": "name", "type": "string" },
         { "name": "path", "type": "string" },
-        { "name": "kind", "type": "string" }
+        { "name": "kind", "type": "enum:FsShortcutKind" }
       ]
     },
     {
@@ -233,7 +327,7 @@
     {
       "name": "ApiErrorDetail",
       "fields": [
-        { "name": "code", "type": "string" },
+        { "name": "code", "type": "enum:ApiErrorCode" },
         { "name": "message", "type": "string" }
       ]
     },
@@ -320,18 +414,13 @@
       "status": 200,
       "response": "LocationsResponse"
     },
-    {
-      "method": "PATCH",
-      "path": "/api/locations/{id}",
-      "status": 200,
-      "response": "Location"
-    },
+    { "method": "PATCH", "path": "/api/locations/{id}", "status": 200, "response": "Location" },
     { "method": "DELETE", "path": "/api/locations/{id}", "status": 204, "response": null },
     { "method": "GET", "path": "/api/fs/list", "status": 200, "response": "FsListResponse" },
     { "method": "POST", "path": "/api/fs/mkdir", "status": 201, "response": "MkdirResponse" },
     { "method": "POST", "path": "/api/push/subscribe", "status": 204, "response": null },
-    { "method": "POST", "path": "/api/push/unsubscribe", "status": 204, "response": null },
-    { "method": "POST", "path": "/api/push/test", "status": 202, "response": "OkResponse" }
+    { "method": "POST", "path": "/api/push/test", "status": 202, "response": "OkResponse" },
+    { "method": "POST", "path": "/api/push/unsubscribe", "status": 204, "response": null }
   ],
   "sse_events": [
     { "event": "state", "payload": "StateSnapshot" },
@@ -342,37 +431,39 @@
     { "event": "locations", "payload": "LocationsResponse" },
     { "event": "server", "payload": "ServerInfo" }
   ],
-  "error_codes": [
-    "bad_json",
-    "bad_request",
-    "forbidden_host",
-    "forbidden_origin",
-    "bad_content_type",
-    "dir_not_readable",
-    "dir_not_writable",
-    "not_found",
-    "download_not_found",
-    "probe_not_found",
-    "location_not_found",
-    "dir_not_found",
-    "subscription_not_found",
-    "push_disabled",
-    "bad_status",
-    "probe_not_failed",
-    "name_taken",
-    "last_location",
-    "already_exists",
-    "body_too_large",
-    "missing_parameter",
-    "too_many_links",
-    "bad_name",
-    "bad_icon",
-    "bad_path",
-    "bad_order",
-    "bad_subscription",
-    "dir_unavailable",
-    "internal",
-    "engine_unavailable"
+  "http_errors": [
+    { "code": "bad_json", "status": 400 },
+    { "code": "bad_request", "status": 400 },
+    { "code": "bad_path", "status": 400 },
+    { "code": "forbidden_host", "status": 403 },
+    { "code": "forbidden_origin", "status": 403 },
+    { "code": "bad_content_type", "status": 403 },
+    { "code": "dir_not_readable", "status": 403 },
+    { "code": "dir_not_writable", "status": 403 },
+    { "code": "not_found", "status": 404 },
+    { "code": "download_not_found", "status": 404 },
+    { "code": "probe_not_found", "status": 404 },
+    { "code": "location_not_found", "status": 404 },
+    { "code": "dir_not_found", "status": 404 },
+    { "code": "subscription_not_found", "status": 404 },
+    { "code": "push_disabled", "status": 404 },
+    { "code": "bad_request", "status": 405 },
+    { "code": "bad_status", "status": 409 },
+    { "code": "probe_not_failed", "status": 409 },
+    { "code": "name_taken", "status": 409 },
+    { "code": "last_location", "status": 409 },
+    { "code": "already_exists", "status": 409 },
+    { "code": "body_too_large", "status": 413 },
+    { "code": "missing_parameter", "status": 422 },
+    { "code": "too_many_links", "status": 422 },
+    { "code": "bad_name", "status": 422 },
+    { "code": "bad_icon", "status": 422 },
+    { "code": "bad_path", "status": 422 },
+    { "code": "bad_order", "status": 422 },
+    { "code": "bad_subscription", "status": 422 },
+    { "code": "dir_unavailable", "status": 422 },
+    { "code": "internal", "status": 500 },
+    { "code": "engine_unavailable", "status": 503 }
   ],
   "download_error_codes": [
     "not_found",

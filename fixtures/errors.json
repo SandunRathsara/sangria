@@ -2,6 +2,7 @@
   "http_errors": [
     { "status": 400, "body": { "error": { "code": "bad_json", "message": "Request body is not valid JSON." } } },
     { "status": 400, "body": { "error": { "code": "bad_request", "message": "Invalid request." } } },
+    { "status": 400, "body": { "error": { "code": "bad_path", "message": "Invalid path." } } },
     { "status": 403, "body": { "error": { "code": "forbidden_host", "message": "Host header is not allowed." } } },
     { "status": 403, "body": { "error": { "code": "forbidden_origin", "message": "Cross-origin request is not allowed." } } },
     { "status": 403, "body": { "error": { "code": "bad_content_type", "message": "Content-Type must be application/json." } } },
@@ -14,6 +15,7 @@
     { "status": 404, "body": { "error": { "code": "dir_not_found", "message": "Folder does not exist." } } },
     { "status": 404, "body": { "error": { "code": "subscription_not_found", "message": "Push subscription not found." } } },
     { "status": 404, "body": { "error": { "code": "push_disabled", "message": "Push notifications are disabled." } } },
+    { "status": 405, "body": { "error": { "code": "bad_request", "message": "Method not allowed." } } },
     { "status": 409, "body": { "error": { "code": "bad_status", "message": "Action is not allowed in the current download status." } } },
     { "status": 409, "body": { "error": { "code": "probe_not_failed", "message": "Only failed previews can be retried." } } },
     { "status": 409, "body": { "error": { "code": "name_taken", "message": "Another location already uses this name." } } },
