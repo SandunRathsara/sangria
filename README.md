@@ -81,7 +81,10 @@ is missing, and re-running the same command finishes publishing.
 ## Security model
 
 Sangria is designed for a personal or small trusted tailnet. Read this before
-sharing your tailnet with anyone else.
+sharing your tailnet with anyone else. See [SECURITY.md](SECURITY.md) for the
+vulnerability disclosure process and supported versions, and
+[docs/threat-model.md](docs/threat-model.md) for the full trust boundaries,
+protected assets, `Host` header trade-off and `SEC-1`..`SEC-12` traceability.
 
 - **Tailscale is the authentication and transport encryption.** Sangria has no
   login, accounts or allow-lists. **Any tailnet member whose Tailscale ACLs
@@ -109,10 +112,13 @@ sharing your tailnet with anyone else.
 - **Host and Origin checks.** Requests whose `Host` header is not
   `127.0.0.1`, `localhost`, a name ending in `.ts.net`, or a name listed in
   `server.allowed_hosts` are rejected with HTTP 403. State-changing requests
-  (anything other than GET or HEAD) require `Content-Type: application/json`,
-  and an `Origin` header whose host matches `Host`; otherwise HTTP 403. Only
-  `http://`, `https://`, `ftp://`, `sftp://` and valid `magnet:` links are
-  accepted, including server-side.
+  (anything other than GET or HEAD) require `Content-Type: application/json`.
+  When an `Origin` header is present, its host must match `Host` on every
+  state-changing request and on `GET`/`HEAD` requests to `/api` and `/api/*`
+  (cross-origin API reads and `Origin: null` are rejected); static page
+  navigation ignores `Origin`. Violations return HTTP 403. Only `http://`,
+  `https://`, `ftp://`, `sftp://` and valid `magnet:` links are accepted,
+  including server-side.
 - **Strict web security.** Responses carry `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, and a same-origin Content Security Policy
   that forbids inline scripts, inline styles, third-party origins and framing.

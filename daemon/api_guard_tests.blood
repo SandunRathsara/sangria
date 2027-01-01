@@ -310,6 +310,100 @@ test "csrf_guard_checks_content_type_and_origin" {
     }
 }
 
+test "get_head_api_origin_guard" {
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        let none: Vec<str> = t22_no_extra_hosts()
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                // Missing Origin is allowed on GET and HEAD API reads.
+                let get_no_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health").host("localhost"),
+                )
+                assert get_no_origin.status == 200u16
+                let head_no_origin: http.TestRes = srv.call(
+                    http.TestReq.head("/api/health").host("localhost"),
+                )
+                assert head_no_origin.status == 200u16
+
+                // Same-origin Origin is allowed (port is ignored).
+                let get_same_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health")
+                        .host("mybox.tailnet.ts.net:7264")
+                        .header("Origin", "https://mybox.tailnet.ts.net"),
+                )
+                assert get_same_origin.status == 200u16
+                let head_same_origin: http.TestRes = srv.call(
+                    http.TestReq.head("/api/health")
+                        .host("mybox.tailnet.ts.net:7264")
+                        .header("Origin", "https://mybox.tailnet.ts.net:443"),
+                )
+                assert head_same_origin.status == 200u16
+
+                // Cross-origin Origin is rejected on GET and HEAD API reads.
+                let get_cross_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Origin", "https://evil.example"),
+                )
+                assert get_cross_origin.status == 403u16
+                let get_cross_env: ApiErrorEnvelope =
+                    get_cross_origin.json<ApiErrorEnvelope>()?
+                assert get_cross_env.error.code == "forbidden_origin"
+
+                let head_cross_origin: http.TestRes = srv.call(
+                    http.TestReq.head("/api/health")
+                        .host("mybox.tailnet.ts.net")
+                        .header("Origin", "https://evil.example"),
+                )
+                assert head_cross_origin.status == 403u16
+                // HEAD replies carry no body by HTTP framing, so the error code is
+                // asserted on GET above; status 403 proves the same guard branch.
+                assert head_cross_origin.body.is_empty()
+
+                // Null and malformed Origin values fail closed.
+                let get_null_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health")
+                        .host("localhost")
+                        .header("Origin", "null"),
+                )
+                assert get_null_origin.status == 403u16
+                let get_null_env: ApiErrorEnvelope =
+                    get_null_origin.json<ApiErrorEnvelope>()?
+                assert get_null_env.error.code == "forbidden_origin"
+
+                let get_malformed_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health")
+                        .host("localhost")
+                        .header("Origin", "https://evil.example/path"),
+                )
+                assert get_malformed_origin.status == 403u16
+                let get_malformed_env: ApiErrorEnvelope =
+                    get_malformed_origin.json<ApiErrorEnvelope>()?
+                assert get_malformed_env.error.code == "forbidden_origin"
+
+                // Static page navigations ignore Origin.
+                let static_cross_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/")
+                        .host("localhost")
+                        .header("Origin", "https://evil.example"),
+                )
+                assert static_cross_origin.status == 200u16
+                assert static_cross_origin.body_text()?.contains("T22 Sangria")
+
+                let asset_cross_origin: http.TestRes = srv.call(
+                    http.TestReq.get("/assets/app.js")
+                        .host("localhost")
+                        .header("Origin", "https://evil.example"),
+                )
+                assert asset_cross_origin.status == 200u16
+            }
+        }
+    }
+}
+
 test "body_limit_256kib_enforced" {
     let cfg: http.Config = server_http_config()
     assert cfg.max_body == MAX_REQUEST_BODY_BYTES

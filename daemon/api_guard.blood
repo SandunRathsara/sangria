@@ -2,6 +2,8 @@ namespace sangria
 
 // Request guard (SEC-2, SEC-3, SEC-10), error envelope (§5.1), and security
 // headers (SEC-9). All parsing is fallible; no operation traps on request data.
+// GET/HEAD requests to /api and /api/* are also checked for a matching Origin
+// when the header is present, blocking cross-origin reads of API data.
 
 pub const MAX_REQUEST_BODY_BYTES: u64 = 262_144u64
 
@@ -343,8 +345,7 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
         }
     }
 
-    // SEC-3: state-changing methods need a JSON Content-Type and, when Origin
-    // is present, an Origin host equal to the request's Host host.
+    // SEC-3: state-changing methods need a JSON Content-Type.
     let state_changing: bool = match req.method() {
         http.Method.Get | http.Method.Head => false,
         _ => true,
@@ -359,6 +360,16 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
                 api_error_response(403u16, "bad_content_type", "Content-Type must be application/json."),
             )
         }
+    }
+
+    // SEC-3: whenever Origin is present on a state-changing request, or on a
+    // GET/HEAD request to /api or /api/*, its host must equal the Host host.
+    // Non-API static GET/HEAD requests ignore Origin so navigation still works.
+    let path: str = std.text.from_utf8_slice(req.path()) catch {
+        std.Malformed { .. } => "/",
+    }
+    let api_request: bool = path == "/api" || path.starts_with("/api/")
+    if state_changing || api_request {
         if req.header("origin") is .Some(raw_origin) {
             let origin_host: str = match guard_origin_host(raw_origin) {
                 .Some(h) => h,
