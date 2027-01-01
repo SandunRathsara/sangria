@@ -267,10 +267,13 @@ check_tools() {
 }
 
 cleanup() {
-  # The switch stopped, by signal or error, before current was replaced.
-  if [ "${SWITCHING:-0}" -eq 1 ] &&
-    [ "$(current_version || true)" != "$VERSION" ]; then
-    trap '' INT TERM HUP PIPE
+  trap '' INT TERM HUP PIPE
+  # The switch stopped, by signal or error, before current was replaced. A
+  # reinstall selects the same version throughout, so SWITCHING decides.
+  if [ "${SWITCHING:-0}" -eq 1 ] && {
+    [ "$PREVIOUS" = "$VERSION" ] ||
+      [ "$(current_version || true)" != "$VERSION" ]
+  }; then
     restore_record || true
     if [ "$HAD_FAILED_MARKER" -eq 0 ]; then
       rm -f "$DATA_ROOT/versions/.failed-$VERSION" || true
@@ -648,6 +651,9 @@ replace_entry() {
 }
 
 replace_link() {
+  # An interrupted switch can leave a staged link. ln would follow it and
+  # create the new link inside the release directory it points to.
+  rm -f "$TMP_SWITCH/current"
   ln -s "$DATA_ROOT/versions/$1" "$TMP_SWITCH/current"
   replace_entry "$TMP_SWITCH/current" "$DATA_ROOT/current"
 }
@@ -673,12 +679,17 @@ running_healthy() {
   RH_RAW=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null) ||
     return 1
   RH_BODY=$(printf '%s' "$RH_RAW" | tr -d '[:space:]')
-  case "$RH_BODY" in
+  healthy_body "$RH_BODY" "$1"
+}
+
+# $1 is a health response without whitespace, $2 the expected version.
+healthy_body() {
+  case "$1" in
     *'"ok":true'*) ;;
     *) return 1 ;;
   esac
-  case "$RH_BODY" in
-    *"\"version\":\"$1\""*) return 0 ;;
+  case "$1" in
+    *"\"version\":\"$2\""*) return 0 ;;
   esac
   return 1
 }
@@ -980,28 +991,33 @@ print_service_logs() {
   printf '%s\n' '--- end service logs ---' >&2
 }
 
+# Wait until the daemon reports itself healthy as version $1.
 wait_for_health() {
   WF_URL="http://127.0.0.1:$PORT/api/health"
   WF_START=$(date +%s)
   WF_DEADLINE=$((WF_START + 30))
+  WF_LAST=""
   log "==> waiting for $WF_URL (up to 30 s)"
   while :; do
     WF_BODY=""
     if WF_BODY=$(curl -fsS --max-time 2 "$WF_URL" 2>/dev/null); then
       WF_COMPACT=$(printf '%s' "$WF_BODY" | tr -d '[:space:]')
-      case "$WF_COMPACT" in
-        *'"ok":true'*)
-          log "==> health check OK: $WF_BODY"
-          return 0
-          ;;
-      esac
+      if healthy_body "$WF_COMPACT" "$1"; then
+        log "==> health check OK: $WF_BODY"
+        return 0
+      fi
+      WF_LAST=$WF_BODY
     fi
     if [ "$(date +%s)" -ge "$WF_DEADLINE" ]; then
       break
     fi
     sleep 1
   done
-  printf 'install.sh: service did not answer %s with ok JSON within 30 seconds.\n' "$WF_URL" >&2
+  printf 'install.sh: service did not answer %s as healthy version %s within 30 seconds.\n' \
+    "$WF_URL" "$1" >&2
+  if [ -n "$WF_LAST" ]; then
+    printf 'install.sh: last response: %s\n' "$WF_LAST" >&2
+  fi
   print_service_logs
   return 1
 }
@@ -1009,7 +1025,7 @@ wait_for_health() {
 verify_switch() {
   restart_service || return 1
   RESTARTED=1
-  wait_for_health || return 1
+  wait_for_health "$VERSION" || return 1
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
@@ -1054,7 +1070,7 @@ revert_upgrade() {
   warn "Sangria $VERSION $2; reverting to $REVERT_TO"
   replace_link "$REVERT_TO"
   restore_record
-  if restart_service && wait_for_health; then
+  if restart_service && wait_for_health "$REVERT_TO"; then
     warn "upgrade $2; automatically reverted to $REVERT_TO (healthy)"
   else
     warn "reverted current to $REVERT_TO but the service is unhealthy; check logs"

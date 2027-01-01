@@ -511,6 +511,10 @@ either of these cases:
   `/api/health` reports `"ok":true` with that exact version. This covers a
   release the user repaired and restarted outside the installer.
 
+A health check passes only when `/api/health` reports `"ok":true` and the
+version being started. `SANGRIA_VERSION` and archive filenames must
+therefore match the version built into the daemon.
+
 If startup or the 30-second health check fails during an upgrade, the
 installer restores the previous eligible version when available, restarts
 it, rechecks health and exits `1`. SIGHUP, SIGINT and SIGTERM during an

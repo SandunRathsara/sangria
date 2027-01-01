@@ -75,16 +75,22 @@ ensure_artifacts() {
   fi
 }
 
-# Build a distinguishable daemon so /api/health proves which process is
+build_drill_daemon() {
+  sed "s/^pub const VERSION: str = .*/pub const VERSION: str = \"$1\"/" \
+    "$ROOT/daemon/version.blood" > "$TMP_ROOT/daemon/version.blood"
+  (cd "$TMP_ROOT/daemon" && blood build --dev -o "$2")
+}
+
+# Build distinguishable daemons so /api/health proves which process is
 # running. Only the version constant in a temporary source copy differs.
 build_drill_archives() {
-  log "building synthetic 0.1.0-test daemon for live upgrade drills"
+  log "building synthetic 0.1.0-test and 0.0.9 daemons for live upgrade drills"
   mkdir -p "$TMP_ROOT/daemon" "$TMP_ROOT/drill"
   cp "$ROOT/.blood-version" "$TMP_ROOT/"
   cp "$ROOT/daemon/"*.blood "$ROOT/daemon/package.lock" "$TMP_ROOT/daemon/"
-  sed 's/^pub const VERSION: str = .*/pub const VERSION: str = "0.1.0-test"/' \
-    "$ROOT/daemon/version.blood" > "$TMP_ROOT/daemon/version.blood"
-  (cd "$TMP_ROOT/daemon" && blood build --dev -o "$TMP_ROOT/drill/sangria")
+  build_drill_daemon 0.0.9 "$TMP_MOUNT/sangria-0.0.9"
+  chmod 755 "$TMP_MOUNT/sangria-0.0.9"
+  build_drill_daemon 0.1.0-test "$TMP_ROOT/drill/sangria"
   cp -R "$ROOT/web/dist" "$TMP_ROOT/drill/web"
   tar -czf "$TMP_MOUNT/old.tar.gz" -C "$TMP_ROOT/drill" sangria web
   printf '#!/bin/sh\nexit 1\n' > "$TMP_ROOT/drill/sangria"
@@ -586,9 +592,11 @@ interrupt_upgrade() {
   signal_installer "$1" "$2"
 }
 
-# Stop an upgrade from A between recording it and replacing current. $1 is a
-# signal or ERROR for a failed command, $2 the expected exit status.
+# Stop an install between recording A and replacing current. $1 is a signal
+# or ERROR for a failed command, $2 the expected exit status and $3 the
+# release selected throughout, A by default.
 stopped_switch() {
+  selected=${3:-$OLD}
   before=$(cat "$HOME/restarts")
   rm -f "$HOME/record-at-stop"
   echo "$1" > "$HOME/stop-link"
@@ -596,9 +604,9 @@ stopped_switch() {
   SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh || rc=$?
   [ "$rc" -eq "$2" ] || fail "switch stopped by $1 exited $rc, expected $2"
   [ "$(cat "$HOME/record-at-stop")" = "$OLD" ] || fail "switch stopped before recording $OLD"
-  [ "$(readlink "$CURRENT")" = "$VERSIONS/$OLD" ] || fail "stopped switch changed current"
+  [ "$(readlink "$CURRENT")" = "$VERSIONS/$selected" ] || fail "stopped switch changed current"
   [ "$(cat "$HOME/restarts")" = "$before" ] || fail "stopped switch restarted the service"
-  assert_healthy "$OLD"
+  assert_healthy "$selected"
 }
 
 # Only A is installed. Its first health check failed, then the user fixed it.
@@ -687,6 +695,23 @@ drill_interrupts() {
   assert_rollback_refused
   log "truncated health response OK"
 
+  log "step 14c: TERM while a killed upgrade is retried restores the old release"
+  interrupt_upgrade KILL 137
+  echo TERM > "$HOME/stop-link"
+  rc=0
+  SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh >"$HOME/retry.log" 2>&1 || rc=$?
+  cat "$HOME/retry.log"
+  [ "$rc" -eq 143 ] || fail "interrupted retry exited $rc, expected 143"
+  assert_missing "$HOME/stop-link"
+  grep -Fq "automatically reverted to $OLD (healthy)" "$HOME/retry.log" ||
+    fail "missing recovery diagnostic for interrupted retry"
+  assert_version "$OLD" "$OLD"
+  assert_healthy "$OLD"
+  [ -z "$(find "$VERSION_DIR" -type l)" ] || fail "recovery left a link inside the release"
+  assert_file "$VERSIONS/.failed-$VERSION"
+  assert_rollback_refused
+  log "interrupted retry recovery OK"
+
   log "step 15: failed manual rollback explains how to recover"
   SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
   assert_healthy "$VERSION"
@@ -754,6 +779,7 @@ drill_repairs() {
   log "step 18: auto-revert preserves an older recorded release"
   mkdir "$VERSIONS/0.0.9"
   cp -R "$VERSIONS/$OLD/." "$VERSIONS/0.0.9/"
+  cp /mnt/sangria-0.0.9 "$VERSIONS/0.0.9/sangria"
   log "step 18a: stopping before current changes restores the older record"
   stopped_switch TERM 143
   assert_missing "$PREVIOUS"
@@ -769,6 +795,14 @@ drill_repairs() {
   stopped_switch TERM 143
   unset SANGRIA_NO_SERVICE
   assert_version "$OLD" 0.0.9
+  # A routine reinstall selects the same version before and after.
+  SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+  assert_version "$VERSION" "$OLD"
+  stopped_switch ERROR 1 "$VERSION"
+  assert_version "$VERSION" "$OLD"
+  assert_missing "$VERSIONS/.failed-$VERSION"
+  sh /mnt/install.sh --rollback
+  printf '0.0.9\n' > "$PREVIOUS"
   # A marker from an earlier failure must survive.
   : > "$VERSIONS/.failed-$VERSION"
   stopped_switch TERM 143
@@ -780,6 +814,7 @@ drill_repairs() {
   assert_version "$OLD" 0.0.9
   sh /mnt/install.sh --rollback
   assert_version 0.0.9 "$OLD"
+  assert_healthy 0.0.9
   log "older recorded release OK"
 
   log "step 19: a release repaired after a failed install is a rollback target"
@@ -844,6 +879,17 @@ drill_paths() {
     "$HOME/.config/systemd/user/sangria.service" ||
     fail "service unit path was not normalized"
   log "trailing slash OK"
+
+  log "step 23a: a healthy daemon of another version fails verification"
+  expect_failure env SANGRIA_VERSION="$BROKEN" SANGRIA_TARBALL=/mnt/old.tar.gz sh /mnt/install.sh
+  cat /tmp/expected-failure.log
+  grep -Fq "as healthy version $BROKEN" /tmp/expected-failure.log ||
+    fail "missing version mismatch diagnostic"
+  grep -Fq "automatically reverted to $OLD (healthy)" /tmp/expected-failure.log ||
+    fail "version mismatch did not revert"
+  assert_version "$OLD" "$VERSION"
+  assert_file "$VERSIONS/.failed-$BROKEN"
+  log "version mismatch OK"
 
   log "step 24: purge removes what a killed installer left behind"
   start_installer "$HOME/interrupt.log" "$HOME/interrupt.log" \
