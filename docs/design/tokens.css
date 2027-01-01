@@ -75,7 +75,6 @@
   --size-control-sm: 1.75rem;  /* 28px: icon buttons */
   --size-row: 3.5rem;          /* 56px: list row with two lines */
   --size-row-sm: 2.5rem;       /* 40px: list row with one line */
-  --size-fab: 3rem;            /* 48px */
   --size-header: 2.75rem;      /* 44px, excluding the safe-area inset */
   --size-icon: 1rem;           /* 16px: default icon */
   --size-icon-sm: 0.875rem;    /* 14px: icon inside a text line */
@@ -98,7 +97,6 @@
   /* Layers */
   --z-card-action: 1;
   --z-header: 10;
-  --z-fab: 20;
   --z-menu: 30;
   --z-dialog: 40;
   --z-toast: 50;

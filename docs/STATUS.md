@@ -119,7 +119,7 @@
 | DMN-6 | Optional-key `config.toml`, clear error on invalid/unknown key | T-10 | AT-1 (`config_tests`) | verified (AT-1) |
 | DMN-7 | `sangria version` and `sangria doctor` | T-29 | AT-1, AT-13, T-29/T-67 | verified (AT-1, AT-13) |
 | DMN-8 | Serve static web app + API on same port with SPA fallback | T-22, T-29 | AT-2, AT-9, T-62 | verified (AT-2, AT-9) |
-| ADD-1 | Always-visible Add download control (FAB / header / `N`) | T-43, T-47 | AT-2, AT-5, mock E2E | verified (AT-2, AT-5) |
+| ADD-1 | Always-visible Add download control (header / `N`) | T-43, T-47, WP-UI | AT-2, AT-5, mock E2E | verified (AT-2, AT-5) |
 | ADD-2 | Identical client/server link validation (HTTP/HTTPS/FTP/SFTP/magnet) | T-07, T-11, T-41, T-47 | AT-1 (70+5 fixtures), AT-5, AT-9 | verified (AT-1, AT-5, AT-9) |
 | ADD-3 | Clipboard prefill on open, silent ignore, Paste fallback | T-47 | AT-6 (`e2e/mock/add.spec.ts`) | verified (AT-6) |
 | ADD-4 | Batch paste up to 50 links, invalid lines listed without blocking | T-11, T-19, T-47, T-48 | AT-1, AT-5, mock E2E | verified (AT-1, AT-5) |
@@ -134,7 +134,7 @@
 | DL-2 | Card fields for active, finished, and failed downloads | T-44 | AT-1, AT-2, T-68 | verified (AT-1, AT-2, T-68) |
 | DL-3 | Exact 6 statuses (Queued, Preparing, Downloading, Paused, Completed, Failed) | T-13, T-16, T-44 | AT-1, AT-2, MT-6 | verified (AT-1, AT-2) + manual (MT-6) |
 | DL-4 | >=1/s SSE progress updates, non-decreasing, smooth bar, 2s polling fallback | T-16, T-25, T-41, T-44 | AT-1, AT-2 | verified (AT-1, AT-2) |
-| DL-5 | Animated gradient bar + sheen, static paused, success state, tabular nums, reduced motion | T-44 | AT-1, T-52, T-68 | verified (AT-1, T-52, T-68) |
+| DL-5 | Flat single-colour bar, muted when paused or failed, none when queued, success state, tabular nums, reduced motion | T-44, WP-UI | AT-1, T-52, T-68 | verified (AT-1, T-52, T-68) |
 | DL-6 | Per-download Pause, Resume, Retry, Remove with delete-files default | T-17, T-44, T-46 | AT-3, AT-4, AT-8 | verified (AT-3, AT-4, AT-8) |
 | DL-7 | Bulk Pause all, Resume all, Clear finished (never deletes files) | T-17, T-45 | AT-1, mock E2E | verified (AT-1, mock) |
 | DL-8 | Filter tabs (All, Active, Completed, Failed) with counts + search | T-23, T-45 | AT-1, mock E2E | verified (AT-1, mock) |

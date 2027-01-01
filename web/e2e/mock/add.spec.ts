@@ -181,7 +181,7 @@ test.describe('add dialog with mock daemon', () => {
 
     const search = page.getByRole('searchbox', { name: 'Search downloads' });
     await expect(search).toBeVisible();
-    await expect(page.locator('.fab')).toBeHidden();
+    await expect(page.locator('.app-header__add')).toBeVisible();
 
     await search.focus();
     await page.keyboard.press('n');
@@ -383,10 +383,11 @@ test.describe('add dialog with mock daemon', () => {
 
     await page.setViewportSize({ width: 360, height: 800 });
     await page.goto(`${baseUrl}/`);
-    const fab = page.locator('.fab');
-    await expect(fab).toBeVisible();
-    await expect(fab).toContainText('Add download');
-    await expect(fab).toHaveAttribute('aria-keyshortcuts', 'N');
+    const add = page.getByRole('button', { name: 'Add download' });
+    await expect(add).toBeVisible();
+    await expect(add).toHaveAttribute('aria-keyshortcuts', 'N');
+    await add.click();
+    await expect(page.getByRole('dialog')).toBeVisible();
 
     expect(errors).toEqual([]);
   });

@@ -714,8 +714,10 @@ describe('Locations route', () => {
     setupRoute([makeLocation({ id: 1, position: 0, is_default: true })]);
     render(Locations);
 
-    expect(screen.getByText(t('loc.onlyBody'))).toBeTruthy();
-    expect(screen.getByText(t('loc.onlyBody'))).toBeTruthy();
+    const notice = screen.getByText(t('loc.onlyBody')).closest('.notice');
+    expect(notice?.getAttribute('data-tone')).toBe('info');
+    expect(notice?.querySelector('.notice__detail')?.textContent).toBe(t('loc.onlyBody'));
+    expect(notice?.querySelector('.notice__title')).toBeNull();
     expect(button('Move up: Downloads').disabled).toBe(true);
     expect(button('Move down: Downloads').disabled).toBe(true);
 

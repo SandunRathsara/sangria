@@ -1,15 +1,13 @@
+<!-- The N key opens the add dialog on every route. The visible button is in AppHeader. -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { t } from '../lib/strings';
-  import Icon from './Icon.svelte';
 
   interface Props {
-    visible?: boolean;
     disabled?: boolean;
     onclick: () => void;
   }
 
-  let { visible = true, disabled = false, onclick }: Props = $props();
+  let { disabled = false, onclick }: Props = $props();
 
   function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
@@ -44,39 +42,3 @@
     return () => window.removeEventListener('keydown', handleKeydown);
   });
 </script>
-
-{#if visible}
-  <button class="fab" type="button" aria-keyshortcuts="N" {disabled} {onclick}>
-    <Icon name="plus" />
-    <span class="visually-hidden">{t('header.add')}</span>
-  </button>
-{/if}
-
-<style>
-  .fab {
-    position: fixed;
-    z-index: var(--z-fab);
-    right: calc(var(--space-4) + var(--safe-right));
-    bottom: calc(var(--space-4) + var(--safe-bottom));
-    display: grid;
-    place-items: center;
-    width: var(--size-fab);
-    height: var(--size-fab);
-    border-radius: 50%;
-    background: var(--color-accent);
-    color: var(--color-on-accent);
-  }
-  .fab:active {
-    background: var(--color-accent-active);
-  }
-  .fab:disabled {
-    background: var(--color-surface-3);
-    color: var(--color-text-2);
-    cursor: not-allowed;
-  }
-  @media (min-width: 640px) {
-    .fab {
-      display: none;
-    }
-  }
-</style>

@@ -40,11 +40,15 @@
   .filter-tabs {
     display: flex;
     gap: var(--space-5);
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .filter-tabs__tab {
     display: inline-flex;
     align-items: center;
     gap: var(--space-1);
+    flex: none;
+    min-width: var(--size-control);
     min-height: var(--size-control);
     border-bottom: 2px solid transparent;
     border-top: 2px solid transparent;
@@ -53,6 +57,9 @@
     color: var(--color-text-2);
     white-space: nowrap;
     transition: color var(--duration-fast) var(--ease-out);
+  }
+  .filter-tabs__tab:focus-visible {
+    outline-offset: -2px;
   }
   .filter-tabs__count {
     font-weight: var(--weight-regular);

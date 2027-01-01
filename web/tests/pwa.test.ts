@@ -16,7 +16,7 @@ import {
   type BeforeInstallPromptEvent,
 } from '../src/lib/pwa';
 import { settingsStore } from '../src/lib/stores/settings.svelte';
-import { buildPwa } from '../scripts/build-pwa.mjs';
+import { buildPwa, validateFontLicenses } from '../scripts/build-pwa.mjs';
 
 // Vitest resolves `svelte` to the server build under Node conditions. Use the
 // client build and initialise DOM operations so components can mount in jsdom.
@@ -296,6 +296,29 @@ function makeFetchEvent(request: FakeRequest): FakeFetchEvent {
   };
   return event;
 }
+
+describe('font_licences_ship_with_the_fonts', () => {
+  it('accepts the real licence files and rejects a missing one or an unknown font', () => {
+    const dist = fs.mkdtempSync(path.join(os.tmpdir(), 'sangria-fonts-'));
+    try {
+      const publicDir = path.resolve(import.meta.dirname, '..', 'public');
+      const fontDir = path.resolve(import.meta.dirname, '..', 'src', 'assets', 'fonts');
+      const fonts = fs.readdirSync(fontDir);
+      expect(fonts).toHaveLength(2);
+      fs.cpSync(path.join(publicDir, 'licenses'), path.join(dist, 'licenses'), { recursive: true });
+      fs.cpSync(fontDir, path.join(dist, 'assets'), { recursive: true });
+      expect(() => validateFontLicenses(dist)).not.toThrow();
+
+      fs.rmSync(path.join(dist, 'licenses', 'LICENSE-Inter.txt'));
+      expect(() => validateFontLicenses(dist)).toThrow(/LICENSE-Inter\.txt/);
+
+      fs.writeFileSync(path.join(dist, 'assets', 'another.woff2'), '');
+      expect(() => validateFontLicenses(dist)).toThrow(/another\.woff2/);
+    } finally {
+      fs.rmSync(dist, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('sw_never_intercepts_api_and_handles_cache_strategies', () => {
   it('never calls respondWith for /api requests', () => {

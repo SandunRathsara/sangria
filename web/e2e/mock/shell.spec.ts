@@ -147,7 +147,7 @@ test.describe('app shell with mock daemon', () => {
     await page.goto(`${baseUrl}/`);
     await waitForConnected(page);
 
-    await expect(page.locator('.app-header__add')).toBeHidden();
+    await expect(page.locator('.app-header__add')).toBeVisible();
     await expect(page.locator('.app-header__brand')).toBeVisible();
     await expect(page.locator('.header-stats__speed')).toBeVisible();
 

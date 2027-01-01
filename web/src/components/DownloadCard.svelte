@@ -304,7 +304,7 @@
       {/if}
     </div>
     {#if download.status === 'failed' && view.reason !== null}
-      <p class="download-card__reason" title={view.reason}>{view.reason}</p>
+      <p class="download-card__reason">{view.reason}</p>
     {/if}
   </div>
   <div class="download-card__actions" data-busy={busyAction !== null ? 'true' : undefined}>
@@ -454,10 +454,12 @@
     grid-area: 1 / 2;
     min-width: 0;
   }
+  /* Above the text, below the buttons, which come later at the same level */
   .download-card__link::after {
     content: '';
     position: absolute;
     inset: 0;
+    z-index: var(--z-card-action);
   }
   .download-card__link:focus-visible {
     outline: none;
@@ -572,27 +574,14 @@
     .download-card__main {
       grid-area: 1 / 2;
       display: grid;
-      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
       min-width: 0;
     }
     .download-card__link {
-      grid-area: 1 / 1 / auto / -1;
+      grid-area: 1 / 1;
     }
     .download-card__meta {
       grid-area: 2 / 1;
-    }
-    .download-card__reason {
-      grid-area: 2 / 2;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .download-card__reason::before {
-      content: '·';
-      display: inline-block;
-      width: var(--space-4);
-      text-align: center;
-      color: var(--color-text-3);
     }
     .download-card__figures {
       grid-area: 1 / 3;
@@ -621,6 +610,34 @@
       grid-area: 1 / 4;
       margin: 0;
       width: calc(2 * var(--size-control-sm));
+    }
+
+    /* A failed row has a line of its own for the reason, which may wrap */
+    .download-card[data-status='failed'] {
+      padding-top: var(--space-2);
+      padding-bottom: var(--space-2);
+    }
+    .download-card[data-status='failed'] .download-card__main {
+      display: contents;
+    }
+    .download-card[data-status='failed'] .download-card__link {
+      grid-area: 1 / 2;
+    }
+    .download-card[data-status='failed'] .download-card__meta {
+      grid-area: 2 / 2;
+    }
+    .download-card[data-status='failed'] .download-card__reason {
+      grid-area: 3 / 2 / auto / 4;
+    }
+    .download-card[data-status='failed'] > .glyph {
+      grid-row: 1 / span 2;
+    }
+    .download-card[data-status='failed'] .download-card__figures {
+      grid-area: 1 / 3 / span 2;
+      align-items: center;
+    }
+    .download-card[data-status='failed'] > .download-card__actions {
+      grid-area: 1 / 4 / span 2;
     }
 
     /* Finished rows fit on one line */
@@ -666,6 +683,20 @@
     }
     .download-card[data-status='completed'] .download-card__time {
       grid-column: 4;
+    }
+  }
+
+  /* Medium list (tablet, or beside the detail panel): figures on two lines, so
+     that the name and the status line keep their room */
+  @container downloads (min-width: 680px) and (max-width: 899.98px) {
+    .download-card__figures {
+      grid-template-columns: 5.5rem 10rem;
+    }
+    .download-card__figures > .download-card__speed {
+      grid-area: 2 / 1;
+    }
+    .download-card__figures > .download-card__eta {
+      grid-area: 2 / 2;
     }
   }
 

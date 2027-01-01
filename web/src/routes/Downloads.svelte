@@ -471,7 +471,6 @@
       body={t('empty.body', { host: hostName })}
       actionLabel={t('header.add')}
       actionIcon="plus"
-      actionClass="empty-state__add"
       onaction={onAddClick}
     />
   {:else}

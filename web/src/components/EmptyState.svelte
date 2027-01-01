@@ -10,7 +10,6 @@
     onaction?: () => void;
     actionVariant?: 'primary' | 'secondary';
     actionIcon?: string;
-    actionClass?: string;
   }
 
   let {
@@ -21,7 +20,6 @@
     onaction,
     actionVariant = 'secondary',
     actionIcon,
-    actionClass = '',
   }: Props = $props();
 </script>
 
@@ -32,7 +30,7 @@
     <p class="empty-state__body">{body}</p>
   {/if}
   {#if actionLabel}
-    <Button variant={actionVariant} icon={actionIcon} class={actionClass} onclick={onaction}>
+    <Button variant={actionVariant} icon={actionIcon} onclick={onaction}>
       {actionLabel}
     </Button>
   {/if}
@@ -64,10 +62,5 @@
   }
   .empty-state :global(.button) {
     margin-top: var(--space-4);
-  }
-  @media (max-width: 639.98px) {
-    .empty-state :global(.empty-state__add) {
-      display: none;
-    }
   }
 </style>

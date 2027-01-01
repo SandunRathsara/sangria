@@ -381,7 +381,6 @@
           actionLabel={t('header.add')}
           actionVariant="primary"
           actionIcon="plus"
-          actionClass="empty-state__add"
           onaction={() => (actionMessage = 'EmptyState: Add download')}
         />
         <EmptyState

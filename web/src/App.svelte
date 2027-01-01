@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import AddButton from './components/AddButton.svelte';
+  import AddShortcut from './components/AddShortcut.svelte';
   import AddDialog from './components/AddDialog.svelte';
   import AppHeader from './components/AppHeader.svelte';
   import ConnectionBanner from './components/ConnectionBanner.svelte';
@@ -253,11 +253,7 @@
     {:else}
       {@render listContent('main-content', null)}
     {/if}
-    <AddButton
-      visible={route.name === 'downloads'}
-      disabled={connectionStore.isStale}
-      onclick={handleAddClick}
-    />
+    <AddShortcut disabled={connectionStore.isStale} onclick={handleAddClick} />
   </div>
   <AddDialog
     open={addDialogOpen}
@@ -280,7 +276,6 @@
   }
   .page--list {
     padding-top: 0;
-    padding-bottom: calc(var(--size-fab) + var(--space-10) + var(--safe-bottom));
   }
   .page--reading,
   .page--detail {
@@ -298,7 +293,6 @@
   @media (min-width: 640px) {
     .page--list {
       padding-top: var(--space-2);
-      padding-bottom: calc(var(--space-8) + var(--safe-bottom));
     }
   }
   @media (max-width: 1099.98px) {

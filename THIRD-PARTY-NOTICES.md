@@ -22,7 +22,8 @@ versions; see each upstream project for the full licence text.
 - **Licence:** SIL Open Font License 1.1 (OFL-1.1)
 - **Homepage:** https://rsms.me/inter/
 - **Use:** Interface font, bundled as a woff2 file in the web app.
-- **Licence text:** `web/src/assets/fonts/LICENSE-Inter.txt`
+- **Licence text:** `web/public/licenses/LICENSE-Inter.txt`, shipped as
+  `licenses/LICENSE-Inter.txt` in the web app
 
 ### JetBrains Mono
 
@@ -31,7 +32,8 @@ versions; see each upstream project for the full licence text.
 - **Licence:** SIL Open Font License 1.1 (OFL-1.1)
 - **Homepage:** https://www.jetbrains.com/lp/mono/
 - **Use:** Font for links and paths, bundled as a woff2 file in the web app.
-- **Licence text:** `web/src/assets/fonts/LICENSE-JetBrainsMono.txt`
+- **Licence text:** `web/public/licenses/LICENSE-JetBrains-Mono.txt`,
+  shipped as `licenses/LICENSE-JetBrains-Mono.txt` in the web app
 
 ### aria2
 

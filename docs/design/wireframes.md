@@ -2,7 +2,8 @@
 
 Low-fidelity layout of every screen, for readers without image support. They show which regions a screen has and where
 they are. Look, sizes and wording: [design-spec.md](design-spec.md), which wins if the two disagree. Screen 1 is drawn for
-the current design. The other drawings keep the boxes, the two-line header figures and some texts of the first version.
+the current design. The other drawings keep the boxes, some texts and, on mobile, the
+floating add button of the first version. That button is now in the header on every screen.
 
 **Legend**
 
@@ -25,8 +26,8 @@ Home screen with all statuses. Rows in one divided list; history is grouped by d
 
 ```text
 ┌──────────────────────────────────────────────┐
-│ [S] Sangria ①  25.7 MiB/s · 3 downloading ②  │
-│                                         [⚙]③ │
+│ [S] Sangria ①     25.7 MiB/s ②               │
+│                3 downloading      [+]④  [⚙]③ │
 ├──────────────────────────────────────────────┤
 │ [⌕ Search             ⑤]                [⋮]⑥ │
 │ *All 12*  Active 6  Completed 5  Failed 1 ⑦  │
@@ -55,7 +56,6 @@ Home screen with all statuses. Rows in one divided list; history is grouped by d
 │ ██████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░ │
 │ (H) ubuntu-26.04-desktop…                [x] │
 │     ✓ 5.9 GiB · Disk images · 11:42          │
-│                                       ( + )④ │
 └──────────────────────────────────────────────┘
 ```
 
@@ -92,7 +92,7 @@ Home screen with all statuses. Rows in one divided list; history is grouped by d
 | 1 | Logo and name, link to `/` | AppHeader | UX-1 |
 | 2 | Total speed and running downloads | AppHeader | DL-10 |
 | 3 | Settings | AppHeader, IconButton | PWA-4 |
-| 4 | Add download: floating on mobile, in the header on desktop, key `N` | AddButton | ADD-1, UX-3 |
+| 4 | Add download: in the header, icon only on mobile, key `N` | AppHeader, AddShortcut | ADD-1, UX-3 |
 | 5 | Search by name | SearchField | DL-8 |
 | 6 | List actions menu | BulkActionsMenu | DL-7 |
 | 7 | Filters with counts | FilterTabs | DL-8 |
@@ -185,7 +185,7 @@ No toolbar while there is nothing to filter.
 |---|---|---|---|
 | 1 | Explanation | EmptyState | UX-6 |
 | 2 | Button, from 640px only | EmptyState, Button | UX-6 |
-| 3 | Add download | AddButton | ADD-1 |
+| 3 | Add download | AppHeader, EmptyState | ADD-1 |
 
 ## 4. No results
 
@@ -292,7 +292,7 @@ Banner under the header. The last known list stays, dimmed (shown with `~`), bar
 | 1 | Replaces speed and count: “Offline” or “Engine down” | AppHeader | DL-11 |
 | 2 | Banner. Engine restarting: “Download engine restarting”. aria2 missing: “Download engine not available” | ConnectionBanner | DL-11, DMN-3 |
 | 3 | Dimmed last known list; search, filters and details still work | `.stale` wrapper, DownloadCard | DL-11, PWA-2 |
-| 4 | Disabled | AddButton | DL-11 |
+| 4 | Disabled | AppHeader | DL-11 |
 |  | No known list: empty state “Cannot reach Sangria” instead of 3 | EmptyState | PWA-2 |
 
 ## 6. Download detail — `/downloads/:id`
@@ -997,7 +997,7 @@ Shows how a disabled notification switch and the install steps look. Other brows
 
 ## 16. Toasts and update prompt
 
-Above the floating button on mobile, bottom right on desktop. The list behind is as in 1.
+At the bottom on mobile, bottom right on desktop. The list behind is as in 1.
 
 **Mobile (below 640px)**
 

@@ -253,7 +253,9 @@ test.describe('downloads list with mock daemon', () => {
     await expect(page.locator('.empty-state__body')).toHaveText(
       'Paste a link to save a file to homeserver.',
     );
-    await expect(page.locator('.empty-state__add')).toBeVisible();
+    await expect(
+      page.locator('.empty-state').getByRole('button', { name: 'Add download' }),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });

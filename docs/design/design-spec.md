@@ -133,7 +133,7 @@ Spacing is a 4px base: `--space-1` 4, `-2` 8, `-3` 12, `-4` 16, `-5` 20, `-6` 24
 | `--radius-lg` | 8 | List containers, menus, toasts |
 | `--radius-xl` | 10 | Dialogs |
 
-Only the add button on narrow screens and the switch are round.
+Only the switch is round.
 
 | Size token | px | On touch |
 |---|---|---|
@@ -142,7 +142,6 @@ Only the add button on narrow screens and the switch are round.
 | `--size-header` | 44 | 48 |
 | `--size-row` (row with two lines) | 56 | grows with its content |
 | `--size-row-sm` (finished row) | 40 | grows with its content |
-| `--size-fab` | 48 | 48 |
 
 Icons are 16 (14 inside a text line, 20 in empty states). Bars are 2 in lists and 4 in the detail view and torrent files.
 Widths: downloads list 1120, settings, locations and detail page 720, side panel 416, dialogs 560 / 416 / 720.
@@ -155,7 +154,6 @@ Only things that float have a shadow: `--shadow-2` for menus and toasts, `--shad
 |---|---|---|
 | `--z-card-action` | 1 | Buttons above the row's stretched link |
 | `--z-header` | 10 | Sticky header |
-| `--z-fab` | 20 | Floating add button |
 | `--z-menu` | 30 | Menus |
 | `--z-dialog` | 40 | Dialog and backdrop |
 | `--z-toast` | 50 | Toasts, update prompt, skip link |
@@ -179,8 +177,8 @@ Only things that float have a shadow: `--shadow-2` for menus and toasts, `--shad
 
 | Range | Name | Layout |
 |---|---|---|
-| 320–639 px | narrow | One column, 16px side padding, floating add button, dialogs are bottom sheets |
-| 640–1099 px | wide | Column of at most 1120px, add button in the header, dialogs are centred modals |
+| 320–639 px | narrow | One column, 16px side padding, dialogs are bottom sheets |
+| 640–1099 px | wide | Column of at most 1120px, dialogs are centred modals |
 | 1100 px and up | panel | As wide; an open download is a 416px side panel beside the list |
 
 Write `640px` and `1100px` (or `639.98px` and `1099.98px` for max-width) literally in media queries. Rows do not follow
@@ -236,13 +234,15 @@ A dialog has its own primary action; the page behind it does not count.
 
 ### 3.4 AppHeader
 - **Purpose:** identity, total speed, number of running downloads, the way to add and to settings (DL-10).
-- **Anatomy:** logo (20) + wordmark link to `/` · spacer · `header-stats` · `Button primary` "Add download" (from 640px) ·
+- **Anatomy:** logo (20) + wordmark link to `/` · spacer · `header-stats` · `Button primary` "Add download" ·
   settings `IconButton`. Height 44 plus the top safe area. Sticky, `bg`, bottom border.
+- **Narrow:** the figures are two lines of 12px text, and the add button shows only its icon (the label stays for screen
+  readers). On touch it is a 44px target that looks 32px. Everything fits from 320px.
 - **Page variant** (`app-header__inner--page`): back arrow + `h1`. Used by Settings, Locations and the detail page below
   1100px. The back arrow is a real link to the parent route, not `history.back()`: detail → `/`, Settings → `/`,
   Locations → `/settings`.
 
-| State | `header-stats` shows, on one line |
+| State | `header-stats` shows |
 |---|---|
 | running | `server.speed_bps` · `header.active` |
 | nothing downloading | `header.idle` |
@@ -263,7 +263,8 @@ menu button in one row. Hidden when there are no downloads at all.
 - `<div role="group" aria-label>` with `<button aria-pressed>`. Not `role="tab"`: the buttons filter one list, they do
   not switch panels. Each is a normal Tab stop.
 - The filter is kept in the URL as `?filter=active|completed|failed` with `replaceState`. Counts ignore the search text.
-  While loading, counts are empty strings.
+  While loading, counts are empty strings. If the
+  tabs do not fit, the row scrolls sideways; the page does not.
 
 ### 3.7 SearchField
 `<input type="search">` with a leading icon and a clear button that appears when there is text. Filters while typing,
@@ -282,10 +283,12 @@ The name is historical: it is a row.
 - **Anatomy:** kind glyph (16, `text-2`) · name link · meta line · failure reason · figures · actions · bar along the
   bottom edge.
 - **Wide list** (from 680px): 56 high, name on one line with ellipsis, figures in fixed right-aligned columns (percent,
-  bytes, speed, time left). Finished rows are 40 high with one line: name, status icon, size, location, time.
+  bytes, speed, time left). Below 900px of list width the figures take two lines: percent and bytes, then speed and time
+  left. Finished rows are 40 high with one line: name, status icon, size, location, time.
 - **Narrow list:** name (2 lines, then ellipsis) and actions, then status and speed, then percent, bytes and time left.
-- **The whole row is the link.** `.download-card__link::after` covers it; the buttons sit above at `--z-card-action`. Do
-  not add a click handler to the `<li>`.
+- **Failure reason:** always on a line of its own, full width, and it wraps. It is never cut off.
+- **The whole row is the link.** `.download-card__link::after` covers it, including the text; the buttons sit above at
+  `--z-card-action`. Do not add a click handler to the `<li>`.
 - **Actions** are hidden until hover or focus within the row on `(hover: hover) and (pointer: fine)`, and always visible
   otherwise. Their space is always reserved.
 
@@ -297,7 +300,7 @@ The name is historical: it is a row.
 | `downloading`, size unknown | status · location | wine indeterminate | `progress.bytesUnknown`, speed, `size.unknown` | Pause, Remove |
 | `paused` | status · location | muted | percent, bytes | Resume, Remove |
 | `completed` | status icon, size · location · finish time | none; green for 2.4 s after completing live | none | Remove |
-| `failed` | status · location · finish time, then the reason | muted at the point of failure; none if no bytes were received | percent, bytes | Retry, Remove |
+| `failed` | status · location · finish time; the reason on the next line | muted at the point of failure; none if no bytes were received | percent, bytes | Retry, Remove |
 
 - Time left is `progress.stalled` when `speed_bps` is 0, and `progress.etaUnknown` when speed is above 0 but
   `eta_seconds` is null.
@@ -309,7 +312,7 @@ The name is historical: it is a row.
 - **ARIA:** `<li>`; glyph has `role="img"` with the kind name; button labels contain the download's name.
 
 ### 3.10 DownloadCardSkeleton
-Four rows with a glyph and two lines, shown from app start until the first `state`. After 3 s without a connection,
+Eight rows with a glyph and two lines, shown from app start until the first `state`. After 3 s without a connection,
 replaced by the "never connected" empty state.
 
 ### 3.11 StatusLabel
@@ -365,7 +368,7 @@ Failure: `toast.copyFailed`.
 
 ### 3.15 FileList
 One `<li>` per file, divided by hairlines: directory part in `text-2`, file name in `text`, size at the right, 4px bar
-and percent below. No bar while the download is queued. Finished file: green bar and `detail.fileDone`. If every path
+and percent below. No bars while the download is queued, also not for finished files. Finished file: green bar and `detail.fileDone`. If every path
 starts with the same folder, leave that folder out. Render 200 rows, then more as the user scrolls.
 
 ### 3.16 DetailRows
@@ -376,11 +379,11 @@ Inline message: icon, optional title, optional detail. No box and no tinted back
 `danger` colour the icon only. `danger` has `role="alert"`; the others have no role. Never closable: it goes away when
 its cause does.
 
-### 3.18 AddButton
-A round 48px button with a plus icon (right 16, bottom 16 plus safe area) below 640px; a primary Button in the header
-from 640px. No shadow. Both open AddDialog and have the name `header.add`; the round one carries
-`aria-keyshortcuts="N"`. The key `N` works when no input has focus, no dialog is open and no modifier is held. The round
-button is shown only on `/`.
+### 3.18 Add download and AddShortcut
+The add button is part of AppHeader at every width. There is no floating button: it would cover the actions of the rows
+below it. The header is sticky, so the button is always visible on `/`. It has the name `header.add` and
+`aria-keyshortcuts="N"`. `AddShortcut` renders nothing; it handles the key `N` on every route, when no input has focus,
+no dialog is open and no modifier is held.
 
 ### 3.19 Dialog
 - **Purpose:** the frame for AddDialog, FolderBrowser, LocationForm. Props `title`, `onback?`, `onclose`, `size`.
@@ -528,7 +531,7 @@ Popup under its button, right-aligned, at least 192 wide; opens upwards if there
 BulkActionsMenu items: Pause all (disabled if nothing is queued, preparing or downloading), Resume all (disabled if nothing is paused), separator, Clear finished (disabled if nothing is finished; opens a confirmation).
 
 ### 3.30 Toast, ToastRegion
-Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`. Position: above the add button on narrow; bottom right, 384 wide, from 640px.
+Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`. Position: bottom, full width on narrow; bottom right, 384 wide, from 640px.
 - Newest at the bottom, at most 3; a fourth removes the oldest. Visible 5 s, `danger` 10 s; the timer stops while hovered or focused and while the page is hidden.
 - Several downloads finishing within 1 s: one toast each, up to the limit.
 - No completion toast for the download whose detail view is open.
@@ -551,7 +554,7 @@ Plain icon (20, `text-3`), title (16/600), at most one sentence, at most one sec
 
 | Variant | Icon | Strings | Button |
 |---|---|---|---|
-| no downloads | `loc-download` | `empty.title`, `empty.body` | Add download (secondary, because the header has the primary one), from 640px only |
+| no downloads | `loc-download` | `empty.title`, `empty.body` | Add download (secondary, because the header has the primary one) |
 | search | `no-results` | `empty.searchTitle` | `empty.searchAction` |
 | Active | `loc-download` | `empty.activeTitle` | `empty.showAll` |
 | Completed | `completed` | `empty.completedTitle` | `empty.showAll` |
@@ -701,7 +704,7 @@ With `prefers-reduced-motion: reduce`:
 
 | Route | Screen | Narrow (< 640) | Wide (640–1099) | Panel (≥ 1100) |
 |---|---|---|---|---|
-| `/` | Downloads | Header; search + menu; tabs; groups; round add button | Header with add button; tabs, search, menu in one row; column 1120 | Same as wide, centred |
+| `/` | Downloads | Header; search + menu; tabs; groups | Header; tabs, search, menu in one row; column 1120 | Same as wide, centred |
 | `/?add=1` | Downloads + AddDialog | Bottom sheet | Modal 560 | Modal 560 |
 | `/share?title=&text=&url=` | Downloads + AddDialog, filled from the share | Bottom sheet | Modal 560 | Modal 560 |
 | `/downloads/:id` | Download detail | Page with back arrow, no add button | Page, column 720 | List + panel 416, both centred as a pair |
@@ -710,7 +713,7 @@ With `prefers-reduced-motion: reduce`:
 | anything else | Redirect to `/` | | | |
 
 - Side padding is 16px plus the safe-area insets; 24px in the split view.
-- The page bottom keeps room free on narrow so the add button never covers the last row.
+- Nothing floats over the list except toasts and menus, so every row action can always be tapped.
 - `document.title`: `header.settings`, `loc.title`, the download's name, or `app.name`; with running downloads `app.titleActive` on `/`.
 - **History beyond the snapshot.** `state` holds the 200 newest finished downloads. After the first render, load the rest with `GET /api/downloads?before_id=` in pages of 200 while idle, so that search covers everything. The Completed and Failed counts do not wait for this: they come from `server.completed_total` and `server.failed_total` (api-contract §2.5), and the All count is those two plus the unfinished downloads in the list.
 - **Long lists.** Render the first 60 finished rows, then 60 more whenever a sentinel comes within 600px of the viewport. `content-visibility: auto` on the row does the rest (DL-13).
@@ -720,7 +723,7 @@ With `prefers-reduced-motion: reduce`:
 ## 7. Flows
 
 ### 7.1 Add one link
-1. Press Add download (header button, round button or `N`). The dialog opens at once; reading the clipboard starts in the same click.
+1. Press Add download (header button or `N`). The dialog opens at once; reading the clipboard starts in the same click.
 2. The field is empty or prefilled (7.2). The user types or pastes a link; Show preview becomes active.
 3. Show preview → step 2 with a PreviewCard in `probing`.
 4. `probe` event with `ready` → size, name and host appear; the default location is selected.
@@ -807,7 +810,7 @@ With `prefers-reduced-motion: reduce`:
 
 | Key | Text | Where |
 |---|---|---|
-| `header.add` | Add download | Header button and floating button |
+| `header.add` | Add download | Header button and empty state |
 | `header.addShortcut` | Add download (N) | title attribute of the header button |
 | `header.settings` | Settings | aria-label of the gear button; settings page title |
 | `header.speedLabel` | Total download speed | aria-label of the speed figure |
@@ -1290,6 +1293,7 @@ Dates and times use `Intl.DateTimeFormat(undefined, …)`: the device decides 12
 6. **`--color-text-3` is not for text.** It is below 4.5:1. Use `text-2`.
 7. **Do not nest the row's buttons inside its link.** See 3.9.
 8. **Fonts are self-hosted.** The CSP has `font-src 'self'`. Never load a font or icon from another origin.
+   The licence text of each font ships in `web/public/licenses/`; the build fails without it.
 9. **Keep `docs/design/tokens.css` and `web/src/tokens.css` identical.** A unit test fails when they differ.
 10. **Out of scope** (requirements §2.2), even if a similar app has it: speed limits, queue or schedule controls, login, torrent file upload, choosing files in a torrent, sending a file to the browsing device.
 11. **Manifest:** `background_color` and `theme_color` are `#111113`.

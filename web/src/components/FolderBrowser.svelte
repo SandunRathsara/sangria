@@ -661,6 +661,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    min-width: var(--size-control);
     min-height: var(--size-control);
     padding: 0 var(--space-2);
     border-radius: var(--radius-sm);

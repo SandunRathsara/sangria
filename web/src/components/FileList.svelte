@@ -71,14 +71,14 @@
         (file.total_bytes > 0 && file.completed_bytes >= file.total_bytes) ||
         downloadStatus === 'completed';
       let barState: BarState | null;
-      if (finished) {
+      if (downloadStatus === 'queued') {
+        barState = null;
+      } else if (finished) {
         barState = 'completed';
       } else if (downloadStatus === 'paused') {
         barState = 'paused';
       } else if (downloadStatus === 'failed') {
         barState = 'failed';
-      } else if (downloadStatus === 'queued') {
-        barState = null;
       } else if (downloadStatus === 'preparing') {
         barState = 'preparing';
       } else {
