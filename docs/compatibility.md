@@ -388,9 +388,10 @@ A failed download or probe carries an embedded `DownloadError` object
 ## `config.toml`
 
 Path: `${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is
-optional; unknown keys or invalid values stop the daemon with a message naming
-the key. Only TOML syntax errors include a line number (plus column and byte
-offset). A leading `~/` in path values expands to the home directory.
+optional. By default, unknown keys, unknown sections and invalid values stop
+the daemon with a message naming the key. Only TOML syntax errors include a
+line number, column and byte offset. A leading `~/` in path values expands
+to the home directory.
 
 | Key | Type | Default |
 |---|---|---|
@@ -419,12 +420,23 @@ Daemon environment overrides: `SANGRIA_CONFIG` (config file path),
 and `SANGRIA_PORT` (overrides `server.port`; must differ from
 `aria2.rpc_port`).
 
+During a downgrade, `--allow-unknown-config` or the exact environment value
+`SANGRIA_ALLOW_UNKNOWN_CONFIG=1` tells the daemon to skip unknown top-level
+sections and keys, including unknown keys within known sections. Each skipped
+name produces a warning on stderr without its value. Other environment values
+(including `true`) do not enable this behavior. Syntax errors, wrong types,
+out-of-range values and invalid aria2 options still fail.
+
 ## On-disk state schema `schema: 1`
 
 State lives in `<data>/` (default `$XDG_DATA_HOME/sangria/data`, otherwise
 `~/.local/share/sangria/data`), directory mode `0700`, files mode `0600`.
-Every state file has top-level `"schema": 1`. A higher schema number is
-treated as unreadable.
+Every state file has top-level `"schema": 1`. Readers ignore additive JSON
+fields at the top level and inside array items and nested objects such as
+download errors. Older writers may drop ignored fields on the next save.
+Invalid JSON, missing required fields and unsupported schemas (including
+`0` and `2`) cause the file to be renamed to `<file>.corrupt.<timestamp_ms>`
+and the store to return its empty default.
 
 - `downloads.json`:
   `{ "schema": 1, "next_id": number, "downloads": [StoredDownload] }`.
@@ -452,14 +464,19 @@ treated as unreadable.
   `0` when all checks pass; exit `1` when any check fails or config cannot
   load.
 
-An unrecognized command prints `usage: sangria <serve|version|doctor>` to
-stderr and exits `2`.
+The downgrade flag is accepted as `sangria --allow-unknown-config`,
+`sangria serve --allow-unknown-config` or `sangria doctor --allow-unknown-config`.
+An unknown command, unknown flag or extra argument prints
+`usage: sangria <serve|version|doctor> [--allow-unknown-config]` to stderr
+and exits `2`. Version commands accept no additional arguments.
 
 ## Installer (`install.sh`)
 
 Flags:
 
 - `-h`, `--help`: print usage and exit `0`.
+- `--rollback` restores the previous installed version without downloading
+  an archive. Combining it with `--uninstall` or `--purge` exits `1`.
 - `--uninstall`: remove service, Sangria's own `tailscale serve` entry,
   program files, and symlink; keep configuration, state, and downloads.
 - `--purge`: must be combined with `--uninstall`; also removes configuration
@@ -479,11 +496,58 @@ Environment variables:
 | `SANGRIA_NO_TAILSCALE` | `1` skips `tailscale serve` publish/cleanup |
 | `SANGRIA_NO_SERVICE` | `1` installs files only; skips service setup/removal |
 
+The installer records the previous eligible version in
+`$DATA_ROOT/.previous-version` before atomically replacing `$DATA_ROOT/current`.
+Here `DATA_ROOT` is `${XDG_DATA_HOME:-$HOME/.local/share}/sangria`.
+For service installs and rollbacks the installer creates
+`versions/.failed-<version>` before switching and clears it after a
+successful restart and health check. Both the saved choice and fallback
+search exclude marked versions. A marked version becomes eligible again in
+either of these cases:
+
+- An explicit installation with service checks enabled passes its health
+  check.
+- It is the current version when a switch to another version begins, and
+  `/api/health` reports `"ok":true` with that exact version. This covers a
+  release the user repaired and restarted outside the installer.
+
+A health check passes only when `/api/health` reports `"ok":true` and the
+version being started. `SANGRIA_VERSION` and archive filenames must
+therefore match the version built into the daemon.
+
+If startup or the 30-second health check fails during an upgrade, the
+installer restores the previous eligible version when available, restarts
+it, rechecks health and exits `1`. SIGHUP, SIGINT and SIGTERM during an
+unverified switch trigger the same recovery with exit `129`, `130` and `143`
+respectively. If the switch stops before `current` changes, the installer
+restores the earlier record and leaves no new marker. SIGKILL cannot be
+trapped. When retrying a marked version already selected by `current`, the
+installer uses the recorded eligible version for recovery.
+
+Reinstalling the current version when it is not marked never selects an
+older release. If interrupted, it stays selected and unmarked. If it fails
+its health check, it stays selected and is marked failed, and `--rollback`
+returns to an earlier release.
+
+Manual rollback prefers the recorded version, then the highest eligible
+installed version below the current version, then the highest other
+eligible version. Fallback compares major, minor and patch numerically,
+placing prereleases below the matching stable release. With no candidate
+it exits `1` without changing `current`. If the rollback fails its health
+check, the selected version stays active and is marked failed. Run
+`--rollback` again to return to the previous healthy release. Interrupting
+a rollback does not mark a target that was eligible when it began.
+
+`SANGRIA_NO_SERVICE=1` skips restarts and health checks and leaves failure
+markers unchanged. Neither installation nor rollback restores old state
+or configuration files.
+
 Installer exit codes: `0` on success or `--help`; `1` on validation,
-download, checksum, service, or Tailscale publish failure; `130` when
-interrupted by SIGINT; `143` when terminated by SIGTERM. The installer refuses
-to run as root (`exit 1`). During `--uninstall`, `SANGRIA_NO_SERVICE=1` skips
-service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
+download, checksum, service, or Tailscale publish failure; `129` on SIGHUP;
+`130` when interrupted by SIGINT; `143` when terminated by SIGTERM. The
+installer refuses to run as root (`exit 1`). During `--uninstall`,
+`SANGRIA_NO_SERVICE=1` skips service removal and `SANGRIA_NO_TAILSCALE=1`
+skips `tailscale serve` cleanup.
 
 ## Compatibility gates
 
@@ -504,4 +568,10 @@ service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
 - `web/tests/contracts.test.ts` validates the snapshot against the TypeScript
   web contract types, enums, HTTP error pairs, SSE events, and existing
   fixtures, and runs the same additive-only and enum validator negative tests.
-- CI commands: `./scripts/check.sh daemon` and `./scripts/check.sh web`.
+- `daemon/store_tests.blood` loads the v0.1.0 and v0.2.0 release fixtures
+  in memory and checks schema compatibility and quarantine behavior.
+- `scripts/test-installer.sh` exercises upgrade, failed-release exclusion
+  and repair, HUP and TERM recovery, retry after KILL, manual rollback and
+  purge with live loopback health checks. Independent drill groups run in
+  parallel offline containers.
+- Run `./scripts/check.sh all` for the daemon, web and installer gates.

@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "next_id": 4,
+  "downloads": [
+    {
+      "schema": 1,
+      "id": 1,
+      "kind": "http",
+      "source": "http://127.0.0.1:33415/guide.pdf",
+      "name": "guide.pdf",
+      "dir": "/home/fixture/Downloads",
+      "path": "/home/fixture/Downloads/guide.pdf",
+      "location_id": 1,
+      "location_name": "Downloads",
+      "status": "completed",
+      "total_bytes": 65536,
+      "completed_bytes": 65536,
+      "file_count": 1,
+      "error": null,
+      "added_at_ms": 1798794302352,
+      "started_at_ms": null,
+      "finished_at_ms": 1798794303343,
+      "gid": null,
+      "average_speed_bps": 0
+    },
+    {
+      "schema": 1,
+      "id": 2,
+      "kind": "http",
+      "source": "http://127.0.0.1:33415/missing.zip",
+      "name": "missing.zip",
+      "dir": "/home/fixture/Downloads",
+      "path": null,
+      "location_id": 1,
+      "location_name": "Downloads",
+      "status": "failed",
+      "total_bytes": null,
+      "completed_bytes": 0,
+      "file_count": 1,
+      "error": {
+        "code": "not_found",
+        "message": "Resource not found",
+        "aria2_code": 3
+      },
+      "added_at_ms": 1798794304367,
+      "started_at_ms": null,
+      "finished_at_ms": 1798794305345,
+      "gid": null,
+      "average_speed_bps": 0
+    },
+    {
+      "schema": 1,
+      "id": 3,
+      "kind": "http",
+      "source": "http://127.0.0.1:33415/movie.mp4",
+      "name": "movie.mp4",
+      "dir": "/home/fixture/Media",
+      "path": "/home/fixture/Media/movie.mp4",
+      "location_id": 2,
+      "location_name": "Media",
+      "status": "paused",
+      "total_bytes": 8388608,
+      "completed_bytes": 655360,
+      "file_count": 1,
+      "error": null,
+      "added_at_ms": 1798794306380,
+      "started_at_ms": 1798794307347,
+      "finished_at_ms": null,
+      "gid": "e59edc704b62b001",
+      "average_speed_bps": 0
+    }
+  ]
+}

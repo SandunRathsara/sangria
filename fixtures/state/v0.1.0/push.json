@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "subscriptions": [
+    {
+      "endpoint": "https://fcm.googleapis.com/fcm/send/fixture-token-v010",
+      "p256dh": "BOBTAAi1iP6L-Qh5sR0d6t8ToFpi1RcLbHLzzQWvNLK540nkDqR925YHDm65o3JBbkktaxfe_84KwptuncYK5xQ",
+      "auth": "VIEyi7PcPJFgsywgKhQMjA",
+      "added_at_ms": 1798794295753
+    }
+  ]
+}

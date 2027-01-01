@@ -28,8 +28,8 @@ priv fn config_error_message(text: str, home_dir: str) -> str {
     }
 }
 
-priv fn load_error_message() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let res: Result<Config, SangriaError> = try load_config()
+priv fn load_error_message() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let res: Result<Config, SangriaError> = try load_config(false)
     match res {
         .Err(e) => e.message,
         .Ok(_) => "",
@@ -46,9 +46,9 @@ priv fn has_str(v: Vec<str>, want: str) -> bool {
 }
 
 test "defaults_when_file_missing" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/home/sam")
-        let cfg: Config = load_config()?
+        let cfg: Config = load_config(false)?
         assert cfg.server_port == 7264u16
         assert cfg.server_allowed_hosts.len() == 0u64
         assert cfg.aria2_path == "aria2c"
@@ -74,7 +74,7 @@ test "defaults_when_file_missing" {
 }
 
 test "parses_all_supported_keys_and_expands_tilde" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/home/sam")
         std.sys.Env.Test.set("SANGRIA_CONFIG", "/cfg/config.toml")
         std.sys.Env.Test.set("SANGRIA_DATA_DIR", "/data")
@@ -99,7 +99,7 @@ test "parses_all_supported_keys_and_expands_tilde" {
         lines.push("contact = \"mailto:sam@example.test\"")
         let text: str = std.text.join(lines, "\n")
         write_config_file("/cfg/config.toml", text)?
-        let cfg: Config = load_config()?
+        let cfg: Config = load_config(false)?
         assert cfg.server_port == 8080u16
         assert cfg.server_allowed_hosts.len() == 2u64
         assert has_str(cfg.server_allowed_hosts, "a.example")
@@ -456,11 +456,11 @@ test "extra_options_reject_misspelled_and_unlisted_keys" {
 }
 
 test "env_overrides_and_xdg_paths" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/home/sam")
         std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg/cfg")
         std.sys.Env.Test.set("XDG_DATA_HOME", "/xdg/data")
-        let cfg: Config = load_config()?
+        let cfg: Config = load_config(false)?
         assert cfg.config_path == "/xdg/cfg/sangria/config.toml"
         assert cfg.data_dir == "/xdg/data/sangria/data"
         assert cfg.web_dir == "./web"
@@ -469,14 +469,14 @@ test "env_overrides_and_xdg_paths" {
         assert probe_exists
     }
 
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/home/sam")
         std.sys.Env.Test.set("SANGRIA_CONFIG", "/custom/cfg.toml")
         std.sys.Env.Test.set("SANGRIA_DATA_DIR", "~/mydata")
         std.sys.Env.Test.set("SANGRIA_WEB_DIR", "~/myweb")
         std.sys.Env.Test.set("SANGRIA_PORT", "9090")
         write_config_file("/custom/cfg.toml", "[torrent]\nseed_minutes = 12\n")?
-        let cfg: Config = load_config()?
+        let cfg: Config = load_config(false)?
         assert cfg.config_path == "/custom/cfg.toml"
         assert cfg.data_dir == "/home/sam/mydata"
         assert cfg.web_dir == "/home/sam/myweb"
@@ -487,7 +487,7 @@ test "env_overrides_and_xdg_paths" {
         assert probe_exists
     }
 
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
         std.sys.Env.Test.set("HOME", "/home/sam")
         std.sys.Env.Test.set("SANGRIA_DATA_DIR", "/data")
         std.sys.Env.Test.set("SANGRIA_PORT", "notaport")
@@ -500,7 +500,7 @@ test "env_overrides_and_xdg_paths" {
         let high_text: str = load_error_message()
         assert high_text.contains("SANGRIA_PORT")
         std.sys.Env.Test.set("SANGRIA_PORT", "")
-        let cfg: Config = load_config()?
+        let cfg: Config = load_config(false)?
         assert cfg.server_port == 7264u16
         let probe_exists: bool = std.sys.Fs.exists("/data/probe")?
         assert probe_exists
@@ -568,4 +568,50 @@ test "push_allowed_hosts_are_parsed_normalized_and_validated" {
     assert not_array.contains("push.allowed_hosts")
     let not_str: str = config_error_message("[push]\nallowed_hosts = [1]\n", "/home/sam")
     assert not_str.contains("push.allowed_hosts[1]")
+}
+
+test "unknown config opt-in warns only about names and keeps known settings" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/home/sam")
+        std.sys.Env.Test.set("SANGRIA_CONFIG", "/cfg/config.toml")
+        write_config_file(
+            "/cfg/config.toml",
+            "[future]\ntoken = \"hidden-value\"\n[server]\nextra = \"other-secret\"\nport = 8081\n",
+        )?
+        for value in ["true", "0", " 1"] {
+            std.sys.Env.Test.set("SANGRIA_ALLOW_UNKNOWN_CONFIG", value)
+            assert load_error_message().contains("future")
+        }
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert load_config(true)?.server_port == 8081u16
+        let warnings: str = std.sys.Stdio.Capture.stderr_text()?
+        assert warnings.contains("warning")
+        assert warnings.contains("future")
+        assert warnings.contains("server.extra")
+        assert !warnings.contains("hidden-value")
+        assert !warnings.contains("other-secret")
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.set("SANGRIA_ALLOW_UNKNOWN_CONFIG", "1")
+        assert load_config(false)?.server_port == 8081u16
+        assert std.sys.Stdio.Capture.stderr_text()? == warnings
+    }
+}
+
+test "unknown config opt-in preserves syntax type range and option validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("HOME", "/home/sam")
+        std.sys.Env.Test.set("SANGRIA_CONFIG", "/cfg/config.toml")
+        std.sys.Env.Test.set("SANGRIA_ALLOW_UNKNOWN_CONFIG", "1")
+        for text in [
+            "[future",
+            "[server]\nextra = true\nport = 0",
+            "[push]\nextra = false\nenabled = 1",
+            "[downloads]\nhistory_limit = 99",
+            "[aria2]\nextra_options = [\"rpc-secret=hidden\"]",
+            "[torrent]\nseed_minutes = -1",
+        ] {
+            write_config_file("/cfg/config.toml", text)?
+            assert load_error_message().contains("invalid config")
+        }
+    }
 }
