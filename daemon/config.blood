@@ -74,6 +74,111 @@ priv fn string_array(dotted: str, value: toml.Value) -> Vec<str> fails { Sangria
     }
 }
 
+priv fn extra_option_error(reason: str) -> SangriaError {
+    config_error("invalid config value for aria2.extra_options: $reason")
+}
+
+priv fn has_control_chars(text: str) -> bool {
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = text.byte(i)
+        if b < 32u8 || b == 127u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+priv fn valid_option_key(key: str) -> bool {
+    if key.is_empty() {
+        return false
+    }
+    let n: u64 = key.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = key.byte(i)
+        let letter: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        let digit: bool = b >= 48u8 && b <= 57u8
+        if !letter && !digit && b != 45u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn forbidden_option_reason(key: str) -> Option<str> {
+    if key == "enable-rpc" {
+        return .Some("managed by Sangria")
+    }
+    if key.starts_with("rpc-") {
+        return .Some("RPC options are managed by Sangria")
+    }
+    if key.starts_with("on-download-") || key.starts_with("on-bt-") {
+        return .Some("hook options are not allowed")
+    }
+    if key == "dir"
+        || key == "save-session"
+        || key == "save-session-interval"
+        || key == "input-file"
+        || key == "stop-with-process"
+        || key == "daemon"
+        || key == "conf-path"
+        || key == "console-log-level"
+        || key == "log-level"
+        || key == "follow-torrent"
+        || key == "continue"
+    {
+        return .Some("managed by Sangria")
+    }
+    .None
+}
+
+priv fn validate_extra_option(raw: str) -> str fails { SangriaError } {
+    if has_control_chars(raw) {
+        fail extra_option_error("option contains control characters")
+    }
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        fail extra_option_error("option must not be empty")
+    }
+    let eq: u64 = match try trimmed.find("=") {
+        .Ok(i) => i,
+        .Err(_) => {
+            fail extra_option_error("option '$trimmed' must be key=value")
+        },
+    }
+    if !trimmed.is_char_boundary(eq) {
+        fail extra_option_error("option '$trimmed' has an invalid key")
+    }
+    let key_raw: str = trimmed[0u64..eq].trim()
+    let value_raw: str = trimmed[eq + 1u64..].trim()
+    if key_raw.is_empty() {
+        fail extra_option_error("option '$trimmed' has an empty key")
+    }
+    if !valid_option_key(key_raw) {
+        fail extra_option_error("option has an invalid key '$key_raw'")
+    }
+    let key: str = std.text.ascii_lower_str(key_raw)
+    match forbidden_option_reason(key) {
+        .Some(reason) => {
+            fail extra_option_error("option '$key' is not allowed ($reason)")
+        },
+        .None => (),
+    }
+    "$key=$value_raw"
+}
+
+priv fn validate_extra_options(options: Vec<str>) -> Vec<str> fails { SangriaError } {
+    let out: Vec<str> = Vec.with_capacity<str>(options.len())
+    for option in options {
+        out.push(validate_extra_option(option)?)
+    }
+    out
+}
+
 priv fn apply_section(
     mut cfg: Config,
     section: str,
@@ -115,7 +220,8 @@ priv fn apply_section(
                 let n: i64 = int_in_range(dotted, entry.value, 1i64, 16i64, "1..16")?
                 cfg.aria2_connections_per_download = n.to_u64()
             } else if entry.key == "extra_options" {
-                cfg.aria2_extra_options = string_array(dotted, entry.value)?
+                let raw_options: Vec<str> = string_array(dotted, entry.value)?
+                cfg.aria2_extra_options = validate_extra_options(raw_options)?
             } else {
                 fail unknown_key(dotted)
             }

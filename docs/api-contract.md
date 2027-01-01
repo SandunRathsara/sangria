@@ -330,12 +330,22 @@ Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest are queued |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
-| `aria2.extra_options` | array of strings | `[]` | Extra `key=value` lines appended to the generated aria2 configuration |
+| `aria2.extra_options` | array of strings | `[]` | Validated extra `key=value` lines emitted before Sangria-managed aria2 directives |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+
+`aria2.extra_options` entries are validated strictly. Each entry is trimmed and must be
+`key=value` with a non-empty key made of ASCII letters, digits, and `-`; keys are normalized
+to lowercase. Empty entries, embedded `\n`, `\r`, NUL or other control bytes, missing `=`,
+and invalid keys fail with `bad_config` naming `aria2.extra_options` and the offending option.
+Keys managed by Sangria (`enable-rpc`, `rpc-*`, `dir`, `save-session`,
+`save-session-interval`, `input-file`, `stop-with-process`, `daemon`, `conf-path`,
+`console-log-level`, `log-level`, `follow-torrent`, `continue`) and hook keys
+(`on-download-*`, `on-bt-*`) are rejected. Validated options are written before
+Sangria's managed directives in `<data>/aria2.conf` so managed values always win.
 
 A leading `~/` in path values is expanded to the home directory. Environment overrides for development and tests: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`.
 

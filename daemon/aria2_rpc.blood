@@ -89,6 +89,12 @@ priv struct MulticallEnvelope {
     error: Option<RpcErrorBody> = .None,
 }
 
+@derive(std.Json)
+priv struct ValueMulticallEnvelope {
+    result: Option<Vec<std.json.Value>> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
 priv fn rpc_unavailable() -> SangriaError {
     sangria_error(
         503u16,
@@ -256,6 +262,21 @@ priv fn params_change_option(
     out.push(",")
     out.push(options_object_json(options))
     out.push("]")
+    out
+}
+
+priv fn params_change_option_verified(
+    secret: str,
+    gid: str,
+    options: Vec<Aria2Option>,
+) -> str {
+    let change_params: str = params_change_option(secret, gid, options)
+    let get_params: str = params_two(secret, gid)
+    let out: str = "[[{\"methodName\":\"aria2.changeOption\",\"params\":"
+    out.push(change_params)
+    out.push("},{\"methodName\":\"aria2.getOption\",\"params\":")
+    out.push(get_params)
+    out.push("}]]")
     out
 }
 
@@ -481,6 +502,79 @@ priv fn extract_multicall_jobs(
     map_jobs(dtos)
 }
 
+priv fn rpc_option_not_applied(key: str) -> SangriaError {
+    sangria_error(
+        503u16,
+        "engine_unavailable",
+        "Download engine did not apply option '$key'.",
+    )
+}
+
+priv fn find_option_value(map: std.json.Value, key: str) -> Option<str> {
+    match map {
+        .Object { keys, values } => {
+            let key_lower: str = std.text.ascii_lower_str(key)
+            let klen: u64 = keys.len()
+            let vlen: u64 = values.len()
+            let count: u64 = if klen < vlen { klen } else { vlen }
+            loop (i: u64 = 0u64) {
+                if i >= count {
+                    break .None
+                }
+                let name: str = keys.get(i)
+                if std.text.ascii_lower_str(name) == key_lower {
+                    match values.get(i) {
+                        .Str { value } => break .Some(value.clone()),
+                        _ => break .None,
+                    }
+                }
+                continue(i + 1u64)
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn verify_option_changes(
+    requested: Vec<Aria2Option>,
+    actual_map: std.json.Value,
+) -> Result<(), SangriaError> {
+    for option in requested {
+        let key_lower: str = std.text.ascii_lower_str(option.key)
+        match find_option_value(actual_map, key_lower) {
+            .Some(actual) => {
+                if actual != option.value {
+                    return .Err(rpc_option_not_applied(key_lower))
+                }
+            },
+            .None => return .Err(rpc_option_not_applied(key_lower)),
+        }
+    }
+    .Ok(())
+}
+
+priv fn subcall_result(
+    entry: std.json.Value,
+    secret: str,
+) -> Result<std.json.Value, SangriaError> {
+    match entry {
+        .List { items } => {
+            if items.len() != 1u64 {
+                return .Err(rpc_bad_response())
+            }
+            .Ok(items.get(0u64).clone())
+        },
+        .Object { .. } => {
+            let encoded: str = std.json.encode(entry.clone())
+            let err_body: RpcErrorBody = std.json.decode<RpcErrorBody>(encoded) catch {
+                std.json.Bad { .. } => return .Err(rpc_bad_response()),
+            }
+            .Err(rpc_error(err_body.code, err_body.message, secret))
+        },
+        _ => .Err(rpc_bad_response()),
+    }
+}
+
 priv fn read_secret(secret_box: std.sync.Shared<std.sync.Mutex<str>>) -> str {
     std.sync.Shared.with_mutex<str, str>(
         secret_box,
@@ -598,8 +692,35 @@ pub layer Aria2.Rpc(
 
     fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError } {
         let secret: str = read_secret(secret_box)
-        let params: str = params_change_option(secret, gid, options)
-        let _ = rpc_call_string(rpc_port, "aria2.changeOption", params, secret)?
+        let params: str = params_change_option_verified(secret, gid, options)
+        let body: str = rpc_post(rpc_port, "system.multicall", params)?
+        let env: ValueMulticallEnvelope = decode_json<ValueMulticallEnvelope>(body)?
+        let entries: Vec<std.json.Value> = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(v), .None) => v,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        if entries.len() != 2u64 {
+            fail rpc_bad_response()
+        }
+        let change_entry: std.json.Value = match entries.get_cloned(0u64) {
+            .Some(v) => v,
+            .None => fail rpc_bad_response(),
+        }
+        let option_entry: std.json.Value = match entries.get_cloned(1u64) {
+            .Some(v) => v,
+            .None => fail rpc_bad_response(),
+        }
+        let change_result: std.json.Value = subcall_result(change_entry, secret)?
+        let changed_ok: bool = match change_result {
+            .Str { value } => value == "OK",
+            _ => false,
+        }
+        if !changed_ok {
+            fail rpc_bad_response()
+        }
+        let option_map: std.json.Value = subcall_result(option_entry, secret)?
+        verify_option_changes(options, option_map)?
     }
 
     fn version() -> str fails { SangriaError } {

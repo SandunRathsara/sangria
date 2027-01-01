@@ -12,6 +12,8 @@ pub struct FakeAria2State {
     pub jobs: Vec<Aria2Job>,
     pub calls: Vec<str>,
     pub last_options: Vec<Aria2Option>,
+    pub last_change_options: Vec<Aria2Option>,
+    pub ignored_change_options: Vec<str>,
     pub session_saved_count: u64,
     pub shutdown_count: u64,
 }
@@ -24,6 +26,8 @@ pub fn fake_aria2_new() -> std.sync.Shared<std.sync.Mutex<FakeAria2State>> {
         jobs: Vec.new<Aria2Job>(),
         calls: Vec.new<str>(),
         last_options: Vec.new<Aria2Option>(),
+        last_change_options: Vec.new<Aria2Option>(),
+        ignored_change_options: Vec.new<str>(),
         session_saved_count: 0u64,
         shutdown_count: 0u64,
     })
@@ -385,6 +389,23 @@ priv fn fake_change_option_locked(
         return .Err(fake_unavailable_error())
     }
     st.calls.push("change_option")
+    st.last_change_options = options.clone()
+    let ignored: Option<str> = .None
+    for opt in options.clone() {
+        let key_lower: str = std.text.ascii_lower_str(opt.key)
+        for ig in st.ignored_change_options {
+            if std.text.ascii_lower_str(ig) == key_lower {
+                ignored = .Some(key_lower.clone())
+            }
+        }
+    }
+    if ignored is .Some(bad_key) {
+        return .Err(sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine did not apply option '$bad_key'.",
+        ))
+    }
     let dir_opt: Option<str> = fake_option_value(options, "dir")
     let found: bool = false
     for job in mut st.jobs {
@@ -594,6 +615,18 @@ pub fn fake_aria2_set_version(
         state,
         |mut st: FakeAria2State| {
             st.version = ver.clone()
+        },
+    )
+}
+
+pub fn fake_aria2_set_ignored_change_options(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    keys: Vec<str>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            st.ignored_change_options = keys.clone()
         },
     )
 }

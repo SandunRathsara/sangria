@@ -369,20 +369,91 @@ test "renders_aria2_conf_with_and_without_session_and_extra_options" {
     let without: str = render_aria2_config(cfg, "/downloads", secret, false)
     let expected_without: str =
         expected_aria2_conf(7265u16, secret, 4u64, 6u64, 12u64, false)
-    let expected_without_extra: str = expected_without
-    expected_without_extra.push("max-tries=5\n")
-    expected_without_extra.push("user-agent=Sangria/1.0\n")
+    let expected_without_extra: str = "max-tries=5\nuser-agent=Sangria/1.0\n"
+    expected_without_extra.push(expected_without)
     assert without == expected_without_extra
     assert !has_line(without, "input-file=/data/aria2.session")
 
     let with: str = render_aria2_config(cfg, "/downloads", secret, true)
     let expected_with: str =
         expected_aria2_conf(7265u16, secret, 4u64, 6u64, 12u64, true)
-    let expected_with_extra: str = expected_with
-    expected_with_extra.push("max-tries=5\n")
-    expected_with_extra.push("user-agent=Sangria/1.0\n")
+    let expected_with_extra: str = "max-tries=5\nuser-agent=Sangria/1.0\n"
+    expected_with_extra.push(expected_with)
     assert with == expected_with_extra
     assert has_line(with, "input-file=/data/aria2.session")
+}
+
+test "extra_options_render_before_sangria_managed_directives" {
+    let cfg: Config = test_config()
+    cfg.aria2_extra_options = [
+        "max-tries=5",
+        "retry-wait=10",
+        "rpc-secret=attacker",
+        "dir=/attacker",
+    ]
+    let secret: str = "good-secret"
+    let out: str = render_aria2_config(cfg, "/downloads", secret, false)
+    assert out.starts_with("max-tries=5\nretry-wait=10\n")
+    let extra_pos: u64 = match try out.find("max-tries=5") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    let managed_pos: u64 = match try out.find("enable-rpc=true") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    assert extra_pos < managed_pos
+    let secret_pos: u64 = match try out.find("rpc-secret=$secret") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    let dir_pos: u64 = match try out.find("dir=/downloads") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    assert extra_pos < secret_pos
+    assert extra_pos < dir_pos
+    assert secret_pos > 0u64
+    assert dir_pos > 0u64
+}
+
+test "stderr_warning_helpers_extract_unknown_options_and_sanitize" {
+    let esc_bytes: Vec<u8> = Vec.new<u8>()
+    esc_bytes.push(27u8)
+    let esc: str = std.text.from_utf8_lossy(esc_bytes.view_of())
+    let raw: str = "01/01 12:00:00 [$esc[1;33mWARN$esc[0m] Unknown option: bogus=1\n"
+    raw.push("01/01 12:00:01 [NOTICE] IPv4 RPC: listening on TCP port 6800\n")
+    raw.push("Specify at least one URL.\n")
+    let warnings: Vec<str> = aria2_stderr_warning_lines(raw)
+    assert warnings.len() == 1u64
+    match warnings.get_view(0u64) {
+        .Some(line) => {
+            assert line.contains("WARN")
+            assert line.contains("Unknown option: bogus=1")
+            assert !line.contains(esc)
+        },
+        .None => assert false,
+    }
+    let (more, seen): (Vec<str>, u64) = aria2_new_stderr_warnings(raw, 0u64)
+    assert more.len() == 1u64
+    assert seen == 4u64
+    let (none, seen2): (Vec<str>, u64) = aria2_new_stderr_warnings(raw, seen)
+    assert none.is_empty()
+    assert seen2 == 4u64
+}
+
+test "stderr_log_path_and_option_rejection_lines" {
+    assert aria2_stderr_log_path("/data/aria2.conf") == "/data/aria2.log"
+    assert aria2_stderr_log_path("aria2.conf") == "aria2.log"
+    assert aria2_log_path("/data") == "/data/aria2.log"
+    let cli: str = "aria2c: unrecognized option '--bogus=1'\nUsage: aria2c ...\n"
+    let warnings: Vec<str> = aria2_stderr_warning_lines(cli)
+    assert warnings.len() == 1u64
+    let bad_value: str =
+        "Exception: errorCode=28 processing option --max-tries\n"
+    assert aria2_stderr_warning_lines(bad_value).len() == 1u64
+    let benign: str = "Specify at least one URL.\nUsage: aria2c [OPTIONS]\n"
+    assert aria2_stderr_warning_lines(benign).is_empty()
 }
 
 test "version_check_accepts_1_36_plus_and_rejects_older_or_malformed" {
@@ -689,6 +760,39 @@ test "spawn_not_found_becomes_unavailable_and_retries_after_30s" {
             let running: EngineInfo = Supervisor.tick(60000u64)
             assert running.state == "running"
             assert running.version == .Some("1.37.0")
+        }
+    }
+}
+
+test "supervisor_surfaces_aria2_stderr_warnings_once" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            std.sys.write_text(
+                "/data/aria2.log",
+                "01/01 12:00:00 [WARN] Unknown option: bogus=1\n",
+            )?
+            assert Supervisor.tick(100u64).state == "running"
+            let first_text: str = std.sys.Stdio.Capture.stderr_text()?
+            assert first_text.contains("sangria: aria2 warning:")
+            assert first_text.contains("Unknown option: bogus=1")
+            assert Supervisor.tick(200u64).state == "running"
+            let second_text: str = std.sys.Stdio.Capture.stderr_text()?
+            assert second_text == first_text
         }
     }
 }

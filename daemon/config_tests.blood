@@ -229,6 +229,119 @@ test "rejects_out_of_range_and_wrong_type_values" {
     }
 }
 
+test "valid_extra_options_are_normalized_and_allowed" {
+    let text: str =
+        "[aria2]\nextra_options = [\"max-tries=5\", \"retry-wait=10\", \" Max-Tries = 7 \"]\n"
+    let cfg: Config = parse_config_toml(text, "/home/sam")?
+    assert cfg.aria2_extra_options.len() == 3u64
+    assert has_str(cfg.aria2_extra_options, "max-tries=5")
+    assert has_str(cfg.aria2_extra_options, "retry-wait=10")
+    assert has_str(cfg.aria2_extra_options, "max-tries=7")
+}
+
+test "extra_options_reject_injection_empty_malformed_and_bad_keys" {
+    let newline_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tries=5\\nenable-rpc=true\"]\n",
+        "/home/sam",
+    )
+    assert newline_msg.contains("aria2.extra_options")
+    assert newline_msg.contains("control")
+
+    let cr_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tries=5\\rretry-wait=1\"]\n",
+        "/home/sam",
+    )
+    assert cr_msg.contains("aria2.extra_options")
+    assert cr_msg.contains("control")
+
+    let tab_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tries=5\\tretry-wait=1\"]\n",
+        "/home/sam",
+    )
+    assert tab_msg.contains("aria2.extra_options")
+    assert tab_msg.contains("control")
+
+    let nul_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tries=5\\u0000retry-wait=1\"]\n",
+        "/home/sam",
+    )
+    assert nul_msg.contains("aria2.extra_options")
+    assert nul_msg.contains("control")
+
+    let empty_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"\"]\n",
+        "/home/sam",
+    )
+    assert empty_msg.contains("aria2.extra_options")
+    assert empty_msg.contains("empty")
+
+    let blank_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"   \"]\n",
+        "/home/sam",
+    )
+    assert blank_msg.contains("aria2.extra_options")
+    assert blank_msg.contains("empty")
+
+    let no_eq_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tries\"]\n",
+        "/home/sam",
+    )
+    assert no_eq_msg.contains("aria2.extra_options")
+    assert no_eq_msg.contains("max-tries")
+    assert no_eq_msg.contains("key=value")
+
+    let empty_key_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"=5\"]\n",
+        "/home/sam",
+    )
+    assert empty_key_msg.contains("aria2.extra_options")
+    assert empty_key_msg.contains("empty key")
+
+    let bad_key_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"bad_key=1\"]\n",
+        "/home/sam",
+    )
+    assert bad_key_msg.contains("aria2.extra_options")
+    assert bad_key_msg.contains("bad_key")
+
+    let space_key_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"bad key=1\"]\n",
+        "/home/sam",
+    )
+    assert space_key_msg.contains("aria2.extra_options")
+    assert space_key_msg.contains("bad key")
+}
+
+test "extra_options_reject_managed_rpc_and_hook_keys_case_insensitively" {
+    let blocked: Vec<str> = [
+        "enable-rpc=true",
+        "RPC-Secret=evil",
+        "rpc-listen-port=1234",
+        "rpc-listen-all=true",
+        "rpc-allow-origin-all=true",
+        "rpc-save-upload-metadata=false",
+        "dir=/tmp/evil",
+        "save-session=/tmp/s",
+        "save-session-interval=1",
+        "input-file=/tmp/s",
+        "stop-with-process=1",
+        "daemon=true",
+        "conf-path=/tmp/conf",
+        "console-log-level=debug",
+        "log-level=debug",
+        "follow-torrent=true",
+        "continue=false",
+        "on-download-complete=/bin/evil",
+        "on-bt-download-complete=/bin/evil",
+    ]
+    for option in blocked {
+        let text: str = "[aria2]\nextra_options = [\"$option\"]\n"
+        let msg: str = config_error_message(text, "/home/sam")
+        assert msg.contains("aria2.extra_options")
+        assert msg.contains("not allowed")
+    }
+}
+
 test "env_overrides_and_xdg_paths" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
         std.sys.Env.Test.set("HOME", "/home/sam")

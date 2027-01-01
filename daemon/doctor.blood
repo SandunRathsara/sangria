@@ -113,6 +113,132 @@ priv fn doctor_run_cmd(prog: str, args: Vec<str>) -> Result<std.sys.Output, str>
     .Ok(out)
 }
 
+priv fn doctor_run_cmd_timeout(
+    prog: str,
+    args: Vec<str>,
+    timeout_ns: u64,
+) -> Result<std.sys.Output, str> needs { std.sys.Process } {
+    let cmd: std.sys.Command = std.sys.command(prog)
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    if timeout_ns > 0u64 {
+        std.sys.timeout(mut cmd, timeout_ns)
+    }
+    let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+        err => return .Err("$err"),
+    }
+    .Ok(out)
+}
+
+priv fn doctor_truncate(text: str, max_bytes: u64) -> str {
+    if text.len() <= max_bytes {
+        return text.clone()
+    }
+    let cut: u64 = max_bytes
+    while cut > 0u64 && !text.is_char_boundary(cut) {
+        cut = cut - 1u64
+    }
+    if cut == 0u64 {
+        return "..."
+    }
+    "${text[0u64..cut]}..."
+}
+
+priv fn doctor_check_aria2_options(cfg: Config) -> DoctorCheck needs { std.sys.Process } {
+    if cfg.aria2_extra_options.is_empty() {
+        return DoctorCheck {
+            name: "aria2_options",
+            ok: true,
+            detail: "no extra options configured",
+        }
+    }
+    let args: Vec<str> = Vec.new<str>()
+    args.push("--no-conf=true")
+    for opt in cfg.aria2_extra_options {
+        args.push("--$opt")
+    }
+    match doctor_run_cmd_timeout(cfg.aria2_path, args, 3_000_000_000u64) {
+        .Err(msg) => DoctorCheck {
+            name: "aria2_options",
+            ok: false,
+            detail: "could not run aria2c option check ($msg)",
+        },
+        .Ok(out) => {
+            let combined: str = "${out.stdout}\n${out.stderr}"
+            let warnings: Vec<str> = aria2_stderr_warning_lines(combined)
+            if warnings.is_empty() {
+                DoctorCheck {
+                    name: "aria2_options",
+                    ok: true,
+                    detail: "extra options accepted by aria2c",
+                }
+            } else {
+                let first: str = match warnings.get_view(0u64) {
+                    .Some(line) => line.to_owned(),
+                    .None => "aria2c reported a warning",
+                }
+                DoctorCheck {
+                    name: "aria2_options",
+                    ok: false,
+                    detail: "aria2c reported: ${doctor_truncate(first, 160u64)}",
+                }
+            }
+        },
+    }
+}
+
+priv fn doctor_check_aria2_log(cfg: Config) -> DoctorCheck needs { std.sys.Fs } {
+    let path: str = aria2_log_path(cfg.data_dir)
+    let exists: bool = std.sys.Fs.exists(path) catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists {
+        return DoctorCheck {
+            name: "aria2_log",
+            ok: true,
+            detail: "no aria2 log yet",
+        }
+    }
+    let read_failed: bool = false
+    let text: str = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => {
+            read_failed = true
+            ""
+        },
+        std.Malformed { .. } => {
+            read_failed = true
+            ""
+        },
+    }
+    if read_failed {
+        return DoctorCheck {
+            name: "aria2_log",
+            ok: false,
+            detail: "cannot read $path",
+        }
+    }
+    let warnings: Vec<str> = aria2_stderr_warning_lines(text)
+    if warnings.is_empty() {
+        DoctorCheck {
+            name: "aria2_log",
+            ok: true,
+            detail: "no warnings in $path",
+        }
+    } else {
+        let count: u64 = warnings.len()
+        let first: str = match warnings.get_view(0u64) {
+            .Some(line) => line.to_owned(),
+            .None => "aria2c reported a warning",
+        }
+        DoctorCheck {
+            name: "aria2_log",
+            ok: false,
+            detail: "$count warning(s) in aria2 log: ${doctor_truncate(first, 160u64)}",
+        }
+    }
+}
+
 priv fn doctor_check_aria2(cfg: Config) -> DoctorCheck needs { std.sys.Process } {
     let args: Vec<str> = Vec.new<str>()
     args.push("--version")
@@ -327,6 +453,8 @@ priv fn doctor_check_tailscale_serve(port: u16) -> DoctorCheck needs { std.sys.P
 pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
     let checks: Vec<DoctorCheck> = Vec.new<DoctorCheck>()
     checks.push(doctor_check_aria2(cfg))
+    checks.push(doctor_check_aria2_options(cfg))
+    checks.push(doctor_check_aria2_log(cfg))
     checks.push(doctor_check_dir("data_dir", cfg.data_dir))
     checks.push(doctor_check_dir("default_dir", cfg.downloads_default_dir))
     checks.push(doctor_check_port(cfg.server_port))
