@@ -277,16 +277,24 @@ priv fn push_subscriptions_snapshot(
     )
 }
 
+// One line per dropped message, with a fixed category and the number of requests
+// sent. Never the endpoint, a key or an error detail.
+priv fn push_log_failure(category: str, attempts: u64) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(
+        "sangria push: delivery failed category=$category attempts=$attempts",
+    )
+}
+
 priv fn push_enqueue(
     job_sink: std.sync.Sink<PushJob>,
     job: PushJob,
-) {
+) needs { std.sys.Stdio } {
     let result: Result<(), std.sync.SendError<PushJob>> =
         job_sink.try_send(job.clone())
     match result {
         .Ok(()) => (),
-        .Err(.Full { .. }) => (),
-        .Err(.Closed { .. }) => (),
+        .Err(.Full { .. }) => push_log_failure("queue_full", 0u64),
+        .Err(.Closed { .. }) => push_log_failure("queue_closed", 0u64),
     }
 }
 
@@ -295,7 +303,7 @@ priv fn push_enqueue(
 pub layer Push.Live(
     state: std.sync.Shared<std.sync.Mutex<PushState>>,
     move sink: std.sync.Sink<PushJob>,
-): Push needs { Store } {
+): Push needs { Store, std.sys.Stdio } {
     let job_sink: std.sync.Sink<PushJob> = push_hold_sink(move sink)
     defer push_release_sink(move job_sink)
 
@@ -319,7 +327,7 @@ pub layer Push.Live(
         let subs: Vec<StoredPushSubscription> = match added {
             .Some(v) => v,
             .None => fail sangria_error(
-                400u16,
+                422u16,
                 "bad_subscription",
                 "Too many push subscriptions. Turn off notifications on another device first.",
             ),
@@ -555,9 +563,7 @@ pub fn push_deliver_job(
     let allowed: Result<(), SangriaError> =
         try push_validate_endpoint(job.endpoint, material.allowed_hosts)
     if allowed is .Err(_) {
-        std.sys.Stdio.eprintln(
-            "sangria push: delivery failed category=endpoint_not_allowed attempts=0",
-        )
+        push_log_failure("endpoint_not_allowed", 0u64)
         return false
     }
 
@@ -566,10 +572,8 @@ pub fn push_deliver_job(
         try push_encrypt_for_subscription(job.p256dh, job.auth, plain.view_of())
     let encrypted: Vec<u8> = match encrypted_res {
         .Ok(v) => v,
-        .Err(err) => {
-            std.sys.Stdio.eprintln(
-                "sangria push: encryption failed (${err.code})",
-            )
+        .Err(_) => {
+            push_log_failure("encryption_failed", 0u64)
             return false
         },
     }
@@ -582,10 +586,8 @@ pub fn push_deliver_job(
     )
     let auth_header: str = match auth_res {
         .Ok(v) => v,
-        .Err(err) => {
-            std.sys.Stdio.eprintln(
-                "sangria push: signing failed (${err.code})",
-            )
+        .Err(_) => {
+            push_log_failure("signing_failed", 0u64)
             return false
         },
     }
@@ -600,10 +602,8 @@ pub fn push_deliver_job(
             )
         let req: http.ClientRequest = match request_res {
             .Ok(r) => r,
-            .Err(err) => {
-                std.sys.Stdio.eprintln(
-                    "sangria push: request build failed (${err.code})",
-                )
+            .Err(_) => {
+                push_log_failure("request_build_failed", attempt)
                 return false
             },
         }
@@ -624,9 +624,7 @@ pub fn push_deliver_job(
         let delay_ms: u64 = match delay_opt {
             .Some(ms) => ms,
             .None => {
-                std.sys.Stdio.eprintln(
-                    "sangria push: delivery failed category=${failure.category} attempts=$attempt",
-                )
+                push_log_failure(failure.category, attempt)
                 return false
             },
         }

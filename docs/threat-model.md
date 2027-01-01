@@ -100,8 +100,8 @@ allowlisted push service host and is stored with mode `0600` in
 outbound HTTPS. The VAPID private key lives in
 `<data>/vapid.json` (`0600`) and is never returned by the API; only the
 public key is exposed in `/api/state`. Push can be disabled with
-`push.enabled = false`, which suppresses key generation and all outbound
-push traffic. Blood's TLS and cryptography used on this outbound path are
+`push.enabled = false`, which suppresses VAPID key generation and loading and
+all outbound push traffic; stored subscription records are still read. Blood's TLS and cryptography used on this outbound path are
 pre-alpha and not independently audited (`SEC-12`).
 
 #### SSRF controls
@@ -186,7 +186,10 @@ TLS connections to one host of each built-in allowlist rule.
   are not padded, so size reveals the approximate length of a download name.
 
 To remove this risk, set `enabled = false` under `[push]` in `config.toml` and
-restart the service. Sangria then loads no push keys and sends no push traffic.
+restart the service. Sangria then neither creates nor loads the VAPID key and
+sends no push traffic. It still reads the subscription records in `push.json`
+at startup, so they are kept and can be removed with
+`POST /api/push/unsubscribe`, but nothing is delivered to them.
 
 ## 2. Protected Assets
 
@@ -222,7 +225,7 @@ The P-256 VAPID private key is generated on first enablement and persisted
 in `<data>/vapid.json` with mode `0600` inside the `0700` data directory.
 Only the base64url public key is returned in the server info; private key
 material is never logged, included in error messages or exposed by a
-response. Push disabled mode does not generate or load keys.
+response. With `push.enabled = false` the key is neither generated nor loaded.
 
 ### Push subscription endpoints and keys
 
@@ -232,7 +235,10 @@ the API or included in errors. Subscriptions reported as gone (HTTP 404 or
 410) are pruned automatically, and a device can unsubscribe. Subscription
 count is capped at 50 (new devices are refused beyond that, so one client
 cannot evict another) and delivery runs in a background lane so push work
-cannot block API or download control.
+cannot block API or download control. The cost of refusing is that stale or
+unwanted entries can fill the list and keep new devices out. The operator
+recovers by removing them with `POST /api/push/unsubscribe`, or by stopping the
+daemon and pruning `push.json`; `docs/api-contract.md` §3.5 has the steps.
 
 ### Download and location state files
 

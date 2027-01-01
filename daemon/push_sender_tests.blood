@@ -219,7 +219,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                     t28_sub_req("http://push.example.test/ep"),
                     1000u64,
                 )
-                t28_expect_error(bad_url, 400u16, "bad_subscription")
+                t28_expect_error(bad_url, 422u16, "bad_subscription")
 
                 let bad_key_req: PushSubscribeRequest = PushSubscribeRequest {
                     endpoint: "https://push.example.test/ep",
@@ -230,7 +230,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                 }
                 let bad_keys: Result<(), SangriaError> =
                     try Push.subscribe(bad_key_req, 1000u64)
-                t28_expect_error(bad_keys, 400u16, "bad_subscription")
+                t28_expect_error(bad_keys, 422u16, "bad_subscription")
 
                 let ep1: str = "https://push.example.test/ep1"
                 Push.subscribe(t28_sub_req(ep1), 1000u64)?
@@ -258,7 +258,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                     t28_sub_req("https://push.example.test/ep-49"),
                     5000u64,
                 )
-                t28_expect_error(over, 400u16, "bad_subscription")
+                t28_expect_error(over, 422u16, "bad_subscription")
                 let capped: PushFile = Store.load_push()?
                 assert capped.subscriptions.len() == 50u64
                 assert t28_has_endpoint(capped, ep1)
@@ -694,7 +694,7 @@ test "push_subscribe_enforces_allowlist_and_key_sizes" {
                 for url in bad {
                     let res: Result<(), SangriaError> =
                         try Push.subscribe(t28_sub_req(url), 3u64)
-                    t28_expect_error(res, 400u16, "bad_subscription")
+                    t28_expect_error(res, 422u16, "bad_subscription")
                 }
                 let big: str = t28_p256dh()
                 big.push("AAAAAAAA")
@@ -705,7 +705,7 @@ test "push_subscribe_enforces_allowlist_and_key_sizes" {
                     },
                     4u64,
                 )
-                t28_expect_error(big_key, 400u16, "bad_subscription")
+                t28_expect_error(big_key, 422u16, "bad_subscription")
             }
             assert t28_state_len(state) == 2u64
         }
@@ -733,6 +733,141 @@ test "push_state_init_bounds_a_stored_file_to_50" {
             let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
             defer state.release_mutex()
             assert t28_state_len(state) == 50u64
+        }
+    }
+}
+
+test "push_full_stored_file_recovers_after_unsubscribe" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let stored: Vec<StoredPushSubscription> = Vec.new<StoredPushSubscription>()
+            for i in 0..50u64 {
+                stored.push(StoredPushSubscription {
+                    endpoint: "https://push.example.test/ep-${i}",
+                    p256dh: t28_p256dh(),
+                    auth: t28_auth(),
+                    added_at_ms: i,
+                })
+            }
+            Store.save_push(PushFile { schema: SCHEMA_VERSION, subscriptions: stored })?
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            let ch = std.sync.Channel.new<PushJob>(4u64)
+            defer std.sync.Channel.release(move ch)
+            let sink = ch.sink()
+            let fresh: str = "https://push.example.test/new"
+            let known: str = "https://push.example.test/ep-7"
+            provide { Push.Live(state, move sink) } {
+                let refused: Result<(), SangriaError> =
+                    try Push.subscribe(t28_sub_req(fresh), 1000u64)
+                t28_expect_error(refused, 422u16, "bad_subscription")
+                let unchanged: PushFile = Store.load_push()?
+                assert unchanged.subscriptions.len() == 50u64
+                assert !t28_has_endpoint(unchanged, fresh)
+
+                Push.subscribe(t28_sub_req(known), 2000u64)?
+                let refreshed: PushFile = Store.load_push()?
+                assert refreshed.subscriptions.len() == 50u64
+                match refreshed.subscriptions.get_view(7u64) {
+                    .Some(s) => {
+                        assert s.endpoint == known
+                        assert s.added_at_ms == 2000u64
+                    },
+                    .None => assert false,
+                }
+
+                Push.unsubscribe("https://push.example.test/ep-0")?
+                Push.subscribe(t28_sub_req(fresh), 3000u64)?
+                let recovered: PushFile = Store.load_push()?
+                assert recovered.subscriptions.len() == 50u64
+                assert t28_has_endpoint(recovered, fresh)
+                assert !t28_has_endpoint(recovered, "https://push.example.test/ep-0")
+            }
+        }
+    }
+}
+
+test "push_full_or_closed_queue_logs_every_dropped_message" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            let ch = std.sync.Channel.new<PushJob>(1u64)
+            defer std.sync.Channel.release(move ch)
+            let sink = ch.sink()
+            let ep: str = "https://push.example.test/sub/secret"
+            provide { Push.Live(state, move sink) } {
+                Push.subscribe(t28_sub_req(ep), 1000u64)?
+                Push.test_push(ep)?
+                assert std.sys.Stdio.Capture.stderr_text()? == ""
+                Push.test_push(ep)?
+                Push.notify(t28_sample_download("completed", "tool.tar.gz"))
+                let full: str = "sangria push: delivery failed category=queue_full attempts=0\n"
+                assert std.sys.Stdio.Capture.stderr_text()? == "$full$full"
+                std.sys.Stdio.Capture.clear_stderr()
+                ch.close()
+                Push.test_push(ep)?
+                assert std.sys.Stdio.Capture.stderr_text()?
+                    == "sangria push: delivery failed category=queue_closed attempts=0\n"
+            }
+        }
+    }
+}
+
+test "push_deliver_logs_encryption_and_signing_failures_by_category" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg) } {
+                let ep: str = "https://push.example.test/sub/secret"
+                let bad_key: PushJob = t28_job(ep, "{}")
+                bad_key.p256dh = "not-a-key"
+                assert !push_deliver_job(state, bad_key, 1_893_456_000u64, t28_zero_delays3())
+                assert std.sys.Stdio.Capture.stderr_text()?
+                    == "sangria push: delivery failed category=encryption_failed attempts=0\n"
+                std.sys.Stdio.Capture.clear_stderr()
+
+                // Zero is not a valid P-256 private key.
+                std.sync.Shared.with_mutex<PushState, ()>(
+                    state,
+                    |mut st: PushState| -> () {
+                        match st.keypair.clone() {
+                            .Some(kp) => {
+                                let broken: VapidKeyPair = kp.clone()
+                                broken.private_key = [0u8; 32]
+                                st.keypair = .Some(broken)
+                            },
+                            .None => (),
+                        }
+                    },
+                )
+                assert !push_deliver_job(
+                    state,
+                    t28_job(ep, "{}"),
+                    1_893_456_000u64,
+                    t28_zero_delays3(),
+                )
+                assert std.sys.Stdio.Capture.stderr_text()?
+                    == "sangria push: delivery failed category=signing_failed attempts=0\n"
+                assert http.ClientStubCtrl.request_count() == 0u64
+            }
         }
     }
 }
@@ -1109,12 +1244,56 @@ impl http.Handler for T28RedirectHandler {
     }
 }
 
+// Accept one connection, or `.None` when none arrives within `wait_ms`.
+priv fn t28_accept_within(listener: std.os.Fd, wait_ms: u64) -> Option<std.os.Fd>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer {
+        let _closed: Result<(), std.sys.IoError> = try std.sys.Poll.close(mut poller)
+    }
+    std.sys.Poll.register_fd(
+        mut poller,
+        listener.borrow(),
+        std.sys.Token { raw: 1u64 },
+        std.sys.Interest.of(.Readable),
+    )?
+    let end_ns: u64 = std.sys.Clock.now() + wait_ms * 1_000_000u64
+    let ready: Vec<std.sys.PollEvent> = []
+    // A wait can end early with nothing ready, so wait again until the deadline.
+    loop {
+        let now_ns: u64 = std.sys.Clock.now()
+        if now_ns >= end_ns { return .None }
+        if std.sys.Poll.wait(mut poller, mut ready, .Some(end_ns - now_ns))? > 0u64 {
+            return .Some(std.sys.Net.accept(listener)?)
+        }
+    }
+}
+
+test "tls_test_server_stops_waiting_when_no_client_connects" {
+    provide { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live } {
+        let listener: std.os.Fd = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions { backlog: 1 },
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let connected: bool = match t28_accept_within(listener, 50u64)? {
+            .Some(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                true
+            },
+            .None => false,
+        }
+        assert !connected
+    }
+}
+
 // Accept one TLS connection and return how many requests it carried.
 priv fn t28_serve_one(listener: std.os.Fd, server: tls.TlsServer) -> u64
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    let fd: std.os.Fd = std.sys.Net.accept(listener) catch {
+    let accepted: Option<std.os.Fd> = t28_accept_within(listener, 5_000u64) catch {
         std.sys.IoError { .. } => return 0u64,
     }
+    let .Some(fd) = accepted else { return 0u64 }
     let deadline: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
     let handler: T28RedirectHandler = T28RedirectHandler { served: 0u64 }
     // A client that refuses the certificate ends the connection with an error;

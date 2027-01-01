@@ -40,7 +40,7 @@ priv fn vapid_internal_error(msg: str) -> SangriaError {
 }
 
 priv fn vapid_bad_subscription(msg: str) -> SangriaError {
-    sangria_error(400u16, "bad_subscription", msg)
+    sangria_error(422u16, "bad_subscription", msg)
 }
 
 priv fn vapid_bytes32(raw: Vec<u8>) -> [u8; 32] fails { SangriaError } {

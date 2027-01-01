@@ -207,12 +207,12 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 
 | Method and path | Request | Response |
 |---|---|---|
-| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `400 bad_subscription` when the endpoint, a key or the subscription count breaks the rules below. `404 push_disabled` when push is off. |
+| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `422 bad_subscription` when the endpoint, a key or the subscription count breaks the rules below. `404 push_disabled` when push is off. |
 | `POST /api/push/unsubscribe` | `{ "endpoint": "https://…" }` | `204` (idempotent) |
 | `POST /api/push/test` | `{ "endpoint": "https://…" }` | `202`. Queues one test message (section 7) to that subscription. `404 subscription_not_found`. |
 
 **Subscription rules (SSRF protection).** `POST /api/push/subscribe` stores nothing and
-returns `400 bad_subscription` unless all of these hold. The message never repeats the
+returns `422 bad_subscription` unless all of these hold. The message never repeats the
 endpoint or a key.
 
 - `endpoint` is at most 2048 bytes of visible ASCII with no backslash and starts with
@@ -238,6 +238,20 @@ endpoint or a key.
 A plain rule matches that exact host only. A `*.` rule matches one or more labels before the
 suffix, on a label boundary: `*.push.apple.com` matches `web.push.apple.com` but not
 `push.apple.com` or `evilpush.apple.com`.
+
+**Recovering from a full list.** Subscriptions of devices that stopped using Sangria without
+turning notifications off stay until their push service answers `404` or `410`. If new devices
+are refused because 50 are stored, the operator can free slots in one of two ways. Both need
+the list in `<data>/push.json`; no API returns it. A low `added_at_ms` marks a subscription
+that has not been refreshed for a long time.
+
+- With the daemon running, send `POST /api/push/unsubscribe` with the `endpoint` of each stale
+  entry. This also works while push is disabled.
+- Stop the daemon, remove the stale entries from `subscriptions` in `push.json`, keep the file
+  valid JSON with mode `0600`, and start the daemon. Do not edit the file while the daemon
+  runs: its next save overwrites the change.
+
+A device removed by mistake must turn notifications off and on again in the app.
 
 The endpoint rules are checked again before every delivery, so a stored subscription whose
 host is no longer allowed is kept but never contacted.
@@ -282,12 +296,12 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 
 | Status | Codes |
 |---|---|
-| 400 | `bad_json` (body is not valid JSON), `bad_request`, `bad_subscription` |
+| 400 | `bad_json` (body is not valid JSON), `bad_request` |
 | 403 | `forbidden_host`, `forbidden_origin`, `bad_content_type`, `dir_not_readable`, `dir_not_writable` |
 | 404 | `not_found`, `download_not_found`, `probe_not_found`, `location_not_found`, `dir_not_found`, `subscription_not_found`, `push_disabled` |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
 | 413 | `body_too_large` (over 256 KiB) |
-| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `dir_unavailable` |
+| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable` |
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
 
@@ -378,10 +392,19 @@ valid, from an unknown CA, for another host or otherwise invalid; any other TLS 
 protocol failure; a host that resolves to a private or other non-global address; a cleartext
 or invalid URL; a redirect; and a response over 64 KiB or malformed.
 
-Each dropped message logs one line,
-`sangria push: delivery failed category=<category> attempts=<n>`, for example
-`tls_cert_expired`, `private_address`, `endpoint_not_allowed`, `timeout` or
-`http_status_403`. It never contains the endpoint, a key or the error detail.
+Every message dropped for a reason other than `404` or `410` logs exactly one line,
+`sangria push: delivery failed category=<category> attempts=<n>`. `attempts` is the number of
+requests made. The line never contains the endpoint, a key or the error detail. Categories:
+
+- Before any request (`attempts=0`): `queue_full` (256 messages are already waiting),
+  `queue_closed` (the daemon is stopping), `endpoint_not_allowed`, `encryption_failed`,
+  `signing_failed`, `request_build_failed`.
+- Certificate and TLS: `tls_cert_expired` (also not yet valid), `tls_unknown_ca`,
+  `tls_hostname_mismatch`, `tls_bad_cert`, `tls_disabled`, `tls_protocol`, `tls_handshake`,
+  `tls_closed`.
+- Request and transport: `invalid_url`, `invalid_header`, `insecure_scheme`, `private_address`,
+  `redirect_refused`, `cancelled`, `connect`, `dns`, `timeout`, `transport`, `body_read`.
+- Response: `http_status_<code>`, `response_too_large`, `response_malformed`.
 
 ---
 

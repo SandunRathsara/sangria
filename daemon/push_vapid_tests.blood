@@ -30,7 +30,7 @@ priv fn vapid_origin_rejected(endpoint: str) -> bool {
     let res: Result<str, SangriaError> = try vapid_endpoint_origin(endpoint)
     match res {
         .Ok(_) => false,
-        .Err(err) => err.status == 400u16 && err.code == "bad_subscription",
+        .Err(err) => err.status == 422u16 && err.code == "bad_subscription",
     }
 }
 
@@ -48,7 +48,7 @@ priv fn endpoint_ok(endpoint: str, extra: Vec<str>) -> bool {
         .Ok(()) => true,
         .Err(err) => {
             // Errors are always the same code and never echo the endpoint.
-            assert err.status == 400u16
+            assert err.status == 422u16
             assert err.code == "bad_subscription"
             if endpoint.len() > 0u64 {
                 assert !err.message.contains(endpoint)

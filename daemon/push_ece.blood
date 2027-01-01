@@ -12,7 +12,7 @@ priv const PUSH_MAX_AUTH_CHARS: u64 = 24u64
 priv const PUSH_MAX_PLAINTEXT: u64 = 3993u64
 
 priv fn push_bad_subscription() -> SangriaError {
-    sangria_error(400u16, "bad_subscription", "The push subscription keys are not valid.")
+    sangria_error(422u16, "bad_subscription", "The push subscription keys are not valid.")
 }
 
 priv fn push_internal_error() -> SangriaError {

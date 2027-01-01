@@ -104,6 +104,13 @@ function extractSubscriptionKeys(subscription: PushSubscription): {
   return { endpoint, p256dh, auth };
 }
 
+// The daemon refused this subscription for good, so retrying it cannot succeed.
+function isDefinitiveRefusal(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false;
+  const { status } = error as { status?: unknown };
+  return status === 400 || status === 403 || status === 422;
+}
+
 export async function enablePushNotifications(publicKey: string): Promise<EnablePushResult> {
   try {
     if (typeof Notification === 'undefined') return { status: 'error' };
@@ -123,6 +130,7 @@ export async function enablePushNotifications(publicKey: string): Promise<Enable
     if (!pushManager) return { status: 'error' };
 
     let subscription = await pushManager.getSubscription();
+    const createdLocally = !subscription;
     if (!subscription) {
       const applicationServerKey = urlBase64ToUint8Array(publicKey);
       subscription = await pushManager.subscribe({
@@ -133,10 +141,18 @@ export async function enablePushNotifications(publicKey: string): Promise<Enable
     if (!subscription) return { status: 'error' };
 
     const keys = extractSubscriptionKeys(subscription);
-    await api.subscribePush({
-      endpoint: keys.endpoint,
-      keys: { p256dh: keys.p256dh, auth: keys.auth },
-    });
+    try {
+      await api.subscribePush({
+        endpoint: keys.endpoint,
+        keys: { p256dh: keys.p256dh, auth: keys.auth },
+      });
+    } catch (error) {
+      // Otherwise the browser would look subscribed while the daemon has no record.
+      if (createdLocally && isDefinitiveRefusal(error)) {
+        await subscription.unsubscribe().catch(() => false);
+      }
+      return { status: 'error' };
+    }
     return { status: 'subscribed', endpoint: keys.endpoint };
   } catch {
     return { status: 'error' };
