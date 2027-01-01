@@ -324,7 +324,9 @@ are left untouched.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test
 commands, and the repository layout. The HTTP API is documented in
-[docs/api-contract.md](docs/api-contract.md), requirements in
+[docs/api-contract.md](docs/api-contract.md), the frozen v1 public surface and
+compatibility guarantees in
+[docs/compatibility.md](docs/compatibility.md), requirements in
 [docs/requirements.md](docs/requirements.md), and manual acceptance steps in
 [docs/manual-acceptance.md](docs/manual-acceptance.md). Third-party notices
 are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and release history in

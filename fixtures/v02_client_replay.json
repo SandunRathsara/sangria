@@ -1,0 +1,294 @@
+{
+  "schema": 1,
+  "client_version": "0.2.0",
+  "host": "127.0.0.1:7264",
+  "steps": [
+    {
+      "name": "health",
+      "method": "GET",
+      "path": "/api/health",
+      "content_type": null,
+      "body": null,
+      "expected_status": 200,
+      "response_type": "HealthResponse",
+      "expected_fields": [
+        "ok",
+        "version",
+        "engine_state"
+      ]
+    },
+    {
+      "name": "state",
+      "method": "GET",
+      "path": "/api/state",
+      "content_type": null,
+      "body": null,
+      "expected_status": 200,
+      "response_type": "StateSnapshot",
+      "expected_fields": [
+        "server",
+        "downloads",
+        "locations",
+        "probes"
+      ]
+    },
+    {
+      "name": "probes_create",
+      "method": "POST",
+      "path": "/api/probes",
+      "content_type": "application/json",
+      "body": "{\"text\":\"https://example.test/files/release.tar.gz\"}",
+      "expected_status": 200,
+      "response_type": "CreateProbesResponse",
+      "expected_fields": [
+        "probes",
+        "rejected"
+      ]
+    },
+    {
+      "name": "probe_get",
+      "method": "GET",
+      "path": "/api/probes/1",
+      "content_type": null,
+      "body": null,
+      "expected_status": 200,
+      "response_type": "Probe",
+      "expected_fields": [
+        "id",
+        "status",
+        "kind",
+        "source",
+        "host",
+        "name",
+        "total_bytes",
+        "file_count",
+        "files",
+        "peers",
+        "started_at_ms",
+        "error",
+        "duplicate_of"
+      ]
+    },
+    {
+      "name": "download_start",
+      "method": "POST",
+      "path": "/api/downloads",
+      "content_type": "application/json",
+      "body": "{\"probe_id\":1,\"location_id\":1,\"dir\":null,\"name\":null}",
+      "expected_status": 201,
+      "response_type": "Download",
+      "expected_fields": [
+        "id",
+        "kind",
+        "source",
+        "name",
+        "dir",
+        "path",
+        "location_id",
+        "location_name",
+        "status",
+        "total_bytes",
+        "completed_bytes",
+        "speed_bps",
+        "eta_seconds",
+        "connections",
+        "seeders",
+        "file_count",
+        "error",
+        "added_at_ms",
+        "started_at_ms",
+        "finished_at_ms"
+      ]
+    },
+    {
+      "name": "download_pause",
+      "method": "POST",
+      "path": "/api/downloads/1/pause",
+      "content_type": "application/json",
+      "body": "{}",
+      "expected_status": 200,
+      "response_type": "Download",
+      "expected_fields": [
+        "id",
+        "kind",
+        "source",
+        "name",
+        "dir",
+        "path",
+        "location_id",
+        "location_name",
+        "status",
+        "total_bytes",
+        "completed_bytes",
+        "speed_bps",
+        "eta_seconds",
+        "connections",
+        "seeders",
+        "file_count",
+        "error",
+        "added_at_ms",
+        "started_at_ms",
+        "finished_at_ms"
+      ]
+    },
+    {
+      "name": "download_resume",
+      "method": "POST",
+      "path": "/api/downloads/1/resume",
+      "content_type": "application/json",
+      "body": "{}",
+      "expected_status": 200,
+      "response_type": "Download",
+      "expected_fields": [
+        "id",
+        "kind",
+        "source",
+        "name",
+        "dir",
+        "path",
+        "location_id",
+        "location_name",
+        "status",
+        "total_bytes",
+        "completed_bytes",
+        "speed_bps",
+        "eta_seconds",
+        "connections",
+        "seeders",
+        "file_count",
+        "error",
+        "added_at_ms",
+        "started_at_ms",
+        "finished_at_ms"
+      ]
+    },
+    {
+      "name": "download_remove",
+      "method": "DELETE",
+      "path": "/api/downloads/1?delete_files=false",
+      "content_type": "application/json",
+      "body": "{}",
+      "expected_status": 204,
+      "response_type": null,
+      "expected_fields": []
+    },
+    {
+      "name": "locations_list",
+      "method": "GET",
+      "path": "/api/locations",
+      "content_type": null,
+      "body": null,
+      "expected_status": 200,
+      "response_type": "LocationsResponse",
+      "expected_fields": [
+        "locations"
+      ]
+    },
+    {
+      "name": "locations_create",
+      "method": "POST",
+      "path": "/api/locations",
+      "content_type": "application/json",
+      "body": "{\"name\":\"Videos\",\"path\":\"/home/u/Videos\",\"icon\":\"folder\",\"is_default\":false}",
+      "expected_status": 201,
+      "response_type": "Location",
+      "expected_fields": [
+        "id",
+        "name",
+        "path",
+        "icon",
+        "is_default",
+        "position",
+        "available"
+      ]
+    },
+    {
+      "name": "locations_patch",
+      "method": "PATCH",
+      "path": "/api/locations/2",
+      "content_type": "application/json",
+      "body": "{\"name\":\"Movies\"}",
+      "expected_status": 200,
+      "response_type": "Location",
+      "expected_fields": [
+        "id",
+        "name",
+        "path",
+        "icon",
+        "is_default",
+        "position",
+        "available"
+      ]
+    },
+    {
+      "name": "locations_order",
+      "method": "PUT",
+      "path": "/api/locations/order",
+      "content_type": "application/json",
+      "body": "{\"ids\":[2,1]}",
+      "expected_status": 200,
+      "response_type": "LocationsResponse",
+      "expected_fields": [
+        "locations"
+      ]
+    },
+    {
+      "name": "locations_delete",
+      "method": "DELETE",
+      "path": "/api/locations/2",
+      "content_type": "application/json",
+      "body": "{}",
+      "expected_status": 204,
+      "response_type": null,
+      "expected_fields": []
+    },
+    {
+      "name": "fs_list",
+      "method": "GET",
+      "path": "/api/fs/list?path=%2Fhome%2Fu&hidden=false",
+      "content_type": null,
+      "body": null,
+      "expected_status": 200,
+      "response_type": "FsListResponse",
+      "expected_fields": [
+        "path",
+        "parent",
+        "writable",
+        "entries",
+        "shortcuts"
+      ]
+    },
+    {
+      "name": "push_subscribe",
+      "method": "POST",
+      "path": "/api/push/subscribe",
+      "content_type": "application/json",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\",\"keys\":{\"p256dh\":\"BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4\",\"auth\":\"BTBZMqHH6r4Tts7J_aSIgg\"}}",
+      "expected_status": 204,
+      "response_type": null,
+      "expected_fields": []
+    },
+    {
+      "name": "push_test",
+      "method": "POST",
+      "path": "/api/push/test",
+      "content_type": "application/json",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\"}",
+      "expected_status": 202,
+      "response_type": "OkResponse",
+      "expected_fields": [
+        "ok"
+      ]
+    },
+    {
+      "name": "push_unsubscribe",
+      "method": "POST",
+      "path": "/api/push/unsubscribe",
+      "content_type": "application/json",
+      "body": "{\"endpoint\":\"https://fcm.googleapis.com/fcm/send/example-v02-token\"}",
+      "expected_status": 204,
+      "response_type": null,
+      "expected_fields": []
+    }
+  ]
+}
