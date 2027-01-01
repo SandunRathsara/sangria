@@ -65,6 +65,24 @@ ensure_artifacts() {
   fi
 }
 
+# Build a distinguishable daemon so /api/health proves which process is
+# running. Only the version constant in a temporary source copy differs.
+build_drill_archives() {
+  log "building synthetic 0.1.0-test daemon for live upgrade drills"
+  mkdir -p "$TMP_ROOT/daemon" "$TMP_ROOT/drill"
+  cp "$ROOT/.blood-version" "$TMP_ROOT/"
+  cp "$ROOT/daemon/"*.blood "$ROOT/daemon/package.lock" "$TMP_ROOT/daemon/"
+  sed 's/^pub const VERSION: str = .*/pub const VERSION: str = "0.1.0-test"/' \
+    "$ROOT/daemon/version.blood" > "$TMP_ROOT/daemon/version.blood"
+  (cd "$TMP_ROOT/daemon" && blood build --dev -o "$TMP_ROOT/drill/sangria")
+  cp -R "$ROOT/web/dist" "$TMP_ROOT/drill/web"
+  tar -czf "$TMP_MOUNT/old.tar.gz" -C "$TMP_ROOT/drill" sangria web
+  printf '#!/bin/sh\nexit 1\n' > "$TMP_ROOT/drill/sangria"
+  tar -czf "$TMP_MOUNT/broken.tar.gz" -C "$TMP_ROOT/drill" sangria web
+  (cd "$TMP_MOUNT" && sha256sum old.tar.gz broken.tar.gz >> SHA256SUMS.txt)
+  chmod 644 "$TMP_MOUNT/old.tar.gz" "$TMP_MOUNT/broken.tar.gz"
+}
+
 write_container_harness() {
   cat > "$TMP_MOUNT/run-tests.sh" <<'HARNESS'
 #!/bin/sh
@@ -142,7 +160,7 @@ install_sangria() {
     SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
 }
 
-uninstall_sangria() {
+files_only() {
   SANGRIA_NO_SERVICE=1 SANGRIA_NO_TAILSCALE=1 \
     sh /mnt/install.sh "$@"
 }
@@ -200,7 +218,7 @@ VERSION_OUTPUT=$("$BIN" version)
 log "idempotent update OK"
 
 log "step 5: uninstall without purge keeps data and config"
-uninstall_sangria --uninstall
+files_only --uninstall
 assert_missing "$VERSIONS"
 assert_missing "$CURRENT"
 assert_missing "$BIN"
@@ -213,7 +231,7 @@ log "step 6: reinstall then uninstall with purge"
 install_sangria
 assert_file "$BIN"
 assert_file "$CONFIG"
-uninstall_sangria --uninstall --purge
+files_only --uninstall --purge
 assert_missing "$VERSIONS"
 assert_missing "$CURRENT"
 assert_missing "$BIN"
@@ -228,7 +246,7 @@ PURGE_SUM=$(sha256sum "$KEEP_FILE" | awk '{print $1}')
 log "uninstall with purge OK"
 
 log "step 7: idempotent repeat uninstall"
-if ! uninstall_sangria --uninstall; then
+if ! files_only --uninstall; then
   fail "repeat --uninstall exited non-zero"
 fi
 log "repeat uninstall OK"
@@ -293,6 +311,157 @@ if grep -q 'reset' "$TS_LOG"; then
 fi
 log "stubbed tailscale selective removal OK"
 
+log "step 9: upgrade retains both releases, user files and rollback metadata"
+OLD=0.1.0-test
+PREVIOUS="$DATA_ROOT/.previous-version"
+SANGRIA_NO_SERVICE=1 SANGRIA_NO_TAILSCALE=1 SANGRIA_VERSION="$OLD" \
+  SANGRIA_TARBALL=/mnt/old.tar.gz sh /mnt/install.sh
+[ "$("$BIN" version)" = "sangria $OLD" ] || fail "wrong initial version"
+assert_missing "$PREVIOUS"
+
+expect_failure() {
+  rc=0
+  "$@" > /tmp/expected-failure.log 2>&1 || rc=$?
+  if [ "$rc" -ne 1 ]; then
+    cat /tmp/expected-failure.log >&2
+    fail "expected exit 1, got $rc from $*"
+  fi
+}
+
+expect_failure files_only --rollback
+grep -q 'no previous version installed' /tmp/expected-failure.log ||
+  fail "missing rollback guidance"
+expect_failure files_only --rollback --uninstall
+expect_failure files_only --purge --rollback
+[ "$(readlink "$CURRENT")" = "$VERSIONS/$OLD" ] || fail "current changed on refusal"
+
+# The container has its own loopback namespace. Use an OS-selected port.
+PORT=$(perl -MIO::Socket::INET -e '
+  print IO::Socket::INET->new(LocalAddr=>"127.0.0.1", LocalPort=>0, Listen=>1)->sockport')
+printf '[server]\nport = %s\n# upgrade sentinel\n' "$PORT" > "$CONFIG"
+printf '{"schema":1,"next_id":42,"downloads":[]}\n' > "$DATA_STATE/downloads.json"
+assert_preserved() {
+  grep -q '# upgrade sentinel' "$CONFIG" || fail "lost config"
+  grep -q '"next_id":42' "$DATA_STATE/downloads.json" || fail "lost state"
+  [ "$(sha256sum "$KEEP_FILE" | awk '{print $1}')" = "$KEEP_SUM" ] || fail "download changed"
+}
+
+assert_version() {
+  [ "$(readlink "$CURRENT")" = "$VERSIONS/$1" ] || fail "expected current $1"
+  [ "$(cat "$PREVIOUS")" = "$2" ] || fail "expected previous $2"
+  assert_preserved
+}
+
+install_sangria
+assert_file "$VERSIONS/$OLD/sangria"
+assert_file "$VERSION_DIR/sangria"
+assert_version "$VERSION" "$OLD"
+install_sangria
+assert_version "$VERSION" "$OLD"
+# Simulate a legacy installation with unusable metadata and additional
+# version folders. Numeric order must put 0.10 above 0.9.
+mkdir "$VERSIONS/0.9.0" "$VERSIONS/0.10.0"
+cp "$BIN" "$VERSIONS/0.9.0/sangria"
+cp "$BIN" "$VERSIONS/0.10.0/sangria"
+ln -s "$VERSION_DIR" "$VERSIONS/99.0.0"
+printf '../current\n' > "$PREVIOUS"
+files_only --rollback
+assert_version 0.10.0 "$VERSION"
+files_only --rollback
+assert_version "$VERSION" 0.10.0
+rm -rf "$VERSIONS/0.9.0" "$VERSIONS/0.10.0" "$VERSIONS/99.0.0"
+rm "$PREVIOUS"
+files_only --rollback
+assert_version "$OLD" "$VERSION"
+log "upgrade, files-only rollback and fallback OK"
+
+log "step 10: failed live upgrade automatically restores the healthy daemon"
+# ubuntu:24.04 has no curl or init system. The client makes a real loopback
+# HTTP request. The systemctl stand-in stops and starts the installed binary.
+cat > "$STUB_DIR/curl" <<'CLIENT'
+#!/usr/bin/perl
+use strict;
+use IO::Socket::INET;
+alarm 2;
+my ($port) = $ARGV[-1] =~ m{^http://127\.0\.0\.1:(\d+)/api/health$} or die "unexpected URL";
+my $sock = IO::Socket::INET->new(PeerAddr=>"127.0.0.1", PeerPort=>$port, Timeout=>2) or exit 1;
+print $sock "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
+local $/;
+my ($headers, $body) = split /\r\n\r\n/, <$sock>, 2;
+exit 1 unless $headers =~ m{^HTTP/1\.[01] 200 };
+print $body;
+CLIENT
+cat > "$STUB_DIR/systemctl" <<'SERVICE'
+#!/bin/sh
+set -eu
+case "$*" in
+  "--user daemon-reload" | "--user enable sangria.service" | "--user reset-failed sangria.service") exit 0 ;;
+  "--user restart sangria.service" | "--user stop sangria.service") ;;
+  *) exit 1 ;;
+esac
+if [ -f "$HOME/pid" ]; then
+  pid=$(cat "$HOME/pid")
+  kill "$pid" 2>/dev/null || true
+  retries=100
+  while [ -e "/proc/$pid/stat" ] && ! grep -q ') Z ' "/proc/$pid/stat"; do
+    [ "$retries" -gt 0 ] || exit 1
+    retries=$((retries - 1))
+    sleep 0.1
+  done
+  rm "$HOME/pid"
+fi
+if [ "$2" = restart ]; then
+  current="$HOME/.local/share/sangria/current"
+  readlink "$current" >> "$HOME/restarts"
+  "$current/sangria" serve </dev/null >>"$HOME/service.log" 2>&1 &
+  echo "$!" > "$HOME/pid"
+fi
+SERVICE
+cat > "$STUB_DIR/aria2c" <<'ARIA'
+#!/bin/sh
+[ "$1" = --version ] || exit 1
+echo "aria2 version 1.37.0"
+ARIA
+chmod 755 "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/aria2c"
+export PATH="$STUB_DIR:$PATH" SANGRIA_NO_TAILSCALE=1
+trap 'systemctl --user stop sangria.service' EXIT
+
+assert_healthy() {
+  health=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health") ||
+    fail "health endpoint unavailable"
+  log "live health: $health"
+  printf '%s' "$health" | grep -q '"ok":true' || fail "unhealthy daemon"
+  printf '%s' "$health" | grep -Fq "\"version\":\"$1\"" || fail "wrong running version"
+}
+
+SANGRIA_VERSION="$OLD" SANGRIA_TARBALL=/mnt/old.tar.gz sh /mnt/install.sh
+assert_healthy "$OLD"
+# A failed upgrade must preserve any older rollback choice.
+mkdir "$VERSIONS/0.0.9"
+cp "$BIN" "$VERSIONS/0.0.9/sangria"
+printf '0.0.9\n' > "$PREVIOUS"
+expect_failure env SANGRIA_VERSION="$VERSION" SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
+cat /tmp/expected-failure.log
+grep -Fq "automatically reverted to $OLD (healthy)" /tmp/expected-failure.log ||
+  fail "missing automatic revert diagnostic"
+assert_version "$OLD" 0.0.9
+[ "$(tail -n 2 "$HOME/restarts" | head -n 1)" = "$VERSION_DIR" ] || fail "upgrade never started"
+[ "$(tail -n 1 "$HOME/restarts")" = "$VERSIONS/$OLD" ] || fail "previous daemon never restarted"
+assert_healthy "$OLD"
+log "failed upgrade auto-revert OK"
+
+log "step 11: healthy upgrade and live manual rollback"
+SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+assert_version "$VERSION" "$OLD"
+assert_healthy "$VERSION"
+sh /mnt/install.sh --rollback
+assert_version "$OLD" "$VERSION"
+assert_healthy "$OLD"
+systemctl --user stop sangria.service
+trap - EXIT
+assert_preserved
+log "live rollback OK"
+
 log "all AT-13 checks passed"
 HARNESS
   chmod 644 "$TMP_MOUNT/run-tests.sh"
@@ -334,6 +503,7 @@ main() {
     "$TMP_MOUNT/SHA256SUMS.txt" \
     "$TMP_MOUNT/install.sh" \
     "$TMP_MOUNT/bad/SHA256SUMS.txt"
+  build_drill_archives
   write_container_harness
 
   chmod 755 "$TMP_ROOT" "$TMP_OUT" "$TMP_MOUNT" "$TMP_MOUNT/bad"

@@ -120,3 +120,26 @@ test "sangria exchange wires all routes, guard, security headers, and static SPA
         }
     }
 }
+
+test "allow unknown config is opt-in for implicit serve, serve and doctor" {
+    assert parse_command([]) == .Serve(false)
+    assert parse_command(["serve"]) == .Serve(false)
+    assert parse_command(["doctor"]) == .Doctor(false)
+    assert parse_command(["--allow-unknown-config"]) == .Serve(true)
+    assert parse_command(["serve", "--allow-unknown-config"]) == .Serve(true)
+    assert parse_command(["doctor", "--allow-unknown-config"]) == .Doctor(true)
+    for alias in ["version", "--version", "-V"] {
+        assert parse_command([alias.clone()]) == .Version
+        assert parse_command([alias.clone(), "--allow-unknown-config"]) == .Usage
+    }
+}
+
+test "bad commands and unexpected or trailing flags request usage" {
+    assert parse_command(["bad-cmd"]) == .Usage
+    assert parse_command(["--bad"]) == .Usage
+    assert parse_command(["serve", "--bad"]) == .Usage
+    assert parse_command(["doctor", "--bad"]) == .Usage
+    assert parse_command(["version", "--bad"]) == .Usage
+    assert parse_command(["serve", "--allow-unknown-config", "--bad"]) == .Usage
+    assert parse_command(["--allow-unknown-config", "--allow-unknown-config"]) == .Usage
+}

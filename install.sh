@@ -12,6 +12,7 @@ Can be run directly or piped from the README one-liner.
 
 Options:
   -h, --help       Show this help and exit
+  --rollback       Restore the previous installed version and restart the service.
   --uninstall      Stop and remove Sangria's service, its own tailscale serve
                    entry, program files and the ~/.local/bin/sangria symlink.
                    Configuration, history and downloaded files are kept.
@@ -50,6 +51,9 @@ parse_args() {
         usage
         exit 0
         ;;
+      --rollback)
+        ROLLBACK=1
+        ;;
       --uninstall)
         UNINSTALL=1
         ;;
@@ -73,6 +77,9 @@ parse_args() {
     shift
   done
 
+  if [ "$ROLLBACK" -eq 1 ] && { [ "$UNINSTALL" -eq 1 ] || [ "$PURGE" -eq 1 ]; }; then
+    fail "--rollback cannot be combined with --uninstall or --purge"
+  fi
   if [ "$PURGE" -eq 1 ] && [ "$UNINSTALL" -ne 1 ]; then
     fail "--purge must be combined with --uninstall (try: install.sh --uninstall --purge)"
   fi
@@ -252,6 +259,9 @@ check_tools() {
 }
 
 cleanup() {
+  if [ -n "${TMP_SWITCH:-}" ] && [ -d "$TMP_SWITCH" ]; then
+    rm -rf "$TMP_SWITCH"
+  fi
   if [ -n "${TMP_VER_OLD:-}" ] && [ -e "$TMP_VER_OLD" ]; then
     if [ -n "${VERSION_DIR:-}" ] && [ ! -e "$VERSION_DIR" ]; then
       mv "$TMP_VER_OLD" "$VERSION_DIR" 2>/dev/null || true
@@ -583,7 +593,95 @@ EOF
   log "==> wrote default configuration: $WDC_PATH"
 }
 
+# Only direct, installed children of versions/ are eligible. Never follow a
+# symlink supplied by stale metadata or pick a temporary staging directory.
+installed_version() {
+  case "$1" in
+    '' | .* | *[!A-Za-z0-9._+-]*) return 1 ;;
+  esac
+  [ ! -L "$DATA_ROOT/versions" ] &&
+    [ ! -L "$DATA_ROOT/versions/$1" ] &&
+    [ -d "$DATA_ROOT/versions/$1" ] &&
+    [ -f "$DATA_ROOT/versions/$1/sangria" ] &&
+    [ -x "$DATA_ROOT/versions/$1/sangria" ]
+}
+
+current_version() {
+  CV_LINK=$(readlink "$DATA_ROOT/current" 2>/dev/null) || return 1
+  case "$CV_LINK" in
+    "$DATA_ROOT"/versions/*) CV_NAME=${CV_LINK#"$DATA_ROOT"/versions/} ;;
+    versions/*) CV_NAME=${CV_LINK#versions/} ;;
+    *) return 1 ;;
+  esac
+  installed_version "$CV_NAME" || return 1
+  printf '%s\n' "$CV_NAME"
+}
+
+# Stage on the same filesystem and rename over the link itself. Plain mv
+# follows a destination symlink to a directory on both supported platforms.
+replace_entry() {
+  if [ "$OS_KIND" = macos ]; then
+    mv -fh "$1" "$2"
+  else
+    mv -Tf "$1" "$2"
+  fi
+}
+
+replace_link() {
+  ln -s "$DATA_ROOT/versions/$1" "$TMP_SWITCH/current"
+  replace_entry "$TMP_SWITCH/current" "$DATA_ROOT/current"
+}
+
+switch_version() {
+  TMP_SWITCH=$(mktemp -d "$DATA_ROOT/.switch.XXXXXX")
+  if [ -n "$PREVIOUS" ] && [ "$PREVIOUS" != "$1" ]; then
+    printf '%s\n' "$PREVIOUS" > "$TMP_SWITCH/previous"
+    if [ -f "$DATA_ROOT/.previous-version" ] && [ ! -L "$DATA_ROOT/.previous-version" ]; then
+      cp "$DATA_ROOT/.previous-version" "$TMP_SWITCH/before"
+    fi
+    replace_entry "$TMP_SWITCH/previous" "$DATA_ROOT/.previous-version"
+  fi
+  replace_link "$1"
+}
+
+rollback_target() {
+  RT_SAVED="$DATA_ROOT/.previous-version"
+  if [ -f "$RT_SAVED" ] && [ ! -L "$RT_SAVED" ]; then
+    RT_NAME=$(cat "$RT_SAVED")
+    if [ "$RT_NAME" != "$PREVIOUS" ] && installed_version "$RT_NAME"; then
+      printf '%s\n' "$RT_NAME"
+      return 0
+    fi
+  fi
+  for RT_DIR in "$DATA_ROOT"/versions/*; do
+    RT_NAME=${RT_DIR##*/}
+    if [ "$RT_NAME" != "$PREVIOUS" ] && installed_version "$RT_NAME"; then
+      printf '%s\n' "$RT_NAME"
+    fi
+  done | LC_ALL=C sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+}
+
+rollback() {
+  PREVIOUS=$(current_version) || fail "no active Sangria version; install Sangria first"
+  VERSION=$(rollback_target)
+  if [ -z "$VERSION" ]; then
+    fail "no previous version installed; install a specific release with SANGRIA_VERSION"
+  fi
+  if [ "$NO_SERVICE" -eq 0 ]; then
+    require_tool curl
+  fi
+  setup_temp
+  switch_version "$VERSION"
+  if [ "$NO_SERVICE" -eq 0 ]; then
+    if ! restart_service || ! wait_for_health; then
+      fail "restored $VERSION but service is unhealthy; check logs"
+    fi
+  fi
+  log "==> restored Sangria $VERSION"
+}
+
 install_versioned_files() {
+  PREVIOUS=$(current_version) || PREVIOUS=""
   IV_VERSIONS="$DATA_ROOT/versions"
   VERSION_DIR="$IV_VERSIONS/$VERSION"
   IV_CURRENT="$DATA_ROOT/current"
@@ -606,7 +704,6 @@ install_versioned_files() {
   fi
   TMP_VER_OLD=""
 
-  ln -sfn "$VERSION_DIR" "$IV_CURRENT"
   mkdir -p "$BIN_DIR"
   ln -sfn "$IV_CURRENT/sangria" "$BIN_DIR/sangria"
 
@@ -619,7 +716,6 @@ install_versioned_files() {
   else
     write_default_config "$CONFIG_ROOT/config.toml"
   fi
-  log "==> installed Sangria $VERSION in $VERSION_DIR"
 }
 
 install_service() {
@@ -661,10 +757,6 @@ EOF
   log "==> running: systemctl --user enable sangria.service"
   if ! systemctl --user enable sangria.service; then
     fail "failed to enable sangria.service"
-  fi
-  log "==> running: systemctl --user restart sangria.service"
-  if ! systemctl --user restart sangria.service; then
-    fail "failed to start sangria.service"
   fi
   ensure_linger
 }
@@ -709,7 +801,6 @@ ensure_linger() {
 install_launchd_service() {
   IL_AGENTS="$HOME/Library/LaunchAgents"
   IL_PLIST="$IL_AGENTS/dev.sangria.daemon.plist"
-  IL_UID=$(id -u)
   mkdir -p "$IL_AGENTS" "$HOME/Library/Logs"
   cat > "$IL_PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -740,15 +831,22 @@ install_launchd_service() {
 </plist>
 EOF
   log "==> wrote LaunchAgent plist: $IL_PLIST"
+}
 
+restart_service() {
+  if [ "$OS_KIND" = linux ]; then
+    log "==> running: systemctl --user restart sangria.service"
+    systemctl --user restart sangria.service || return 1
+    return 0
+  fi
+  IL_UID=$(id -u)
+  IL_PLIST="$HOME/Library/LaunchAgents/dev.sangria.daemon.plist"
   log "==> running: launchctl bootout gui/$IL_UID \"$IL_PLIST\""
   if ! launchctl bootout "gui/$IL_UID" "$IL_PLIST" 2>/dev/null; then
     log "==> LaunchAgent was not loaded (continuing)"
   fi
   log "==> running: launchctl bootstrap gui/$IL_UID \"$IL_PLIST\""
-  if ! launchctl bootstrap "gui/$IL_UID" "$IL_PLIST"; then
-    fail "failed to load LaunchAgent: $IL_PLIST"
-  fi
+  launchctl bootstrap "gui/$IL_UID" "$IL_PLIST"
 }
 
 print_service_logs() {
@@ -792,7 +890,32 @@ wait_for_health() {
   done
   printf 'install.sh: service did not answer %s with ok JSON within 30 seconds.\n' "$WF_URL" >&2
   print_service_logs
-  exit 1
+  return 1
+}
+
+start_or_revert() {
+  if restart_service && wait_for_health; then
+    return 0
+  fi
+  if [ -z "$PREVIOUS" ] || [ "$PREVIOUS" = "$VERSION" ]; then
+    fail "Sangria $VERSION failed to start or pass health checks"
+  fi
+  warn "Sangria $VERSION failed health checks; reverting to $PREVIOUS"
+  replace_link "$PREVIOUS"
+  # Keep any older rollback choice after a failed upgrade.
+  if [ -f "$TMP_SWITCH/before" ]; then
+    replace_entry "$TMP_SWITCH/before" "$DATA_ROOT/.previous-version"
+  else
+    rm -f "$DATA_ROOT/.previous-version"
+  fi
+  if [ "$OS_KIND" = linux ]; then
+    # A crash loop can exhaust systemd's start limit.
+    systemctl --user reset-failed sangria.service 2>/dev/null || true
+  fi
+  if restart_service && wait_for_health; then
+    fail "upgrade failed health checks; automatically reverted to $PREVIOUS (healthy)"
+  fi
+  fail "reverted current to $PREVIOUS but the service is unhealthy; check logs"
 }
 
 tailscale_guide() {
@@ -1034,7 +1157,7 @@ read_config_port() {
   ' "$RCP_FILE"
 }
 
-resolve_uninstall_port() {
+resolve_config_port() {
   if [ -n "${SANGRIA_PORT:-}" ]; then
     return 0
   fi
@@ -1201,6 +1324,7 @@ uninstall_program_files() {
     warn "not removing $UPF_BIN because it is not a symlink managed by Sangria"
   fi
 
+  rm -f "$DATA_ROOT/.previous-version"
   if [ -L "$DATA_ROOT/current" ] || [ -e "$DATA_ROOT/current" ]; then
     if ! rm -f "$DATA_ROOT/current" 2>/dev/null; then
       rm -rf "$DATA_ROOT/current"
@@ -1234,7 +1358,6 @@ uninstall() {
   else
     log "==> uninstalling Sangria"
   fi
-  resolve_uninstall_port
   uninstall_service
   uninstall_tailscale
   uninstall_program_files
@@ -1300,6 +1423,9 @@ main() {
   TS_DNS=""
   CHOSEN_HTTPS_PORT=""
   HTTPS_URL=""
+  TMP_SWITCH=""
+  PREVIOUS=""
+  ROLLBACK=0
   UNINSTALL=0
   PURGE=0
 
@@ -1307,6 +1433,12 @@ main() {
   refuse_root
   load_env
   detect_platform
+  resolve_config_port
+
+  if [ "$ROLLBACK" -eq 1 ]; then
+    rollback
+    return 0
+  fi
 
   if [ "$UNINSTALL" -eq 1 ]; then
     uninstall
@@ -1320,10 +1452,14 @@ main() {
   extract_archive
   infer_local_version
   install_versioned_files
-
   if [ "$NO_SERVICE" -eq 0 ]; then
     install_service
-    wait_for_health
+  fi
+  switch_version "$VERSION"
+  log "==> installed Sangria $VERSION in $VERSION_DIR"
+
+  if [ "$NO_SERVICE" -eq 0 ]; then
+    start_or_revert
   else
     log "==> skipping service installation (SANGRIA_NO_SERVICE=1)"
   fi

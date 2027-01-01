@@ -372,40 +372,59 @@ priv fn write_version() -> u8 needs { std.sys.Stdio } {
     0u8
 }
 
+@derive(Copy, std.Eq)
+priv enum Command {
+    Version,
+    Serve(bool),
+    Doctor(bool),
+    Usage,
+}
+
+priv fn parse_command(args: Vec<str>) -> Command {
+    let flag: str = "--allow-unknown-config"
+    let cmd: str = args.get_cloned(0u64) ?? "serve"
+    if args.len() == 1u64 {
+        if cmd == "version" || cmd == "--version" || cmd == "-V" {
+            return .Version
+        }
+        if cmd == flag {
+            return .Serve(true)
+        }
+    }
+    if args.len() > 2u64 || (args.len() == 2u64 && args.get_cloned(1u64) != .Some(flag)) {
+        return .Usage
+    }
+    if cmd == "serve" {
+        return .Serve(args.len() == 2u64)
+    }
+    if cmd == "doctor" {
+        return .Doctor(args.len() == 2u64)
+    }
+    .Usage
+}
+
 pub fn main() -> u8 needs { std.sys.Host } {
     std.sys.Process.ignore_sigpipe()
-    let args: Vec<str> = std.os.args()
-    let cmd: str = match args.get_view(0u64) {
-        .Some(c) => c.to_owned(),
-        .None => "serve",
+    let command: Command = parse_command(std.os.args())
+    let allow_unknown: bool = match command {
+        .Version => return write_version(),
+        .Usage => {
+            std.sys.Stdio.eprintln("usage: sangria <serve|version|doctor> [--allow-unknown-config]")
+            return 2u8
+        },
+        .Serve(allow) => allow,
+        .Doctor(allow) => allow,
     }
-
-    if cmd == "version" || cmd == "--version" || cmd == "-V" {
-        return write_version()
+    let cfg: Config = load_config(allow_unknown) catch {
+        err => {
+            std.sys.Stdio.eprintln("sangria: ${err.message}")
+            return 1u8
+        },
     }
-
-    if cmd == "doctor" {
-        let cfg: Config = load_config() catch {
-            err => {
-                std.sys.Stdio.eprintln("sangria: ${err.message}")
-                return 1u8
-            },
-        }
+    if command is .Doctor(_) {
         return run_doctor(cfg)
     }
-
-    if cmd == "serve" {
-        let cfg: Config = load_config() catch {
-            err => {
-                std.sys.Stdio.eprintln("sangria: ${err.message}")
-                return 1u8
-            },
-        }
-        return provide { std.tasks.PoolTasks } {
-            run_serve(cfg)
-        }
+    provide { std.tasks.PoolTasks } {
+        run_serve(cfg)
     }
-
-    std.sys.Stdio.eprintln("usage: sangria <serve|version|doctor>")
-    2u8
 }
