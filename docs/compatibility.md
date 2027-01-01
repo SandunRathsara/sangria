@@ -1,0 +1,452 @@
+# Sangria v1 compatibility policy and public surface
+
+This document declares the frozen **v1 public surface** of Sangria and the
+SemVer rules that protect it. The companion machine-checked snapshot is
+`fixtures/v1_api_snapshot.json`; the recorded `v0.2.x` old-client request
+sequence is `fixtures/v02_client_replay.json`. Both are enforced by
+`daemon/compat_tests.blood` and `web/tests/contracts.test.ts` in CI.
+
+## SemVer compatibility rules
+
+Sangria follows Semantic Versioning for the daemon, web app, HTTP API, SSE
+event stream, on-disk state schema, CLI, and installer.
+
+### Additive-only changes in a 1.x minor release
+
+The following changes are allowed in any `1.x` release (including patch
+releases when fixing bugs):
+
+- adding a new optional request field, with a server-side default when absent;
+- adding a new response field to an existing object;
+- adding a new `/api/*` route or a new SSE event name;
+- adding a new `ApiErrorCode` or download/probe error code, or a new location
+  `icon` value;
+- adding a new optional `config.toml` key with a default;
+- adding a new additive CLI subcommand/flag or installer environment variable;
+- adding a new optional field or new top-level metadata to `schema: 1` state
+  files while keeping `schema: 1` readable.
+
+Clients must ignore unknown response fields and unknown SSE event names. The
+daemon ignores unknown request fields. Unknown error codes fall back to the
+human-readable `error.message`.
+
+### Breaking changes require 2.0.0
+
+The following changes are **breaking** and require a major version (`2.0.0`):
+
+- removing, renaming, or changing the method or path of an existing v1 route;
+- changing the success status code of an existing route behavior;
+- removing, renaming, or changing the JSON type of a required response field;
+- removing or renaming an SSE event or a required payload field;
+- removing, renaming, or changing the type or default meaning of a
+  `config.toml` key;
+- changing the meaning or readability of `schema: 1` on-disk state files;
+- removing or renaming a CLI subcommand, or changing its documented exit
+  codes;
+- removing or renaming an installer environment variable or flag.
+
+The v1 snapshot validator intentionally fails on removed, renamed, or retyped
+keys while accepting additive fields. An intentional breaking change must be
+released as `2.0.0` together with a new snapshot version, updated
+`docs/api-contract.md`, migration notes, and updated compatibility tests.
+
+### Deprecation policy
+
+A v1 feature is deprecated for at least **two minor releases or 90 days,
+whichever is longer**, before it can be removed in the next major release.
+Deprecation announcements appear in this file, `CHANGELOG.md`, and the
+relevant `docs/api-contract.md` section, and must name the replacement and
+migration steps. Deprecated v1 endpoints, fields, config keys, and flags must
+remain functional throughout the notice window. Removing a deprecated item
+still requires a major version.
+
+## HTTP API (`/api/*`)
+
+All request and response bodies are UTF-8 JSON with `snake_case` field names.
+A value that is not known is `null`; response fields are never omitted.
+Success statuses are `200`, `201`, and `204`. Every state-changing request
+(methods other than `GET` and `HEAD`) must send
+`Content-Type: application/json`; request bodies are limited to 256 KiB.
+`Host` must be `127.0.0.1`, `localhost`, `*.ts.net`, or listed in
+`server.allowed_hosts`. When `Origin` is present, its host must match `Host`
+on all `/api/*` requests.
+
+### Routes
+
+The v1 API surface has 27 routes:
+
+| Route | Success | Response body |
+|---|---|---|
+| `GET /api/health` | `200` | `HealthResponse` |
+| `GET /api/state` | `200` | `StateSnapshot` |
+| `GET /api/events` | `200` | SSE stream; first event is `state` |
+| `POST /api/probes` | `200` | `CreateProbesResponse` |
+| `GET /api/probes/{id}` | `200` | `Probe` |
+| `POST /api/probes/{id}/retry` | `200` | `Probe` |
+| `DELETE /api/probes/{id}` | `204` | none |
+| `POST /api/downloads` | `201` | `Download` |
+| `GET /api/downloads` | `200` | `DownloadPageResponse` |
+| `POST /api/downloads/pause-all` | `200` | `AffectedResponse` |
+| `POST /api/downloads/resume-all` | `200` | `AffectedResponse` |
+| `POST /api/downloads/clear-finished` | `200` | `AffectedResponse` |
+| `GET /api/downloads/{id}` | `200` | `DownloadDetail` |
+| `POST /api/downloads/{id}/pause` | `200` | `Download` |
+| `POST /api/downloads/{id}/resume` | `200` | `Download` |
+| `POST /api/downloads/{id}/retry` | `200` | `Download` |
+| `DELETE /api/downloads/{id}` | `204` | none |
+| `GET /api/locations` | `200` | `LocationsResponse` |
+| `POST /api/locations` | `201` | `Location` |
+| `PUT /api/locations/order` | `200` | `LocationsResponse` |
+| `PATCH /api/locations/{id}` | `200` | `Location` |
+| `DELETE /api/locations/{id}` | `204` | none |
+| `GET /api/fs/list` | `200` | `FsListResponse` |
+| `POST /api/fs/mkdir` | `201` | `MkdirResponse` |
+| `POST /api/push/subscribe` | `204` | none |
+| `POST /api/push/unsubscribe` | `204` | none |
+| `POST /api/push/test` | `202` | `OkResponse` |
+
+Query parameters: `GET /api/downloads` accepts `before_id` and `limit`
+(1-200, default 100); `DELETE /api/downloads/{id}` requires `delete_files`
+(`true` or `false`); `GET /api/fs/list` accepts `path` (absolute, empty means
+home) and `hidden` (`true` or `false`).
+
+Static web delivery: any `GET` outside `/api/` serves the built web app from
+the web directory with single-page-app fallback to `index.html`.
+
+### Request bodies
+
+```text
+POST /api/probes
+  { "text": string }                       (lines; maximum 50)
+POST /api/probes/{id}/retry                {}
+POST /api/downloads
+  { "probe_id": number,
+    "location_id": number | null,
+    "dir": string | null,
+    "name": string | null }
+POST /api/downloads/{id}/pause             {}
+POST /api/downloads/{id}/resume            {}
+POST /api/downloads/{id}/retry             {}
+POST /api/downloads/pause-all              {}
+POST /api/downloads/resume-all             {}
+POST /api/downloads/clear-finished         {}
+POST /api/locations
+  { "name": string, "path": string, "icon": string,
+    "is_default": boolean }
+PATCH /api/locations/{id}
+  subset of { "name", "path", "icon", "is_default" }
+PUT /api/locations/order                   { "ids": [number] }
+POST /api/fs/mkdir                         { "parent": string, "name": string }
+POST /api/push/subscribe
+  { "endpoint": string,
+    "keys": { "p256dh": string, "auth": string } }
+POST /api/push/unsubscribe                 { "endpoint": string }
+POST /api/push/test                        { "endpoint": string }
+```
+
+### Response shapes
+
+`T | null` means the field is present and may be JSON `null`.
+
+```text
+HealthResponse
+  ok: boolean
+  version: string
+  engine_state: string
+
+EngineInfo
+  state: string
+  version: string | null
+
+PushInfo
+  enabled: boolean
+  public_key: string | null
+
+ServerInfo
+  version: string
+  host_name: string
+  engine: EngineInfo
+  push: PushInfo
+  home_dir: string
+  speed_bps: number
+  active_count: number
+  completed_total: number
+  failed_total: number
+
+StateSnapshot
+  server: ServerInfo
+  downloads: Download[]
+  locations: Location[]
+  probes: Probe[]
+
+Download
+  id: number
+  kind: string
+  source: string
+  name: string
+  dir: string
+  path: string | null
+  location_id: number | null
+  location_name: string
+  status: string
+  total_bytes: number | null
+  completed_bytes: number
+  speed_bps: number
+  eta_seconds: number | null
+  connections: number
+  seeders: number | null
+  file_count: number
+  error: DownloadError | null
+  added_at_ms: number
+  started_at_ms: number | null
+  finished_at_ms: number | null
+
+DownloadDetail
+  all Download fields, plus:
+  average_speed_bps: number
+  files: DownloadFile[]
+
+DownloadFile
+  path: string
+  total_bytes: number
+  completed_bytes: number
+
+DownloadError
+  code: string
+  message: string
+  aria2_code: number | null
+
+Probe
+  id: number
+  status: string
+  kind: string
+  source: string
+  host: string | null
+  name: string
+  total_bytes: number | null
+  file_count: number
+  files: ProbeFile[]
+  peers: number | null
+  started_at_ms: number
+  error: DownloadError | null
+  duplicate_of: number | null
+
+ProbeFile
+  path: string
+  total_bytes: number
+
+Location
+  id: number
+  name: string
+  path: string
+  icon: string
+  is_default: boolean
+  position: number
+  available: boolean
+
+CreateProbesResponse
+  probes: Probe[]
+  rejected: RejectedLink[]
+
+RejectedLink
+  line: number
+  text: string
+  reason: string
+
+DownloadPageResponse
+  downloads: Download[]
+  has_more: boolean
+
+AffectedResponse
+  affected: number
+
+LocationsResponse
+  locations: Location[]
+
+FsListResponse
+  path: string
+  parent: string | null
+  writable: boolean
+  entries: FsEntry[]
+  shortcuts: FsShortcut[]
+
+FsEntry
+  name: string
+  path: string
+
+FsShortcut
+  name: string
+  path: string
+  kind: string
+
+MkdirResponse
+  path: string
+
+OkResponse
+  ok: boolean
+
+IdEvent
+  id: number
+```
+
+`POST /api/push/test` returns `OkResponse` (`{ "ok": true }`) with status
+`202`.
+
+### SSE event stream (`GET /api/events`)
+
+Each event has an `event:` name and one `data:` line containing JSON. There
+are no event IDs. A `: keep-alive` comment is sent after 15 s without an
+event. On reconnect the first event is always a fresh `state` snapshot.
+
+| Event | Data payload |
+|---|---|
+| `state` | `StateSnapshot` |
+| `download` | `Download` |
+| `download_removed` | `IdEvent` (`{ "id": number }`) |
+| `probe` | `Probe` |
+| `probe_removed` | `IdEvent` (`{ "id": number }`) |
+| `locations` | `LocationsResponse` |
+| `server` | `ServerInfo` |
+
+### Error codes
+
+HTTP errors use the envelope:
+
+```json
+{ "error": { "code": "dir_unavailable", "message": "Human-readable text." } }
+```
+
+The complete set of v1 `ApiErrorCode` values by HTTP status:
+
+- `400`: `bad_json`, `bad_request`
+- `403`: `forbidden_host`, `forbidden_origin`, `bad_content_type`,
+  `dir_not_readable`, `dir_not_writable`
+- `404`: `not_found`, `download_not_found`, `probe_not_found`,
+  `location_not_found`, `dir_not_found`, `subscription_not_found`,
+  `push_disabled`
+- `409`: `bad_status`, `probe_not_failed`, `name_taken`, `last_location`,
+  `already_exists`
+- `413`: `body_too_large`
+- `422`: `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`,
+  `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable`
+- `500`: `internal`
+- `503`: `engine_unavailable`
+
+`405 bad_request` is returned for a defined path with an unsupported method.
+Malformed HTTP framing (invalid `Content-Length`, missing HTTP/1.1 `Host`, or
+an oversized chunked body) is rejected by the embedded HTTP server before the
+JSON error envelope applies. `bad_config` is a CLI/config-file diagnostic
+(printed to stderr, exit code `1`), not an HTTP API error code.
+
+A failed download or probe carries an embedded `DownloadError` object
+(`code`, `message`, `aria2_code`). Its v1 `code` values are: `not_found`,
+`timed_out`, `network`, `access_denied`, `bad_response`, `no_space`,
+`file_error`, `bad_link`, `interrupted`, `probe_timeout`, `unknown`.
+
+## `config.toml`
+
+Path: `${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is
+optional; unknown keys or invalid values stop the daemon with a message naming
+the key and line. A leading `~/` in path values expands to the home directory.
+
+| Key | Type | Default |
+|---|---|---|
+| `server.port` | integer `1..65535` | `7264` |
+| `server.allowed_hosts` | string array | `[]` |
+| `aria2.path` | non-empty string | `"aria2c"` |
+| `aria2.rpc_port` | integer `1..65535` | `7265` |
+| `aria2.max_concurrent_downloads` | integer `1..20` | `3` |
+| `aria2.connections_per_download` | integer `1..16` | `8` |
+| `aria2.extra_options` | string array | `[]` |
+| `downloads.default_dir` | string | `"~/Downloads"` |
+| `downloads.history_limit` | integer `100..100000` | `2000` |
+| `torrent.seed_minutes` | integer `>= 0` | `0` |
+| `push.enabled` | boolean | `true` |
+| `push.contact` | string (`https:` or `mailto:`) | `"https://github.com/SandunRathsara/sangria"` |
+
+`server.port` and `aria2.rpc_port` must differ. `aria2.extra_options` entries
+are trimmed allowlisted `key=value` lines; keys are normalized to lowercase,
+managed/unsafe/hook keys are rejected, and diagnostics never echo option
+values.
+
+Daemon environment overrides: `SANGRIA_CONFIG` (config file path),
+`SANGRIA_DATA_DIR` (state directory), `SANGRIA_WEB_DIR` (built web directory),
+and `SANGRIA_PORT` (overrides `server.port`; must differ from
+`aria2.rpc_port`).
+
+## On-disk state schema `schema: 1`
+
+State lives in `<data>/` (default `$XDG_DATA_HOME/sangria/data`, otherwise
+`~/.local/share/sangria/data`), directory mode `0700`, files mode `0600`.
+Every state file has top-level `"schema": 1`. A higher schema number is
+treated as unreadable.
+
+- `downloads.json`:
+  `{ "schema": 1, "next_id": number, "downloads": [StoredDownload] }`.
+  `StoredDownload` has `schema: 1` plus the `Download` fields except the
+  live-only `speed_bps`, `eta_seconds`, `connections`, `seeders`, plus
+  `gid: string | null` and `average_speed_bps: number`.
+- `locations.json`:
+  `{ "schema": 1, "next_id": number, "locations": [StoredLocation] }`.
+  `StoredLocation` is `Location` without `available`: `id`, `name`, `path`,
+  `icon`, `is_default`, `position`.
+- `push.json`:
+  `{ "schema": 1, "subscriptions": [ { "endpoint", "p256dh", "auth", "added_at_ms" } ] }`.
+- `vapid.json`:
+  `{ "schema": 1, "private_key": string, "public_key": string }` (base64url
+  keys; private key never returned by the API).
+
+## CLI
+
+- `sangria serve` — starts the daemon (also the default with no arguments).
+  Exit `0` on clean shutdown after SIGINT/SIGTERM; exit `1` on config, bind,
+  store, push, or server failure.
+- `sangria version` (`--version`, `-V`) — prints `sangria <version>`. Exit
+  `0` on success; exit `1` on write failure.
+- `sangria doctor` — prints one `OK`/`FAIL` line per diagnostic check. Exit
+  `0` when all checks pass; exit `1` when any check fails or config cannot
+  load.
+
+An unrecognized command prints `usage: sangria <serve|version|doctor>` to
+stderr and exits `2`.
+
+## Installer (`install.sh`)
+
+Flags:
+
+- `-h`, `--help`: print usage and exit `0`.
+- `--uninstall`: remove service, Sangria's own `tailscale serve` entry,
+  program files, and symlink; keep configuration, state, and downloads.
+- `--purge`: must be combined with `--uninstall`; also removes configuration
+  and state, never downloaded files.
+- `--`: end option parsing.
+
+Environment variables:
+
+| Variable | Meaning |
+|---|---|
+| `SANGRIA_REPO` | GitHub `owner/repository` (default `SandunRathsara/sangria`) |
+| `SANGRIA_VERSION` | Release version to install (default: latest release) |
+| `SANGRIA_TARBALL` | Local `.tar.gz` archive instead of downloading |
+| `SANGRIA_SHA256SUMS` | Checksum file used with `SANGRIA_TARBALL` |
+| `SANGRIA_PORT` | Daemon loopback port (default `7264`) |
+| `SANGRIA_HTTPS_PORT` | `tailscale serve` HTTPS port (default tries `443`, `8443`, `10000`) |
+| `SANGRIA_NO_TAILSCALE` | `1` skips `tailscale serve` publishing |
+| `SANGRIA_NO_SERVICE` | `1` installs files only and skips service setup |
+
+Installer exit codes: `0` on success or `--help`; `1` on validation,
+download, checksum, service, or Tailscale publish failure. The installer
+refuses to run as root (`exit 1`).
+
+## Compatibility gates
+
+- `daemon/compat_tests.blood` validates `fixtures/v1_api_snapshot.json`,
+  rejects removed/renamed/retyped fields and accepts additive fields, executes
+  every v1 route against `SangriaExchange`, cross-checks the compiled router
+  count (27 API routes + 2 static routes), validates all seven SSE event
+  payloads, and replays `fixtures/v02_client_replay.json` against an upgraded
+  daemon with a cached `v0.2.x` client request sequence.
+- `web/tests/contracts.test.ts` validates the snapshot against the TypeScript
+  web contract types, error codes, SSE events, and existing fixtures, and runs
+  the same additive-only validator negative tests.
+- CI commands: `./scripts/check.sh daemon` and `./scripts/check.sh web`.
