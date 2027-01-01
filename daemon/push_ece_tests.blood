@@ -166,43 +166,81 @@ test "encrypt_for_subscription_and_key_validation" {
             "!!!not-base64!!!",
             auth,
         )
-        t27_expect_error(bad_b64, 422u16, "bad_subscription")
+        t27_expect_error(bad_b64, 400u16, "bad_subscription")
 
         let wrong_p256: Result<(), SangriaError> = try push_validate_keys(
             wrong_len_p256dh,
             auth,
         )
-        t27_expect_error(wrong_p256, 422u16, "bad_subscription")
+        t27_expect_error(wrong_p256, 400u16, "bad_subscription")
 
         let wrong_auth: Result<(), SangriaError> = try push_validate_keys(
             p256dh,
             wrong_len_auth,
         )
-        t27_expect_error(wrong_auth, 422u16, "bad_subscription")
+        t27_expect_error(wrong_auth, 400u16, "bad_subscription")
 
         let bad_point: Result<(), SangriaError> = try push_validate_keys(
             invalid_point,
             auth,
         )
-        t27_expect_error(bad_point, 422u16, "bad_subscription")
+        t27_expect_error(bad_point, 400u16, "bad_subscription")
 
         let too_much_pad: str = "$p256dh==="
         let bad_pad: Result<(), SangriaError> = try push_validate_keys(
             too_much_pad,
             auth,
         )
-        t27_expect_error(bad_pad, 422u16, "bad_subscription")
+        t27_expect_error(bad_pad, 400u16, "bad_subscription")
 
         let bad_enc_p256: Result<Vec<u8>, SangriaError> = try {
             push_encrypt_for_subscription(invalid_point, auth, plain.view_of())?
         }
-        t27_expect_error(bad_enc_p256, 422u16, "bad_subscription")
+        t27_expect_error(bad_enc_p256, 400u16, "bad_subscription")
 
         let bad_enc_auth: Result<Vec<u8>, SangriaError> = try {
             push_encrypt_for_subscription(p256dh, wrong_len_auth, plain.view_of())?
         }
-        t27_expect_error(bad_enc_auth, 422u16, "bad_subscription")
+        t27_expect_error(bad_enc_auth, 400u16, "bad_subscription")
     }
+}
+
+test "encrypt_rejects_oversized_input_and_reports_own_key_as_internal" {
+    let p256dh: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-"
+    p256dh.push("AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
+    let auth: str = "BTBZMqHH6r4Tts7J_aSIgg"
+    let long_key: str = p256dh.clone()
+    long_key.push(t27_repeat("A", 4096u64))
+    t27_expect_error(try push_validate_keys(long_key, auth), 400u16, "bad_subscription")
+    let long_auth: str = auth.clone()
+    long_auth.push(t27_repeat("A", 4096u64))
+    t27_expect_error(try push_validate_keys(p256dh, long_auth), 400u16, "bad_subscription")
+    t27_expect_error(try push_validate_keys("", auth), 400u16, "bad_subscription")
+    t27_expect_error(try push_validate_keys(p256dh, ""), 400u16, "bad_subscription")
+    t27_expect_error(try push_validate_keys("é$p256dh", auth), 400u16, "bad_subscription")
+
+    provide { std.sys.Random.Fixed } {
+        // The largest message fills one 4096-byte record exactly (RFC 8291 §4).
+        let fits: Vec<u8> = Vec.filled<u8>(3993u64, 0x61u8)
+        let enc: Vec<u8> = push_encrypt_for_subscription(p256dh, auth, fits.view_of())?
+        assert enc.len() == 4096u64
+        let over: Vec<u8> = Vec.filled<u8>(3994u64, 0x61u8)
+        let over_res: Result<Vec<u8>, SangriaError> =
+            try push_encrypt_for_subscription(p256dh, auth, over.view_of())
+        t27_expect_error(over_res, 500u16, "internal")
+    }
+
+    let ua: Vec<u8> = t27_decode_b64url(p256dh)?
+    let zero_key: [u8; 32] = [0u8; 32]
+    let zero16: [u8; 16] = [0u8; 16]
+    let own_key: Result<Vec<u8>, SangriaError> = try push_encrypt_deterministic(
+        zero_key,
+        zero16,
+        zero16,
+        ua.view_of(),
+        "x",
+    )
+    t27_expect_error(own_key, 500u16, "internal")
 }
 
 test "payload_builders_and_byte_formatting" {

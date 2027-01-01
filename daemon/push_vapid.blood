@@ -31,13 +31,16 @@ priv struct VapidDerInt {
 }
 
 priv const VAPID_EXP_SECONDS: u64 = 43200u64
+priv const PUSH_MAX_ENDPOINT_BYTES: u64 = 2048u64
+priv const PUSH_MAX_HOST_BYTES: u64 = 253u64
+priv const PUSH_MAX_LABEL_BYTES: u64 = 63u64
 
 priv fn vapid_internal_error(msg: str) -> SangriaError {
     sangria_error(500u16, "internal", msg)
 }
 
 priv fn vapid_bad_subscription(msg: str) -> SangriaError {
-    sangria_error(422u16, "bad_subscription", msg)
+    sangria_error(400u16, "bad_subscription", msg)
 }
 
 priv fn vapid_bytes32(raw: Vec<u8>) -> [u8; 32] fails { SangriaError } {
@@ -178,7 +181,7 @@ pub fn vapid_load_or_create() -> VapidKeyPair needs { Store, std.sys.Random } fa
     }
 }
 
-// --- URL origin helpers (no traps on arbitrary input) ---
+// --- URL helpers (no traps on arbitrary input) ---
 
 priv fn vapid_lower_byte(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 {
@@ -203,17 +206,19 @@ priv fn vapid_starts_with_ci(s: str, prefix: str) -> bool {
     true
 }
 
-priv fn vapid_has_space_or_control(s: str) -> bool {
+// Only visible ASCII without a backslash: some URL parsers read `\` as `/`, so
+// accepting it could let this check and the HTTP client disagree on the host.
+priv fn push_url_bytes_ok(s: str) -> bool {
     let n: u64 = s.len()
     let i: u64 = 0u64
     while i < n {
         let b: u8 = s.byte(i)
-        if b <= 32u8 || b == 127u8 {
-            return true
+        if b <= 32u8 || b >= 127u8 || b == 92u8 {
+            return false
         }
         i = i + 1u64
     }
-    false
+    true
 }
 
 priv fn vapid_slice(s: str, start: u64, end: u64) -> Option<str> {
@@ -225,46 +230,6 @@ priv fn vapid_slice(s: str, start: u64, end: u64) -> Option<str> {
         return .None
     }
     .Some(s[start..end].clone())
-}
-
-priv fn vapid_find_byte_from(s: str, needle: u8, start: u64) -> Option<u64> {
-    let n: u64 = s.len()
-    if start >= n {
-        return .None
-    }
-    let i: u64 = start
-    while i < n {
-        if s.byte(i) == needle {
-            return .Some(i)
-        }
-        i = i + 1u64
-    }
-    .None
-}
-
-priv fn vapid_find_last_byte(
-    s: str,
-    needle: u8,
-    start: u64,
-    end_in: u64,
-) -> Option<u64> {
-    let n: u64 = s.len()
-    let mut_end: u64 = end_in
-    if mut_end > n {
-        mut_end = n
-    }
-    if start >= mut_end {
-        return .None
-    }
-    let found: Option<u64> = .None
-    let i: u64 = start
-    while i < mut_end {
-        if s.byte(i) == needle {
-            found = .Some(i)
-        }
-        i = i + 1u64
-    }
-    found
 }
 
 priv fn vapid_find_authority_end(s: str) -> u64 {
@@ -280,85 +245,115 @@ priv fn vapid_find_authority_end(s: str) -> u64 {
     n
 }
 
-priv fn vapid_valid_hostname(s: str) -> bool {
-    let n: u64 = s.len()
-    if n == 0u64 {
+// Whether the lower-case `host` is a public-style DNS name: at least two
+// letter/digit/hyphen labels of 1..63 bytes, at most 253 bytes in total, and a
+// last label that starts with a letter. The last rule refuses every IPv4
+// spelling (dotted, short, decimal, octal and hex), since each ends in a number.
+priv fn push_dns_host_ok(host: str) -> bool {
+    let n: u64 = host.len()
+    if n == 0u64 || n > PUSH_MAX_HOST_BYTES {
         return false
     }
+    let labels: u64 = 0u64
+    let label_start: u64 = 0u64
     let i: u64 = 0u64
-    while i < n {
-        let b: u8 = s.byte(i)
-        let is_alpha: bool = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
-        let is_digit: bool = b >= 48u8 && b <= 57u8
-        if !is_alpha && !is_digit && b != 45u8 && b != 46u8 {
-            return false
+    while i <= n {
+        if i == n || host.byte(i) == 46u8 {
+            let label_len: u64 = i - label_start
+            if label_len == 0u64 || label_len > PUSH_MAX_LABEL_BYTES {
+                return false
+            }
+            if host.byte(label_start) == 45u8 || host.byte(i - 1u64) == 45u8 {
+                return false
+            }
+            labels = labels + 1u64
+            if i < n {
+                label_start = i + 1u64
+            }
+        } else {
+            let b: u8 = host.byte(i)
+            let is_alpha: bool = b >= 97u8 && b <= 122u8
+            let is_digit: bool = b >= 48u8 && b <= 57u8
+            if !is_alpha && !is_digit && b != 45u8 {
+                return false
+            }
         }
         i = i + 1u64
     }
-    true
-}
-
-priv fn vapid_valid_ipv6_inner(s: str) -> bool {
-    let n: u64 = s.len()
-    if n == 0u64 {
+    let last_first: u8 = host.byte(label_start)
+    if labels < 2u64 || last_first < 97u8 || last_first > 122u8 {
         return false
     }
-    let i: u64 = 0u64
-    while i < n {
-        let b: u8 = s.byte(i)
-        let is_hex: bool = (b >= 48u8 && b <= 57u8)
-            || (b >= 65u8 && b <= 70u8)
-            || (b >= 97u8 && b <= 102u8)
-        if !is_hex && b != 58u8 && b != 46u8 {
-            return false
-        }
-        i = i + 1u64
-    }
-    true
+    !host.ends_with(".localhost")
 }
 
-priv fn vapid_all_digits(s: str) -> bool {
-    let n: u64 = s.len()
-    if n == 0u64 {
-        return false
-    }
-    let i: u64 = 0u64
-    while i < n {
-        let b: u8 = s.byte(i)
-        if b < 48u8 || b > 57u8 {
-            return false
-        }
-        i = i + 1u64
-    }
-    true
+// --- Push service host allowlist ---
+
+priv fn push_default_allowed_hosts() -> Vec<str> {
+    let hosts: Vec<str> = Vec.new<str>()
+    hosts.push("fcm.googleapis.com")
+    hosts.push("android.googleapis.com")
+    hosts.push("*.push.services.mozilla.com")
+    hosts.push("*.push.apple.com")
+    hosts.push("*.notify.windows.com")
+    hosts
 }
 
-priv fn vapid_parse_port(s: str) -> Option<u64> {
-    if !vapid_all_digits(s) {
+// Normalize one `push.allowed_hosts` entry to lower case. `.None` unless it is an
+// exact DNS name or `*.` followed by a DNS name of at least two labels.
+pub fn push_normalize_allowed_host(raw: str) -> Option<str> {
+    let lower: str = std.text.ascii_lower_str(raw)
+    let base: str = if lower.starts_with("*.") {
+        match vapid_slice(lower, 2u64, lower.len()) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+    } else {
+        lower.clone()
+    }
+    if !push_dns_host_ok(base) {
         return .None
     }
-    let parsed: Option<u64> = try {
-        .Some(std.num.parse_u64(s)?)
-    } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow { .. } => .None,
+    .Some(lower)
+}
+
+// `*.suffix` needs at least one label before the suffix, so the bare suffix does
+// not match; any other rule is an exact match. Both sides are lower case.
+priv fn push_host_matches(host: str, rule: str) -> bool {
+    if !rule.starts_with("*.") {
+        return host == rule
     }
-    match parsed {
-        .Some(port) => {
-            if port >= 1u64 && port <= 65535u64 {
-                .Some(port)
-            } else {
-                .None
-            }
-        },
-        .None => .None,
+    match vapid_slice(rule, 1u64, rule.len()) {
+        .Some(suffix) => host.len() > suffix.len() && host.ends_with(suffix),
+        .None => false,
     }
 }
 
-// Extract RFC 8292 `aud` origin from an https:// push endpoint URL.
-pub fn vapid_endpoint_origin(endpoint: str) -> str fails { SangriaError } {
+priv fn push_host_allowed(host: str, extra_hosts: Vec<str>) -> bool {
+    for rule in push_default_allowed_hosts() {
+        if push_host_matches(host, rule) {
+            return true
+        }
+    }
+    for rule in extra_hosts {
+        if push_host_matches(host, rule) {
+            return true
+        }
+    }
+    false
+}
+
+// --- Endpoint validation ---
+
+// Strictly parse a push endpoint URL and return its lower-case DNS host. Accepts
+// only https, a DNS name, and port 443 (omitted or explicit). Error messages
+// never include the endpoint, which is a bearer capability.
+priv fn push_endpoint_host(endpoint: str) -> str fails { SangriaError } {
     let n: u64 = endpoint.len()
-    if n == 0u64 || vapid_has_space_or_control(endpoint) {
+    if n > PUSH_MAX_ENDPOINT_BYTES {
+        fail vapid_bad_subscription("Push endpoint is too long.")
+    }
+    if n == 0u64 || !push_url_bytes_ok(endpoint) {
         fail vapid_bad_subscription("Push endpoint is not a valid https URL.")
     }
     if !vapid_starts_with_ci(endpoint, "https://") {
@@ -368,99 +363,49 @@ pub fn vapid_endpoint_origin(endpoint: str) -> str fails { SangriaError } {
         .Some(v) => v,
         .None => fail vapid_bad_subscription("Push endpoint is not a valid https URL."),
     }
-    let auth_end: u64 = vapid_find_authority_end(rest)
-    let authority: str = match vapid_slice(rest, 0u64, auth_end) {
+    let authority: str = match vapid_slice(rest, 0u64, vapid_find_authority_end(rest)) {
         .Some(v) => v,
         .None => fail vapid_bad_subscription("Push endpoint is not a valid https URL."),
     }
-    let at_opt: Option<u64> =
-        vapid_find_last_byte(authority, 64u8, 0u64, authority.len())
-    let hostport: str = match at_opt {
-        .Some(at) => match vapid_slice(authority, at + 1u64, authority.len()) {
-            .Some(v) => v,
-            .None => fail vapid_bad_subscription("Push endpoint is not a valid https URL."),
-        },
-        .None => authority.clone(),
+    if authority.contains("@") {
+        fail vapid_bad_subscription("Push endpoint must not contain credentials.")
     }
-    let hp_len: u64 = hostport.len()
-    if hp_len == 0u64 {
-        fail vapid_bad_subscription("Push endpoint has no host.")
-    }
-    let host_output: str = ""
-    let port_output: Option<u64> = .None
-    if hostport.starts_with("[") {
-        let close_opt: Option<u64> =
-            vapid_find_byte_from(hostport, 93u8, 1u64)
-        let close: u64 = match close_opt {
+    let host_raw: str = if authority.ends_with(":443") {
+        match vapid_slice(authority, 0u64, authority.len() - 4u64) {
             .Some(v) => v,
-            .None => fail vapid_bad_subscription("Push endpoint has an invalid IPv6 host."),
+            .None => fail vapid_bad_subscription("Push endpoint has an invalid host."),
         }
-        let inner: str = match vapid_slice(hostport, 1u64, close) {
-            .Some(v) => v,
-            .None => fail vapid_bad_subscription("Push endpoint has an invalid IPv6 host."),
-        }
-        if !vapid_valid_ipv6_inner(inner) {
-            fail vapid_bad_subscription("Push endpoint has an invalid IPv6 host.")
-        }
-        if close + 1u64 < hp_len {
-            if hostport.byte(close + 1u64) != 58u8 {
-                fail vapid_bad_subscription("Push endpoint has an invalid authority.")
-            }
-            let port_str: str = match vapid_slice(hostport, close + 2u64, hp_len) {
-                .Some(v) => v,
-                .None => fail vapid_bad_subscription("Push endpoint has an invalid port."),
-            }
-            let port: Option<u64> = vapid_parse_port(port_str)
-            match port {
-                .Some(v) => {
-                    port_output = .Some(v)
-                },
-                .None => fail vapid_bad_subscription("Push endpoint has an invalid port."),
-            }
-        }
-        let bracket: str = match vapid_slice(hostport, 0u64, close + 1u64) {
-            .Some(v) => v,
-            .None => fail vapid_bad_subscription("Push endpoint has an invalid IPv6 host."),
-        }
-        host_output = std.text.ascii_lower_str(bracket)
     } else {
-        let colon_opt: Option<u64> =
-            vapid_find_byte_from(hostport, 58u8, 0u64)
-        let host_part: str = match colon_opt {
-            .Some(colon) => match vapid_slice(hostport, 0u64, colon) {
-                .Some(v) => v,
-                .None => fail vapid_bad_subscription("Push endpoint has no host."),
-            },
-            .None => hostport.clone(),
-        }
-        if colon_opt is .Some(colon) {
-            let port_str: str = match vapid_slice(hostport, colon + 1u64, hp_len) {
-                .Some(v) => v,
-                .None => fail vapid_bad_subscription("Push endpoint has an invalid port."),
-            }
-            let port: Option<u64> = vapid_parse_port(port_str)
-            match port {
-                .Some(v) => {
-                    port_output = .Some(v)
-                },
-                .None => fail vapid_bad_subscription("Push endpoint has an invalid port."),
-            }
-        }
-        if !vapid_valid_hostname(host_part) {
-            fail vapid_bad_subscription("Push endpoint has an invalid host.")
-        }
-        host_output = std.text.ascii_lower_str(host_part)
+        authority.clone()
     }
-    match port_output {
-        .None => "https://$host_output",
-        .Some(port) => {
-            if port == 443u64 {
-                "https://$host_output"
-            } else {
-                "https://$host_output:$port"
-            }
-        },
+    // Any colon left is another port or an IPv6 literal; both are refused here.
+    if host_raw.contains(":") {
+        fail vapid_bad_subscription("Push endpoint must be a host name on port 443.")
     }
+    let host: str = std.text.ascii_lower_str(host_raw)
+    if !push_dns_host_ok(host) {
+        fail vapid_bad_subscription("Push endpoint has an invalid host.")
+    }
+    host
+}
+
+// Validate a subscription endpoint: strict URL hygiene plus the push service
+// host allowlist (built-in rules and normalized `push.allowed_hosts` entries).
+pub fn push_validate_endpoint(
+    endpoint: str,
+    extra_hosts: Vec<str>,
+) fails { SangriaError } {
+    let host: str = push_endpoint_host(endpoint)?
+    if !push_host_allowed(host, extra_hosts) {
+        fail vapid_bad_subscription("Push service host is not allowed.")
+    }
+}
+
+// RFC 8292 `aud` origin of a push endpoint URL. The port is always the https
+// default, so it never appears in the origin.
+pub fn vapid_endpoint_origin(endpoint: str) -> str fails { SangriaError } {
+    let host: str = push_endpoint_host(endpoint)?
+    "https://$host"
 }
 
 // Produce an ES256 VAPID JWT with claims aud, exp = now + 12 h, sub = contact.

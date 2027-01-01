@@ -4,8 +4,15 @@ namespace sangria
 // Crypto flow adapted from the verified T-04 spike (spikes/push/main.blood).
 // Never embed subscriber keys or auth secrets in error messages.
 
+// base64url sizes of a 65-byte point and a 16-byte secret, with optional padding.
+priv const PUSH_MAX_P256DH_CHARS: u64 = 88u64
+priv const PUSH_MAX_AUTH_CHARS: u64 = 24u64
+// RFC 8291 §4: one 4096-byte message minus the 86-byte header, the 1-byte
+// delimiter and the 16-byte tag.
+priv const PUSH_MAX_PLAINTEXT: u64 = 3993u64
+
 priv fn push_bad_subscription() -> SangriaError {
-    sangria_error(422u16, "bad_subscription", "The push subscription keys are not valid.")
+    sangria_error(400u16, "bad_subscription", "The push subscription keys are not valid.")
 }
 
 priv fn push_internal_error() -> SangriaError {
@@ -36,8 +43,9 @@ priv fn push_fixed65(v: Vec<u8>) -> [u8; 65] fails { SangriaError } {
     out
 }
 
-priv fn push_b64url_decode(s: str) -> Vec<u8> fails { SangriaError } {
+priv fn push_b64url_decode(s: str, max_chars: u64) -> Vec<u8> fails { SangriaError } {
     let total: u64 = s.len()
+    if total > max_chars { fail push_bad_subscription() }
     let pad: u64 = 0u64
     while pad < total && s.byte(total - 1u64 - pad) == 61u8 {
         pad = pad + 1u64
@@ -55,8 +63,8 @@ priv fn push_b64url_decode(s: str) -> Vec<u8> fails { SangriaError } {
 }
 
 pub fn push_validate_keys(p256dh_b64: str, auth_b64: str) fails { SangriaError } {
-    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64)?
-    let auth: Vec<u8> = push_b64url_decode(auth_b64)?
+    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64, PUSH_MAX_P256DH_CHARS)?
+    let auth: Vec<u8> = push_b64url_decode(auth_b64, PUSH_MAX_AUTH_CHARS)?
     if p256dh.len() != 65u64 { fail push_bad_subscription() }
     if auth.len() != 16u64 { fail push_bad_subscription() }
     let point: [u8] = p256dh.view_of()
@@ -89,7 +97,8 @@ pub fn push_encrypt_deterministic(
     ua_public: [u8],
     plaintext: [u8],
 ) -> Vec<u8> fails { SangriaError } {
-    if !tls.p256_scalar_valid(as_private) { fail push_bad_subscription() }
+    if !tls.p256_scalar_valid(as_private) { fail push_internal_error() }
+    if plaintext.len() > PUSH_MAX_PLAINTEXT { fail push_internal_error() }
     if ua_public.len() != 65u64 { fail push_bad_subscription() }
     if ua_public[0] != 0x04u8 { fail push_bad_subscription() }
     if !tls.ec_point_valid(tls.Curve.P256, ua_public) {
@@ -105,8 +114,10 @@ pub fn push_encrypt_deterministic(
     }
     let ecdh_secret: [u8; 32] = shared.expose()
     shared.wipe()
+    defer { std.crypto.Wipe.wipe_in_place(mut ecdh_secret) }
 
     let prk_key: [u8; 32] = std.crypto.hkdf_sha256_extract(auth_secret, ecdh_secret)
+    defer { std.crypto.Wipe.wipe_in_place(mut prk_key) }
 
     let key_info = std.bytes.Bytes.with_capacity(144u64)
     key_info.push_str("WebPush: info")
@@ -119,8 +130,11 @@ pub fn push_encrypt_deterministic(
     } catch {
         std.crypto.HkdfError.OutputTooLong => fail push_internal_error(),
     }
+    defer { std.crypto.Wipe.wipe_in_place(mut ikm_vec) }
     let ikm: [u8; 32] = push_fixed32(ikm_vec)?
+    defer { std.crypto.Wipe.wipe_in_place(mut ikm) }
     let prk: [u8; 32] = std.crypto.hkdf_sha256_extract(salt, ikm)
+    defer { std.crypto.Wipe.wipe_in_place(mut prk) }
 
     let cek_info = std.bytes.Bytes.with_capacity(28u64)
     cek_info.push_str("Content-Encoding: aes128gcm")
@@ -130,7 +144,9 @@ pub fn push_encrypt_deterministic(
     } catch {
         std.crypto.HkdfError.OutputTooLong => fail push_internal_error(),
     }
+    defer { std.crypto.Wipe.wipe_in_place(mut cek_vec) }
     let cek: [u8; 16] = push_fixed16(cek_vec)?
+    defer { std.crypto.Wipe.wipe_in_place(mut cek) }
 
     let nonce_info = std.bytes.Bytes.with_capacity(24u64)
     nonce_info.push_str("Content-Encoding: nonce")
@@ -147,6 +163,7 @@ pub fn push_encrypt_deterministic(
     let record = std.bytes.Bytes.with_capacity(plaintext.len + 1u64)
     record.push_bytes(plaintext)
     record.push_byte(0x02u8)
+    defer { std.crypto.Wipe.wipe_in_place(mut record) }
 
     let out = std.bytes.Bytes.with_capacity(103u64 + plaintext.len)
     out.push_bytes(salt)
@@ -169,8 +186,8 @@ pub fn push_encrypt_for_subscription(
     auth_b64: str,
     plaintext: [u8],
 ) -> Vec<u8> needs { std.sys.Random } fails { SangriaError } {
-    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64)?
-    let auth: Vec<u8> = push_b64url_decode(auth_b64)?
+    let p256dh: Vec<u8> = push_b64url_decode(p256dh_b64, PUSH_MAX_P256DH_CHARS)?
+    let auth: Vec<u8> = push_b64url_decode(auth_b64, PUSH_MAX_AUTH_CHARS)?
     if p256dh.len() != 65u64 { fail push_bad_subscription() }
     if auth.len() != 16u64 { fail push_bad_subscription() }
     let ua_view: [u8] = p256dh.view_of()
@@ -184,6 +201,7 @@ pub fn push_encrypt_for_subscription(
     }
     let salt: [u8; 16] = push_fixed16(salt_raw)?
     let as_private: [u8; 32] = push_random_scalar()?
+    defer { std.crypto.Wipe.wipe_in_place(mut as_private) }
     push_encrypt_deterministic(as_private, salt, auth_secret, ua_view, plaintext)?
 }
 

@@ -207,9 +207,40 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 
 | Method and path | Request | Response |
 |---|---|---|
-| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `endpoint` must be an `https://` URL, else `422 bad_subscription`. At most 50 subscriptions; the oldest is dropped beyond that. `404 push_disabled` when push is off. |
+| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `400 bad_subscription` when the endpoint, a key or the subscription count breaks the rules below. `404 push_disabled` when push is off. |
 | `POST /api/push/unsubscribe` | `{ "endpoint": "https://…" }` | `204` (idempotent) |
 | `POST /api/push/test` | `{ "endpoint": "https://…" }` | `202`. Queues one test message (section 7) to that subscription. `404 subscription_not_found`. |
+
+**Subscription rules (SSRF protection).** `POST /api/push/subscribe` stores nothing and
+returns `400 bad_subscription` unless all of these hold. The message never repeats the
+endpoint or a key.
+
+- `endpoint` is at most 2048 bytes of visible ASCII with no backslash and starts with
+  `https://` (any letter case).
+- The authority has no `@` (no credentials) and no port other than `:443`.
+- The host is a DNS name of at least two labels and at most 253 bytes. Each label is 1–63
+  letters, digits or hyphens and does not start or end with a hyphen. The last label starts
+  with a letter. This refuses every IPv4 spelling (dotted, short, decimal, octal, hex),
+  IPv6 literals, a trailing dot and non-ASCII names. `localhost` and `*.localhost` are refused.
+- The host is on the push service allowlist, compared without regard to case:
+  - `fcm.googleapis.com`
+  - `android.googleapis.com`
+  - `*.push.services.mozilla.com`
+  - `*.push.apple.com`
+  - `*.notify.windows.com`
+  - every `push.allowed_hosts` entry (section 8)
+- `keys.p256dh` is base64url of a valid 65-byte uncompressed P-256 point (at most 88
+  characters) and `keys.auth` is base64url of 16 bytes (at most 24 characters). Trailing `=`
+  padding is accepted.
+- At most 50 subscriptions are stored. A new endpoint beyond that is refused; no existing
+  subscription is dropped. Subscribing a known endpoint again always refreshes it.
+
+A plain rule matches that exact host only. A `*.` rule matches one or more labels before the
+suffix, on a label boundary: `*.push.apple.com` matches `web.push.apple.com` but not
+`push.apple.com` or `evilpush.apple.com`.
+
+The endpoint rules are checked again before every delivery, so a stored subscription whose
+host is no longer allowed is kept but never contacted.
 
 ### 3.6 Static files
 
@@ -251,12 +282,12 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 
 | Status | Codes |
 |---|---|
-| 400 | `bad_json` (body is not valid JSON), `bad_request` |
+| 400 | `bad_json` (body is not valid JSON), `bad_request`, `bad_subscription` |
 | 403 | `forbidden_host`, `forbidden_origin`, `bad_content_type`, `dir_not_readable`, `dir_not_writable` |
 | 404 | `not_found`, `download_not_found`, `probe_not_found`, `location_not_found`, `dir_not_found`, `subscription_not_found`, `push_disabled` |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
 | 413 | `body_too_large` (over 256 KiB) |
-| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable` |
+| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `dir_unavailable` |
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
 
@@ -339,7 +370,18 @@ Decrypted payload (JSON, at most 1000 bytes; `title` and `body` are truncated to
 
 Service worker behaviour: on `push`, always show a notification with `title`, `body`, `tag` = `"download-" + download_id` (so a retry replaces the earlier one) and the app icon. On `notificationclick`, focus an open app window and navigate it to `url`, or open a new window at `url`.
 
-Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete the subscription. `429` or `5xx` → retry up to 3 times with back-off (2 s, 10 s, 60 s), then drop the message. Any other status → log and drop.
+Sender behaviour: any `2xx` response → done. `404` or `410` → delete the subscription. `429` or `5xx` → retry up to 3 times with back-off (5 s, 15 s, 60 s), then drop the message. Any other status → log and drop. Redirects are never followed.
+
+Transport errors: connection, DNS, timeout, body-read and dropped-connection errors are
+retried like `5xx`. These are final after one attempt: a certificate that is expired, not yet
+valid, from an unknown CA, for another host or otherwise invalid; any other TLS handshake or
+protocol failure; a host that resolves to a private or other non-global address; a cleartext
+or invalid URL; a redirect; and a response over 64 KiB or malformed.
+
+Each dropped message logs one line,
+`sangria push: delivery failed category=<category> attempts=<n>`, for example
+`tls_cert_expired`, `private_address`, `endpoint_not_allowed`, `timeout` or
+`http_status_403`. It never contains the endpoint, a key or the error detail.
 
 ---
 
@@ -361,6 +403,16 @@ Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+| `push.allowed_hosts` | array of strings | `[]` | Extra push service hosts, added to the built-in list |
+
+`push.allowed_hosts` is for self-hosted push services such as UnifiedPush. Each entry is a DNS
+host name (`push.example.org`) or a `*.` wildcard over a suffix of at least two labels
+(`*.up.example.org`), matched as described in section 3.5 and stored in lower case. An entry
+with a scheme, port, path, credentials, spaces or IP address, a single label, `*`, `*.com` or a
+`*` anywhere else fails with `bad_config` naming the one-based `push.allowed_hosts[N]` entry.
+An entry only extends the host list: the service must still use HTTPS on port 443 with a
+certificate the system trusts, and resolve to public addresses only. A push service on a LAN
+or tailnet address cannot be used.
 
 `aria2.extra_options` entries are validated strictly. Each entry is trimmed and must be
 `key=value` with a non-empty key made of ASCII letters, digits, and `-`; keys are normalized

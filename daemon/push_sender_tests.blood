@@ -9,6 +9,11 @@ priv fn t28_p256dh() -> str {
     s
 }
 
+// Test hosts are not on the built-in allowlist, so tests opt in like a user would.
+priv fn t28_hosts() -> Vec<str> {
+    ["push.example.test"]
+}
+
 priv fn t28_auth() -> str {
     "BTBZMqHH6r4Tts7J_aSIgg"
 }
@@ -168,6 +173,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
             let disabled_state = push_state_init(
                 false,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?;
             defer disabled_state.release_mutex()
             let ch1 = std.sync.Channel.new<PushJob>(16u64)
@@ -192,6 +198,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
             let state = push_state_init(
                 true,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer state.release_mutex()
             let ch2 = std.sync.Channel.new<PushJob>(16u64)
@@ -212,7 +219,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                     t28_sub_req("http://push.example.test/ep"),
                     1000u64,
                 )
-                t28_expect_error(bad_url, 422u16, "bad_subscription")
+                t28_expect_error(bad_url, 400u16, "bad_subscription")
 
                 let bad_key_req: PushSubscribeRequest = PushSubscribeRequest {
                     endpoint: "https://push.example.test/ep",
@@ -223,7 +230,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                 }
                 let bad_keys: Result<(), SangriaError> =
                     try Push.subscribe(bad_key_req, 1000u64)
-                t28_expect_error(bad_keys, 422u16, "bad_subscription")
+                t28_expect_error(bad_keys, 400u16, "bad_subscription")
 
                 let ep1: str = "https://push.example.test/ep1"
                 Push.subscribe(t28_sub_req(ep1), 1000u64)?
@@ -239,31 +246,26 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
                     .None => assert false,
                 }
 
+                // ep1 plus ep-0..ep-48 fill the limit; new endpoints are refused.
                 let i: u64 = 0u64
-                while i < 52u64 {
+                while i < 49u64 {
                     let ep: str = "https://push.example.test/ep-${i}"
                     Push.subscribe(t28_sub_req(ep), 3000u64 + i)?
                     i = i + 1u64
                 }
+                assert t28_state_len(state) == 50u64
+                let over: Result<(), SangriaError> = try Push.subscribe(
+                    t28_sub_req("https://push.example.test/ep-49"),
+                    5000u64,
+                )
+                t28_expect_error(over, 400u16, "bad_subscription")
                 let capped: PushFile = Store.load_push()?
                 assert capped.subscriptions.len() == 50u64
-                assert !t28_has_endpoint(capped, ep1)
-                assert !t28_has_endpoint(
-                    capped,
-                    "https://push.example.test/ep-0",
-                )
-                assert !t28_has_endpoint(
-                    capped,
-                    "https://push.example.test/ep-1",
-                )
-                assert t28_has_endpoint(
-                    capped,
-                    "https://push.example.test/ep-2",
-                )
-                assert t28_has_endpoint(
-                    capped,
-                    "https://push.example.test/ep-51",
-                )
+                assert t28_has_endpoint(capped, ep1)
+                assert t28_has_endpoint(capped, "https://push.example.test/ep-48")
+                assert !t28_has_endpoint(capped, "https://push.example.test/ep-49")
+                // A known endpoint still refreshes at the limit.
+                Push.subscribe(t28_sub_req(ep1), 6000u64)?
                 assert t28_state_len(state) == 50u64
 
                 Push.unsubscribe("https://push.example.test/ep-2")?
@@ -280,6 +282,7 @@ test "push_subscribe_cap_50_idempotent_unsubscribe_and_disabled" {
             let disabled_state2 = push_state_init(
                 false,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer disabled_state2.release_mutex()
             let ch3 = std.sync.Channel.new<PushJob>(4u64)
@@ -312,6 +315,7 @@ test "push_deliver_201_sends_vapid_and_aes128gcm_headers" {
             let state = push_state_init(
                 true,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer state.release_mutex()
             let pub_b64: str = t28_state_pub_b64(state)
@@ -393,6 +397,7 @@ test "push_deliver_404_and_410_prunes_subscription_from_store" {
             let state = push_state_init(
                 true,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer state.release_mutex()
 
@@ -485,6 +490,7 @@ test "push_deliver_429_and_5xx_retries_up_to_3_times_then_succeeds_or_drops" {
             let state = push_state_init(
                 true,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer state.release_mutex()
             let job: PushJob = t28_job(endpoint, "{\"type\":\"test\"}")
@@ -573,6 +579,7 @@ test "push_live_notify_and_test_push_background_worker_end_to_end" {
             let state = push_state_init(
                 true,
                 "mailto:alerts@example.test",
+                t28_hosts(),
             )?
             defer state.release_mutex()
             let worker_state = state.share()
@@ -653,6 +660,597 @@ test "push_live_notify_and_test_push_background_worker_end_to_end" {
                 let saved_after: PushFile = Store.load_push()?
                 assert saved_after.subscriptions.len() == 1u64
             }
+        }
+    }
+}
+
+// --- Subscribe-time and send-time endpoint policy ---
+
+test "push_subscribe_enforces_allowlist_and_key_sizes" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", [])?
+            defer state.release_mutex()
+            let ch = std.sync.Channel.new<PushJob>(4u64)
+            defer std.sync.Channel.release(move ch)
+            let sink = ch.sink()
+            provide { Push.Live(state, move sink) } {
+                Push.subscribe(t28_sub_req("https://fcm.googleapis.com/fcm/send/a"), 1u64)?
+                Push.subscribe(
+                    t28_sub_req("https://updates.push.services.mozilla.com/wpush/v2/a"),
+                    2u64,
+                )?
+                let bad: Vec<str> = [
+                    "https://push.example.test/ep",
+                    "https://evilfcm.googleapis.com/x",
+                    "https://169.254.169.254/latest",
+                    "https://fcm.googleapis.com:8443/push",
+                ]
+                for url in bad {
+                    let res: Result<(), SangriaError> =
+                        try Push.subscribe(t28_sub_req(url), 3u64)
+                    t28_expect_error(res, 400u16, "bad_subscription")
+                }
+                let big: str = t28_p256dh()
+                big.push("AAAAAAAA")
+                let big_key: Result<(), SangriaError> = try Push.subscribe(
+                    PushSubscribeRequest {
+                        endpoint: "https://fcm.googleapis.com/fcm/send/b",
+                        keys: PushKeys { p256dh: big, auth: t28_auth() },
+                    },
+                    4u64,
+                )
+                t28_expect_error(big_key, 400u16, "bad_subscription")
+            }
+            assert t28_state_len(state) == 2u64
+        }
+    }
+}
+
+test "push_state_init_bounds_a_stored_file_to_50" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let stored: Vec<StoredPushSubscription> = Vec.new<StoredPushSubscription>()
+            for i in 0..60u64 {
+                stored.push(StoredPushSubscription {
+                    endpoint: "https://push.example.test/ep-${i}",
+                    p256dh: t28_p256dh(),
+                    auth: t28_auth(),
+                    added_at_ms: i,
+                })
+            }
+            Store.save_push(PushFile { schema: SCHEMA_VERSION, subscriptions: stored })?
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            assert t28_state_len(state) == 50u64
+        }
+    }
+}
+
+test "push_deliver_never_contacts_a_stored_endpoint_that_is_not_allowed" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", [])?
+            defer state.release_mutex()
+            let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_cfg) } {
+                http.ClientStubCtrl.on(
+                    http.Method.Post,
+                    http.StubMatch.Any,
+                    201u16,
+                    "",
+                )
+                let bad: Vec<str> = [
+                    "https://push.example.test/old",
+                    "https://127.0.0.1/old",
+                    "http://fcm.googleapis.com/old",
+                ]
+                for url in bad {
+                    assert !push_deliver_job(
+                        state,
+                        t28_job(url, "{}"),
+                        1_893_456_000u64,
+                        t28_zero_delays3(),
+                    )
+                }
+                assert http.ClientStubCtrl.request_count() == 0u64
+            }
+            let log: str = std.sys.Stdio.Capture.stderr_text()?
+            assert log.contains("category=endpoint_not_allowed attempts=0")
+            assert !log.contains("/old")
+        }
+    }
+}
+
+// --- Failure classification ---
+
+priv struct T28ErrorCase {
+    kind: http.RequestError,
+    category: str,
+    attempts: u64,
+}
+
+priv fn t28_error_case(
+    kind: http.RequestError,
+    category: str,
+    attempts: u64,
+) -> T28ErrorCase {
+    T28ErrorCase { kind: kind.clone(), category: category.clone(), attempts }
+}
+
+priv fn t28_tls(kind: http.TlsErrorKind) -> http.RequestError {
+    http.RequestError.Tls { kind, detail: "SECRET-DETAIL" }
+}
+
+priv fn t28_error_cases() -> Vec<T28ErrorCase> {
+    let d: str = "SECRET-DETAIL"
+    [
+        t28_error_case(t28_tls(http.TlsErrorKind.Expired), "tls_cert_expired", 1u64),
+        t28_error_case(t28_tls(http.TlsErrorKind.UnknownCa), "tls_unknown_ca", 1u64),
+        t28_error_case(
+            t28_tls(http.TlsErrorKind.HostnameMismatch),
+            "tls_hostname_mismatch",
+            1u64,
+        ),
+        t28_error_case(t28_tls(http.TlsErrorKind.BadCert), "tls_bad_cert", 1u64),
+        t28_error_case(t28_tls(http.TlsErrorKind.Disabled), "tls_disabled", 1u64),
+        t28_error_case(t28_tls(http.TlsErrorKind.Protocol), "tls_protocol", 1u64),
+        t28_error_case(t28_tls(http.TlsErrorKind.Handshake), "tls_handshake", 1u64),
+        t28_error_case(
+            http.RequestError.PrivateAddress { host: d.clone(), addr: "10.0.0.1" },
+            "private_address",
+            1u64,
+        ),
+        t28_error_case(http.RequestError.Insecure, "insecure_scheme", 1u64),
+        t28_error_case(
+            http.RequestError.InvalidUrl { detail: d.clone() },
+            "invalid_url",
+            1u64,
+        ),
+        t28_error_case(
+            http.RequestError.BadRedirect { detail: d.clone() },
+            "redirect_refused",
+            1u64,
+        ),
+        t28_error_case(
+            http.RequestError.Downgrade { target: d.clone() },
+            "redirect_refused",
+            1u64,
+        ),
+        t28_error_case(
+            http.RequestError.TooManyRedirects { max: 0u8 },
+            "redirect_refused",
+            1u64,
+        ),
+        t28_error_case(http.RequestError.Cancelled, "cancelled", 1u64),
+        // Transient failures keep the initial try plus three retries.
+        t28_error_case(t28_tls(http.TlsErrorKind.Closed), "tls_closed", 4u64),
+        t28_error_case(http.RequestError.Connect { detail: d.clone() }, "connect", 4u64),
+        t28_error_case(
+            http.RequestError.Dns { host: d.clone(), detail: d.clone() },
+            "dns",
+            4u64,
+        ),
+        t28_error_case(
+            http.RequestError.Timeout { phase: http.TimeoutPhase.Connect },
+            "timeout",
+            4u64,
+        ),
+        t28_error_case(
+            http.RequestError.Transport { detail: d.clone() },
+            "transport",
+            4u64,
+        ),
+        t28_error_case(
+            http.RequestError.BodyRead { detail: d.clone() },
+            "body_read",
+            4u64,
+        ),
+    ]
+}
+
+test "push_deliver_classifies_errors_and_never_retries_permanent_ones" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            for case in t28_error_cases() {
+                std.sys.Stdio.Capture.clear_stderr()
+                let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+                provide { http.Client.Stub(move stub_cfg) } {
+                    http.ClientStubCtrl.on_error(
+                        http.Method.Post,
+                        http.StubMatch.Any,
+                        case.kind.clone(),
+                    )
+                    assert !push_deliver_job(
+                        state,
+                        t28_job("https://push.example.test/sub/capability", "{}"),
+                        1_893_456_000u64,
+                        t28_zero_delays3(),
+                    )
+                    assert http.ClientStubCtrl.request_count() == case.attempts
+                }
+                let log: str = std.sys.Stdio.Capture.stderr_text()?
+                assert log
+                    == "sangria push: delivery failed category=${case.category} attempts=${case.attempts}\n"
+            }
+        }
+    }
+}
+
+test "push_deliver_treats_redirects_and_oversized_replies_as_final" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        provide { Store.Files("/data", 100u64) } {
+            let state = push_state_init(true, "mailto:alerts@example.test", t28_hosts())?
+            defer state.release_mutex()
+            let job: PushJob = t28_job("https://push.example.test/sub/a", "{}")
+            for status in [301u16, 302u16, 303u16, 307u16, 308u16] {
+                let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+                provide { http.Client.Stub(move stub_cfg) } {
+                    let headers: http.ClientHeaders = http.ClientHeaders.new()
+                    headers.set("Location", "https://push.example.test/next")?
+                    http.ClientStubCtrl.set_default_reply(.Some(http.StubReply.Ok {
+                        status,
+                        headers,
+                        body: [],
+                    }))
+                    assert !push_deliver_job(
+                        state,
+                        job,
+                        1_893_456_000u64,
+                        t28_zero_delays3(),
+                    )
+                    let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+                    assert requests.len() == 1u64
+                    for req in requests {
+                        assert req.url == job.endpoint
+                    }
+                }
+            }
+            let redirects: str = std.sys.Stdio.Capture.stderr_text()?
+            assert redirects.contains("category=redirect_refused attempts=1")
+            assert redirects.lines().len() == 5u64
+
+            std.sys.Stdio.Capture.clear_stderr()
+            let big: str = ""
+            for _i in 0..65537u64 {
+                big.push("x")
+            }
+            let stub_big: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_big) } {
+                http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Any, 500u16, big)
+                assert !push_deliver_job(
+                    state,
+                    job,
+                    1_893_456_000u64,
+                    t28_zero_delays3(),
+                )
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+            let big_log: str = std.sys.Stdio.Capture.stderr_text()?
+            assert big_log.contains("category=response_too_large attempts=1")
+
+            // RFC 8030 success is any 2xx, and a 4xx is final.
+            let stub_ok: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_ok) } {
+                http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Any, 204u16, "")
+                assert push_deliver_job(state, job, 1_893_456_000u64, t28_zero_delays3())
+            }
+            let stub_403: http.ClientStubConfig = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move stub_403) } {
+                http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Any, 403u16, "")
+                assert !push_deliver_job(state, job, 1_893_456_000u64, t28_zero_delays3())
+                assert http.ClientStubCtrl.request_count() == 1u64
+            }
+        }
+    }
+}
+
+// --- Live transport policy and TLS verification (loopback only) ---
+
+priv layer T28FixedLookup(addrs: Vec<str>): http.HostLookup {
+    fn resolve(_host: str) -> Vec<str> fails { http.FetchError } {
+        addrs.clone()
+    }
+}
+
+priv fn t28_fetch_category(url: str) -> str needs { http.Client } {
+    let req: http.ClientRequest = http.ClientRequest.post(url)
+    match try http.Client.execute(req) {
+        .Ok(resp) => "status_${resp.status}",
+        .Err(err) => {
+            let failure: PushFailure = push_classify_error(err)
+            if failure.retryable {
+                "retry:${failure.category}"
+            } else {
+                failure.category.clone()
+            }
+        },
+    }
+}
+
+test "push_client_config_refuses_cleartext_and_private_addresses" {
+    let cfg: http.ClientFetchConfig = push_client_config()
+    assert !cfg.allow_http
+    assert !cfg.allow_private_ips
+
+    let blocked: Vec<str> = [
+        "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
+        "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1",
+    ]
+    for addr in blocked {
+        // One bad answer among good ones refuses the whole request before any dial.
+        provide {
+            T28FixedLookup(["93.184.216.34", addr.clone()]),
+            std.sys.Net.Live,
+            std.sys.Poll.Live,
+            std.sys.Clock.Live,
+            std.sys.Random.Live,
+            std.sys.TlsRoots.Empty,
+            http.ClientFetch(push_client_config()),
+        } {
+            assert t28_fetch_category("https://fcm.googleapis.com/x") == "private_address"
+            assert t28_fetch_category("http://fcm.googleapis.com/x") == "insecure_scheme"
+        }
+    }
+}
+
+priv fn t28_key(tag: u8) -> [u8; 32] {
+    let key: [u8; 32] = [0u8; 32]
+    key[0] = tag
+    key[31] = tag
+    key
+}
+
+priv fn t28_serial(tag: u8) -> [u8; 16] {
+    let serial: [u8; 16] = [0u8; 16]
+    serial[0] = 0x80u8
+    serial[15] = tag
+    serial
+}
+
+priv fn t28_validity(from_sec: i64, to_sec: i64) -> tls.CertValidity {
+    tls.CertValidity {
+        not_before: std.time.Timestamp { ns: from_sec * 1_000_000_000 },
+        not_after: std.time.Timestamp { ns: to_sec * 1_000_000_000 },
+    }
+}
+
+priv fn t28_root(name: str, tag: u8) -> Vec<u8> fails { tls.CertWriteError } {
+    tls.cert_ca_p256(tls.CertAuthority {
+        common_name: name.clone(),
+        key: t28_key(tag),
+        serial: t28_serial(tag),
+        validity: t28_validity(1_000_000_000, 4_000_000_000),
+    })?
+}
+
+priv fn t28_server(
+    host: str,
+    validity: tls.CertValidity,
+) -> tls.TlsServer fails { tls.CertWriteError, tls.ServerConfigError } {
+    let root: Vec<u8> = t28_root("sangria test root", 1u8)?
+    let leaf: Vec<u8> = tls.cert_leaf_p256(
+        host,
+        validity,
+        root.view_of(),
+        t28_key(1u8),
+        t28_key(2u8),
+        t28_serial(9u8),
+    )?
+    let chain: Vec<u8> = tls.cert_pem(leaf.view_of())
+    let key_pem: Vec<u8> = tls.p256_pkcs8_pem(t28_key(2u8))?
+    let identity = tls.ServerIdentity.from_pem(
+        chain.view_of(),
+        key_pem.view_of(),
+        ["push.example.test"],
+    )?
+    tls.TlsServer.from_config(tls.ServerConfig {
+        identities: [identity],
+        alpn: ["http/1.1"],
+    })?
+}
+
+// Answers every request with a redirect, so one reply proves both that the
+// handshake succeeded and that the client does not follow `Location`.
+@derive(Copy)
+priv struct T28RedirectHandler {
+    served: u64,
+}
+
+impl http.Handler for T28RedirectHandler {
+    fn check_head(
+        mut _h: Self,
+        _head: http.RequestHead,
+        _rx: [u8],
+        _date: [u8],
+        mut _tx: std.bytes.Bytes,
+    ) -> bool {
+        true
+    }
+
+    fn handle(
+        mut h: Self,
+        _req: http.WireRequest,
+        _rx: [u8],
+        _date: [u8],
+        _close: bool,
+        mut tx: std.bytes.Bytes,
+    ) {
+        h.served = h.served + 1u64
+        tx.push_str("HTTP/1.1 302 Found\r\nLocation: https://push.example.test/next\r\n")
+        tx.push_str("Content-Length: 0\r\n\r\n")
+    }
+}
+
+// Accept one TLS connection and return how many requests it carried.
+priv fn t28_serve_one(listener: std.os.Fd, server: tls.TlsServer) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let fd: std.os.Fd = std.sys.Net.accept(listener) catch {
+        std.sys.IoError { .. } => return 0u64,
+    }
+    let deadline: u64 = http.read_deadline(std.sys.Clock.now(), 5_000u64)
+    let handler: T28RedirectHandler = T28RedirectHandler { served: 0u64 }
+    // A client that refuses the certificate ends the connection with an error;
+    // the request count is the whole answer.
+    let _ended: Result<(), http.FetchError> = try {
+        match http.accept_tls(move fd, server, http.H2Config.streaming(), deadline)? {
+            http.Negotiated.Http1 { peer } => {
+                http.H1Server.serve(move peer, mut handler, http.Config { max_requests: 1u64 })?
+            },
+            http.Negotiated.Http2 { peer } => peer.close(),
+        }
+    }
+    handler.served
+}
+
+// Validity offsets are seconds from now. The trusted root is `root_name` with key
+// `root_tag`; the CA that signed the leaf is "sangria test root" with key 1.
+priv struct T28CertCase {
+    cert_host: str,
+    from_sec: i64,
+    to_sec: i64,
+    root_name: str,
+    root_tag: u8,
+    category: str,
+    served: u64,
+}
+
+priv fn t28_cert_cases() -> Vec<T28CertCase> {
+    let host: str = "push.example.test"
+    let root: str = "sangria test root"
+    let day: i64 = 86_400
+    [
+        // Trusted, current and matching: one request, and its redirect is returned
+        // as a plain response instead of being followed.
+        T28CertCase {
+            cert_host: host.clone(),
+            from_sec: 0 - day,
+            to_sec: day,
+            root_name: root.clone(),
+            root_tag: 1u8,
+            category: "status_302",
+            served: 1u64,
+        },
+        // Every broken certificate is permanent, and no request bytes (endpoint
+        // path, VAPID token, payload) reach the server.
+        T28CertCase {
+            cert_host: host.clone(),
+            from_sec: 0 - 2 * day,
+            to_sec: 0 - day,
+            root_name: root.clone(),
+            root_tag: 1u8,
+            category: "tls_cert_expired",
+            served: 0u64,
+        },
+        // `http` reports a certificate that is not valid yet as expired too.
+        T28CertCase {
+            cert_host: host.clone(),
+            from_sec: day,
+            to_sec: 2 * day,
+            root_name: root.clone(),
+            root_tag: 1u8,
+            category: "tls_cert_expired",
+            served: 0u64,
+        },
+        T28CertCase {
+            cert_host: "other.example.test",
+            from_sec: 0 - day,
+            to_sec: day,
+            root_name: root.clone(),
+            root_tag: 1u8,
+            category: "tls_hostname_mismatch",
+            served: 0u64,
+        },
+        T28CertCase {
+            cert_host: host.clone(),
+            from_sec: 0 - day,
+            to_sec: day,
+            root_name: "some other root",
+            root_tag: 7u8,
+            category: "tls_unknown_ca",
+            served: 0u64,
+        },
+        // Signed by a CA that only shares the trusted root's name.
+        T28CertCase {
+            cert_host: host.clone(),
+            from_sec: 0 - day,
+            to_sec: day,
+            root_name: root.clone(),
+            root_tag: 7u8,
+            category: "tls_bad_cert",
+            served: 0u64,
+        },
+    ]
+}
+
+test "push_client_verifies_certificates_in_a_real_tls_handshake" {
+    // Only the private-address rule differs from `push_client_config()`: the
+    // server is on loopback.
+    let cfg: http.ClientFetchConfig = http.ClientFetchConfig {
+        allow_http: push_client_config().allow_http,
+        allow_private_ips: true,
+    }
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.tasks.PoolTasks,
+        std.sys.TlsRoots.Test,
+        T28FixedLookup(["127.0.0.1"]),
+    } {
+        let now: i64 = std.sys.Clock.wall().ns / 1_000_000_000
+        for case in t28_cert_cases() {
+            let listener: std.os.Fd = std.sys.Net.listen(
+                std.sys.SocketAddr.localhost(0u16),
+                std.sys.ListenOptions { backlog: 4 },
+            )?
+            defer std.sys.Net.close_quiet(move listener)
+            let port: u16 = std.sys.Net.local_port(listener)?
+            let server: tls.TlsServer = t28_server(
+                case.cert_host,
+                t28_validity(now + case.from_sec, now + case.to_sec),
+            )?
+            defer server.close()
+            std.sys.TlsRoots.Test.set_der([t28_root(case.root_name, case.root_tag)?])
+            let got: (str, u64) = scope {
+                let client: std.tasks.Task<str, std.tasks.NoError> = fork {
+                    provide { http.ClientFetch(cfg) } {
+                        t28_fetch_category("https://push.example.test:$port/sub")
+                    }
+                }
+                let served: u64 = t28_serve_one(listener, server)
+                (client.join_ok(), served)
+            }
+            assert got.0 == case.category
+            assert got.1 == case.served
         }
     }
 }
