@@ -65,7 +65,7 @@ function themeMeta(): HTMLMetaElement {
   if (!meta) {
     meta = document.createElement('meta');
     meta.setAttribute('name', 'theme-color');
-    meta.setAttribute('content', '#140b0f');
+    meta.setAttribute('content', '#111113');
     document.head.appendChild(meta);
   }
   return meta;
@@ -108,7 +108,7 @@ beforeEach(async () => {
   window.history.replaceState({}, '', '/');
   window.localStorage.clear();
   document.documentElement.removeAttribute('data-theme');
-  themeMeta().setAttribute('content', '#140b0f');
+  themeMeta().setAttribute('content', '#111113');
   delete (window as unknown as { sangriaTheme?: unknown }).sangriaTheme;
 });
 
@@ -290,7 +290,7 @@ describe('AppHeader', () => {
     const speed = container.querySelector('.header-stats__speed');
     expect(speed?.textContent).toContain(formatSpeed(5 * 1024 * 1024));
     expect(speed?.getAttribute('aria-label')).toBe(t('header.speedLabel'));
-    expect(speed?.querySelector('use')?.getAttribute('href')).toBe('#i-down');
+    expect(speed?.querySelector('svg')).toBeNull();
     expect(container.querySelector('.header-stats__active')?.textContent).toBe(
       t('header.active', { count: 2 }),
     );
@@ -603,17 +603,17 @@ describe('theme and motion helpers', () => {
 
     settingsStore.setTheme('light');
     expect(document.documentElement.dataset.theme).toBe('light');
-    expect(meta.getAttribute('content')).toBe('#fbf5f3');
+    expect(meta.getAttribute('content')).toBe('#ffffff');
     expect(window.localStorage.getItem('sangria.theme')).toBe('light');
 
     settingsStore.setTheme('dark');
     expect(document.documentElement.dataset.theme).toBe('dark');
-    expect(meta.getAttribute('content')).toBe('#140b0f');
+    expect(meta.getAttribute('content')).toBe('#111113');
     expect(window.localStorage.getItem('sangria.theme')).toBe('dark');
 
     settingsStore.setTheme('system');
     expect(document.documentElement.hasAttribute('data-theme')).toBe(false);
-    expect(meta.getAttribute('content')).toBe('#140b0f');
+    expect(meta.getAttribute('content')).toBe('#111113');
     expect(window.localStorage.getItem('sangria.theme')).toBeNull();
   });
 

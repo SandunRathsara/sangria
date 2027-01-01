@@ -35,7 +35,7 @@
     </div>
     <div class="update-prompt__actions">
       <Button variant="ghost" onclick={handleLater}>{t('update.later')}</Button>
-      <Button variant="primary" onclick={handleReload}>{t('update.reload')}</Button>
+      <Button variant="secondary" onclick={handleReload}>{t('update.reload')}</Button>
     </div>
   </div>
 {/if}
@@ -46,19 +46,19 @@
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: var(--space-1) var(--space-3);
-    padding: var(--space-4) var(--space-4) var(--space-3);
+    padding: var(--space-3);
     background: var(--color-surface-2);
-    border: 1px solid var(--color-accent-text);
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
   .update-prompt > :global(.icon) {
-    color: var(--color-accent-text);
+    color: var(--color-text-2);
   }
   .update-prompt__title {
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .update-prompt__body {
     color: var(--color-text-2);

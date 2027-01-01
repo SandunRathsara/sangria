@@ -66,7 +66,7 @@
   {#if variant === 'list'}
     <div class="app-header__inner">
       <a class="app-header__brand" href="/" onclick={(event) => handleInternalClick(event, '/')}>
-        <img class="app-header__logo" src="/icon.svg" alt="" width="28" height="28" />
+        <img class="app-header__logo" src="/icon.svg" alt="" width="20" height="20" />
         {t('app.name')}
       </a>
       <div class="app-header__spacer"></div>
@@ -77,7 +77,6 @@
       {:else if showRunning}
         <div class="header-stats">
           <span class="header-stats__speed num" aria-label={t('header.speedLabel')}>
-            <Icon name="down" size="sm" />
             {speedText}
           </span>
           <span class="header-stats__active num">{activeText}</span>
@@ -94,7 +93,7 @@
         disabled={addIsDisabled}
         onclick={onAddClick}
       >
-        {t('header.add')}
+        <span class="app-header__add-label">{t('header.add')}</span>
       </Button>
       <a
         class="icon-button"
@@ -132,7 +131,7 @@
   .app-header__inner {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2);
     max-width: calc(var(--size-content) + 2 * var(--space-4));
     height: var(--size-header);
     margin: 0 auto;
@@ -142,23 +141,22 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: var(--size-touch);
+    min-height: var(--size-control);
     border-radius: var(--radius-sm);
-    font-size: var(--text-lg);
-    font-weight: var(--weight-bold);
-    letter-spacing: -0.01em;
+    font-size: var(--text-md);
+    font-weight: var(--weight-semibold);
   }
   .app-header__logo {
-    width: 1.75rem;
-    height: 1.75rem;
+    width: 1.25rem;
+    height: 1.25rem;
     display: block;
   }
   .app-header__spacer {
     flex: 1;
   }
   .app-header__title {
-    font-size: var(--text-lg);
-    line-height: var(--leading-lg);
+    font-size: var(--text-md);
+    line-height: var(--leading-md);
     font-weight: var(--weight-semibold);
   }
   .app-header__inner--page {
@@ -166,44 +164,64 @@
     padding-left: var(--space-1);
     gap: var(--space-1);
   }
-  :global(.app-header__add) {
-    display: none;
-  }
+  /* Narrow: two short lines of figures, and an add button with its icon only,
+     so that everything fits from 320px */
   .header-stats {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
-    text-align: right;
-  }
-  .header-stats__speed {
-    display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
-  }
-  .header-stats__speed :global(.icon) {
-    color: var(--color-accent-text);
-  }
-  .header-stats__active {
+    color: var(--color-text-2);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
-    color: var(--color-text-2);
+    white-space: nowrap;
   }
-  .header-stats--quiet {
-    color: var(--color-text-2);
-    font-size: var(--text-sm);
+  .app-header__inner :global(.app-header__add) {
+    flex: none;
+    width: var(--size-control-sm);
+    min-height: var(--size-control-sm);
+    padding: 0;
+  }
+  @media (max-width: 639.98px) {
+    .app-header__add-label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+  /* Touch: a 44px target that looks 32px */
+  @media (max-width: 639.98px) and (pointer: coarse) {
+    .app-header__inner :global(.app-header__add) {
+      border-width: 6px;
+      border-radius: calc(var(--radius-md) + 6px);
+      background-clip: padding-box;
+      margin: 0 calc(-1 * var(--space-1));
+    }
   }
   @media (min-width: 640px) {
     .app-header__inner {
+      gap: var(--space-3);
       padding: 0 var(--space-4);
+    }
+    .header-stats {
+      flex-direction: row;
+      font-size: var(--text-sm);
+      line-height: var(--leading-sm);
+    }
+    .header-stats__active::before {
+      content: '·';
+      display: inline-block;
+      width: var(--space-4);
+      text-align: center;
+      color: var(--color-text-3);
+    }
+    .app-header__inner :global(.app-header__add) {
+      width: auto;
+      padding: var(--space-1) var(--space-3);
     }
     .app-header__inner--page {
       padding-left: var(--space-2);
-    }
-    :global(.app-header__add) {
-      display: inline-flex;
     }
   }
 </style>

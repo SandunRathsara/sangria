@@ -57,25 +57,33 @@
 
 <style>
   .connection-banner {
-    background: var(--color-warning-soft);
+    background: var(--color-surface-2);
     border-bottom: 1px solid var(--color-border);
   }
   .connection-banner__inner {
     display: flex;
-    gap: var(--space-3);
+    gap: var(--space-2);
     max-width: calc(var(--size-content) + 2 * var(--space-4));
     margin: 0 auto;
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
   .connection-banner :global(.icon) {
+    margin-top: 1px;
     color: var(--color-warning);
   }
   .connection-banner__title {
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .connection-banner__body {
     color: var(--color-text-2);
+  }
+  @media (min-width: 640px) {
+    .connection-banner__inner > div {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--space-2);
+    }
   }
 </style>

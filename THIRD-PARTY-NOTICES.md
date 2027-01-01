@@ -16,6 +16,25 @@ versions; see each upstream project for the full licence text.
   with a copyright and licence comment beside it.
 - **Licence text:** https://github.com/lucide-icons/lucide/blob/main/LICENSE
 
+### Inter
+
+- **Version:** latin variable subset from `@fontsource-variable/inter` 6.0.2
+- **Licence:** SIL Open Font License 1.1 (OFL-1.1)
+- **Homepage:** https://rsms.me/inter/
+- **Use:** Interface font, bundled as a woff2 file in the web app.
+- **Licence text:** `web/public/licenses/LICENSE-Inter.txt`, shipped as
+  `licenses/LICENSE-Inter.txt` in the web app
+
+### JetBrains Mono
+
+- **Version:** latin variable subset from `@fontsource-variable/jetbrains-mono`
+  6.0.2
+- **Licence:** SIL Open Font License 1.1 (OFL-1.1)
+- **Homepage:** https://www.jetbrains.com/lp/mono/
+- **Use:** Font for links and paths, bundled as a woff2 file in the web app.
+- **Licence text:** `web/public/licenses/LICENSE-JetBrains-Mono.txt`,
+  shipped as `licenses/LICENSE-JetBrains-Mono.txt` in the web app
+
 ### aria2
 
 - **Version:** 1.36 or newer (1.37.0 is the reference version)

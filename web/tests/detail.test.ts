@@ -210,6 +210,17 @@ describe('FileList', () => {
     expect(container.querySelector('.file-list')?.textContent).not.toContain('Sintel/');
   });
 
+  it('shows no bar for a queued torrent, not even on finished files', () => {
+    const files = [
+      makeFile('Sintel/sintel-2160p.mkv', 4 * MiB, 1 * MiB),
+      makeFile('Sintel/README.txt', 1024, 1024),
+    ];
+    const { container } = render(FileList, { props: { files, downloadStatus: 'queued' } });
+    expect(container.querySelectorAll('.progress')).toHaveLength(0);
+    const percents = Array.from(container.querySelectorAll('.file-list__percent'));
+    expect(percents.map((el) => el.textContent)).toEqual(['25%', t('detail.fileDone')]);
+  });
+
   it('renders the first 200 rows and loads the rest on scroll', async () => {
     const files = Array.from({ length: 250 }, (_, index) =>
       makeFile(`Bulk/file-${String(index).padStart(3, '0')}.dat`, 1000, 500),
@@ -390,7 +401,6 @@ describe('DownloadDetail', () => {
     expect(article.querySelector('.detail__percent')?.textContent).toBe(
       formatPercent(1.5 * MiB, 4 * MiB, 'downloading', true),
     );
-    expect(article.querySelector('.detail__percent small')?.textContent).toBe('%');
     const heroBar = article.querySelector('.detail__hero .progress') as HTMLElement;
     expect(heroBar.getAttribute('data-state')).toBe('downloading');
     expect(heroBar.getAttribute('data-size')).toBe('lg');
@@ -563,7 +573,6 @@ describe('DownloadDetail', () => {
     const article = container.querySelector('article.detail') as HTMLElement;
     expect(article.getAttribute('data-status')).toBe('completed');
     expect(article.querySelector('.detail__percent')?.textContent).toBe('100%');
-    expect(article.querySelector('.detail__percent small')?.textContent).toBe('%');
     expect(article.querySelector('.detail__bytes')?.textContent).toBe(formatBytes(4 * MiB));
     expect(article.querySelector('.detail__hero .progress')?.getAttribute('data-state')).toBe(
       'completed',

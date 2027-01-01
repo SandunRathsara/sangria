@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import AddButton from './components/AddButton.svelte';
+  import AddShortcut from './components/AddShortcut.svelte';
   import AddDialog from './components/AddDialog.svelte';
   import AppHeader from './components/AppHeader.svelte';
   import ConnectionBanner from './components/ConnectionBanner.svelte';
@@ -185,7 +185,7 @@
     <ConnectionBanner />
 
     {#snippet listContent(contentId: string, selectedId: number | null)}
-      <main class="page" id={contentId}>
+      <main class="page page--list" id={contentId}>
         <h1 class="visually-hidden">{t('app.name')}</h1>
         <Downloads
           {filter}
@@ -204,7 +204,6 @@
         </div>
         <aside class="split__detail page page--detail" aria-label={t('detail.title')}>
           <div class="split__detail-header">
-            <span>{t('detail.title')}</span>
             <a
               class="icon-button"
               href="/"
@@ -254,11 +253,7 @@
     {:else}
       {@render listContent('main-content', null)}
     {/if}
-    <AddButton
-      visible={route.name === 'downloads'}
-      disabled={connectionStore.isStale}
-      onclick={handleAddClick}
-    />
+    <AddShortcut disabled={connectionStore.isStale} onclick={handleAddClick} />
   </div>
   <AddDialog
     open={addDialogOpen}
@@ -277,16 +272,14 @@
     max-width: calc(var(--size-content) + 2 * var(--space-4));
     margin: 0 auto;
     padding: var(--space-4) calc(var(--space-4) + var(--safe-right))
-      calc(var(--size-fab) + var(--space-12) + var(--safe-bottom))
-      calc(var(--space-4) + var(--safe-left));
+      calc(var(--space-8) + var(--safe-bottom)) calc(var(--space-4) + var(--safe-left));
   }
-  .page--reading {
-    max-width: calc(var(--size-reading) + 2 * var(--space-4));
-    padding-bottom: calc(var(--space-8) + var(--safe-bottom));
+  .page--list {
+    padding-top: 0;
   }
+  .page--reading,
   .page--detail {
     max-width: calc(var(--size-reading) + 2 * var(--space-4));
-    padding-bottom: calc(var(--space-8) + var(--safe-bottom));
   }
   .page__intro {
     color: var(--color-text-2);
@@ -298,9 +291,8 @@
     display: none;
   }
   @media (min-width: 640px) {
-    .page {
-      padding-top: var(--space-6);
-      padding-bottom: calc(var(--space-12) + var(--safe-bottom));
+    .page--list {
+      padding-top: var(--space-2);
     }
   }
   @media (max-width: 1099.98px) {
@@ -314,16 +306,15 @@
       display: none;
     }
     :global(.split .app-header--list .app-header__inner) {
-      max-width: calc(var(--size-content) + var(--size-panel) + 3 * var(--space-6));
-      padding: 0 var(--space-6);
+      max-width: calc(var(--size-content) + var(--size-panel) + 3 * var(--space-4));
     }
     .split__columns {
       display: grid;
       grid-template-columns: minmax(0, var(--size-content)) var(--size-panel);
-      gap: var(--space-6);
+      gap: var(--space-4);
       justify-content: center;
       align-items: start;
-      padding: 0 var(--space-6);
+      padding: 0 var(--space-4);
     }
     .split :global(.page) {
       max-width: none;
@@ -334,28 +325,30 @@
     }
     .split .split__detail {
       position: sticky;
-      top: calc(var(--size-header) + var(--safe-top) + var(--space-6));
-      max-height: calc(100dvh - var(--size-header) - var(--safe-top) - 2 * var(--space-6));
+      top: calc(var(--size-header) + var(--safe-top) + var(--space-4));
+      max-height: calc(100dvh - var(--size-header) - var(--safe-top) - 2 * var(--space-4));
       overflow-y: auto;
       overscroll-behavior: contain;
-      margin-top: var(--space-6);
-      padding: 0 var(--space-5) var(--space-5);
+      margin-top: var(--space-4);
+      padding: var(--space-4);
       background: var(--color-surface);
       border: 1px solid var(--color-border);
       border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-2);
     }
     .split .split__detail-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
+      display: block;
       position: sticky;
       top: 0;
       z-index: var(--z-card-action);
+      height: 0;
+      text-align: right;
+    }
+    .split .split__detail :global(.detail__head) {
+      padding-right: var(--space-8);
+    }
+    .split .split__detail-header .icon-button {
+      margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0 0;
       background: var(--color-surface);
-      margin: 0 calc(-1 * var(--space-3)) var(--space-1) 0;
-      padding: var(--space-2) 0;
-      font-weight: var(--weight-semibold);
     }
   }
 </style>

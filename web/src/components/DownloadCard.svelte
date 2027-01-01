@@ -79,9 +79,6 @@
 
   const kindMeta = $derived(KIND_META[download.kind] ?? KIND_META.http);
   const kindLabel = $derived(t(kindMeta.labelKey));
-  const tileTone = $derived(
-    download.status === 'downloading' || download.status === 'preparing' ? 'accent' : undefined,
-  );
   const linkHref = $derived(href ?? `/downloads/${download.id}`);
   const progressLabel = $derived(t('progress.label', { name: download.name }));
 
@@ -158,19 +155,18 @@
         valueText = `${percentText}, ${failedBytesText}`;
         break;
       case 'queued':
-        if (totalBytes !== null && Number.isFinite(totalBytes) && totalBytes > 0) {
-          valueText = `${percentText}, ${t('progress.bytes', {
-            done: formatBytes(completed),
-            total: formatBytes(totalBytes),
-          })}`;
-        } else {
-          valueText = t('progress.queued');
-        }
+        valueText = '';
         break;
     }
 
     const showProgress =
-      status === 'completed' ? justChanged : status === 'failed' ? completed > 0 : true;
+      status === 'completed'
+        ? justChanged
+        : status === 'failed'
+          ? completed > 0
+          : status === 'queued'
+            ? totalBytes !== null
+            : true;
 
     const name = download.name;
     const remove: ActionView = {
@@ -231,7 +227,6 @@
       bytesUnknownText,
       pausedBytesText,
       failedBytesText,
-      completedBytesText,
       etaText,
       barValue,
       valueText,
@@ -275,7 +270,7 @@
   data-status={download.status}
   data-selected={selected ? 'true' : undefined}
 >
-  <span class="tile" data-tone={tileTone} role="img" aria-label={kindLabel}>
+  <span class="glyph" role="img" aria-label={kindLabel}>
     <Icon name={kindMeta.icon} />
   </span>
   <div class="download-card__main">
@@ -291,26 +286,28 @@
       <StatusLabel status={download.status} {justChanged} />
       {#if download.status === 'completed'}
         {#if download.total_bytes !== null || download.completed_bytes > 0}
-          <span class="num">{formatBytes(download.total_bytes ?? download.completed_bytes)}</span>
+          <span class="download-card__size num"
+            >{formatBytes(download.total_bytes ?? download.completed_bytes)}</span
+          >
         {/if}
-        <span>{download.location_name}</span>
+        <span class="download-card__location">{download.location_name}</span>
         {#if download.finished_at_ms !== null}
-          <time class="num">{formatFinishTime(download.finished_at_ms)}</time>
+          <time class="download-card__time num">{formatFinishTime(download.finished_at_ms)}</time>
         {/if}
       {:else if download.status === 'failed'}
-        <span>{download.location_name}</span>
+        <span class="download-card__location">{download.location_name}</span>
         {#if download.finished_at_ms !== null}
-          <time class="num">{formatFinishTime(download.finished_at_ms)}</time>
+          <time class="download-card__time num">{formatFinishTime(download.finished_at_ms)}</time>
         {/if}
       {:else}
-        <span>{download.location_name}</span>
+        <span class="download-card__location">{download.location_name}</span>
       {/if}
     </div>
     {#if download.status === 'failed' && view.reason !== null}
       <p class="download-card__reason">{view.reason}</p>
     {/if}
   </div>
-  <div class="download-card__actions">
+  <div class="download-card__actions" data-busy={busyAction !== null ? 'true' : undefined}>
     {#each view.actions as action (action.kind)}
       <button
         class="icon-button"
@@ -327,24 +324,12 @@
   {#if view.showProgress}
     <div class="download-card__progress">
       {#if download.status === 'queued'}
-        <ProgressBar
-          state="queued"
-          value={view.barValue}
-          size="md"
-          label={progressLabel}
-          valueText={view.valueText}
-          {justChanged}
-          {instant}
-        />
         <div class="download-card__figures">
           {#if view.queuedHasProgress}
             <span class="download-card__percent">{view.percentText}</span>
             <span class="download-card__bytes">{view.bytesKnownText}</span>
-          {:else}
-            <span class="download-card__bytes">{t('progress.queued')}</span>
-            {#if download.total_bytes !== null}
-              <span class="download-card__eta">{formatBytes(download.total_bytes)}</span>
-            {/if}
+          {:else if download.total_bytes !== null}
+            <span class="download-card__bytes">{formatBytes(download.total_bytes)}</span>
           {/if}
         </div>
       {:else if download.status === 'preparing'}
@@ -418,10 +403,6 @@
           {justChanged}
           {instant}
         />
-        <div class="download-card__figures">
-          <span class="download-card__percent">{view.percentText}</span>
-          <span class="download-card__bytes">{view.completedBytesText}</span>
-        </div>
       {:else if download.status === 'failed'}
         <ProgressBar
           state="failed"
@@ -442,25 +423,50 @@
 </li>
 
 <style>
+  /* Narrow list: name and actions, then a status line and a figures line.
+     The wrappers are display: contents, so all parts share one grid. */
   .download-card {
     position: relative;
     display: grid;
-    grid-template-columns: var(--size-tile) minmax(0, 1fr) auto;
+    grid-template-columns: var(--size-icon) minmax(0, 1fr) auto;
     column-gap: var(--space-3);
-    padding: var(--space-3) var(--space-1) var(--space-3) var(--space-3);
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-1);
-    transition:
-      background-color var(--duration-fast) var(--ease-out),
-      border-color var(--duration-fast) var(--ease-out);
+    align-items: center;
+    padding: var(--space-2) var(--space-2) var(--space-3) var(--space-4);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-text-2);
+    transition: background-color var(--duration-fast) var(--ease-out);
     content-visibility: auto;
-    contain-intrinsic-size: auto 5rem;
+    contain-intrinsic-size: auto 5.5rem;
   }
-  .download-card__main {
+  .download-card + :global(.download-card) {
+    border-top: 1px solid var(--color-border);
+  }
+  .download-card__main,
+  .download-card__progress,
+  .download-card__figures {
+    display: contents;
+  }
+  .download-card > .glyph {
+    grid-area: 1 / 1;
+  }
+  .download-card__link {
+    grid-area: 1 / 2;
     min-width: 0;
-    padding-top: 1px;
+  }
+  /* Above the text, below the buttons, which come later at the same level */
+  .download-card__link::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-card-action);
+  }
+  .download-card__link:focus-visible {
+    outline: none;
+  }
+  .download-card__link:focus-visible::after {
+    outline: 2px solid var(--color-focus);
+    outline-offset: -2px;
   }
   .download-card__name {
     display: -webkit-box;
@@ -470,112 +476,243 @@
     overflow: hidden;
     overflow-wrap: anywhere;
     font-size: var(--text-md);
-    line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
-  }
-  .download-card__link::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-  }
-  .download-card__link:focus-visible {
-    outline: none;
-  }
-  .download-card__link:focus-visible::after {
-    outline: 2px solid var(--color-focus);
-    outline-offset: -3px;
-    border-radius: var(--radius-lg);
+    line-height: var(--leading-md);
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
   }
   .download-card__meta {
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    color: var(--color-text-2);
+    grid-area: 2 / 2;
+    min-width: 0;
+  }
+  /* Finished rows show the status by icon only; the word is for screen readers */
+  .download-card[data-status='completed'] :global(.status-label__text) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .download-card[data-status='completed'] .download-card__size {
+    padding-left: var(--space-2);
+  }
+  .download-card[data-status='completed'] .download-card__size::before {
+    content: none;
   }
   .download-card__reason {
-    margin-top: var(--space-1);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    color: var(--color-danger);
+    grid-area: 3 / 2 / auto / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .download-card__actions {
+    grid-area: 1 / 3;
     position: relative;
     z-index: var(--z-card-action);
     display: flex;
-    margin: calc(-1 * var(--space-1)) 0 0 calc(-1 * var(--space-3));
+    justify-content: flex-end;
+    margin: calc(-1 * var(--space-1)) 0 calc(-1 * var(--space-2));
   }
-  .download-card__progress {
-    grid-column: 1 / -1;
-    padding: var(--space-3) var(--space-2) 0 0;
+  .download-card__progress :global(.progress) {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
   }
-  .download-card__figures {
-    display: grid;
-    grid-template-columns: auto 1fr auto;
-    align-items: baseline;
-    gap: 0 var(--space-3);
-    margin-top: var(--space-2);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    color: var(--color-text-2);
+  .download-card__percent,
+  .download-card__bytes,
+  .download-card__speed,
+  .download-card__eta {
     font-variant-numeric: tabular-nums;
   }
   .download-card__percent {
-    font-size: var(--text-lg);
-    line-height: var(--leading-lg);
-    font-weight: var(--weight-bold);
+    grid-area: 3 / 2;
     color: var(--color-text);
-    min-width: 4ch;
-  }
-  .download-card__speed {
-    color: var(--color-text);
-    font-weight: var(--weight-semibold);
-    text-align: right;
-    min-width: 10ch;
-  }
-  .download-card__eta {
-    text-align: right;
   }
   .download-card__bytes {
-    min-width: 0;
+    grid-area: 3 / 2;
   }
-  @media (max-width: 639.98px) {
-    .download-card__figures {
-      grid-template-columns: 1fr auto;
+  .download-card__percent + .download-card__bytes {
+    margin-left: var(--space-10);
+  }
+  .download-card__speed {
+    grid-area: 2 / 3;
+    padding-right: var(--space-2);
+    text-align: right;
+    color: var(--color-text);
+  }
+  .download-card__eta {
+    grid-area: 3 / 3;
+    padding-right: var(--space-2);
+    text-align: right;
+  }
+
+  @container downloads (max-width: 679.98px) {
+    .download-card[data-status='completed'] .download-card__actions,
+    .download-card[data-status='failed'] .download-card__actions {
+      grid-row: 1 / span 2;
     }
-    .download-card__percent {
+    .download-card[data-status='queued'] .download-card__bytes:first-child {
+      grid-area: 2 / 3;
+      padding-right: var(--space-2);
+      text-align: right;
+    }
+    .download-card[data-status='failed'] .download-card__percent,
+    .download-card[data-status='failed'] .download-card__bytes {
+      grid-row: 4;
+    }
+  }
+
+  /* Wide list: one aligned row per download */
+  @container downloads (min-width: 680px) {
+    .download-card {
+      grid-template-columns: var(--size-icon) minmax(0, 1fr) auto auto;
+      min-height: var(--size-row);
+      padding: 0 var(--space-3);
+      contain-intrinsic-size: auto var(--size-row);
+    }
+    .download-card__name {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+    .download-card__main {
+      grid-area: 1 / 2;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      min-width: 0;
+    }
+    .download-card__link {
       grid-area: 1 / 1;
     }
-    .download-card__speed {
-      grid-area: 1 / 2;
-      align-self: center;
-    }
-    .download-card__bytes {
+    .download-card__meta {
       grid-area: 2 / 1;
     }
-    .download-card__eta {
+    .download-card__figures {
+      grid-area: 1 / 3;
+      display: grid;
+      grid-template-columns: 2.5rem 10rem 5.5rem 6.5rem;
+      column-gap: var(--space-3);
+      text-align: right;
+      white-space: nowrap;
+    }
+    .download-card__figures > .download-card__percent {
+      grid-area: 1 / 1;
+    }
+    .download-card__figures > .download-card__bytes {
+      grid-area: 1 / 2;
+      margin: 0;
+    }
+    .download-card__figures > .download-card__speed {
+      grid-area: 1 / 3;
+      padding: 0;
+    }
+    .download-card__figures > .download-card__eta {
+      grid-area: 1 / 4;
+      padding: 0;
+    }
+    .download-card > .download-card__actions {
+      grid-area: 1 / 4;
+      margin: 0;
+      width: calc(2 * var(--size-control-sm));
+    }
+
+    /* A failed row has a line of its own for the reason, which may wrap */
+    .download-card[data-status='failed'] {
+      padding-top: var(--space-2);
+      padding-bottom: var(--space-2);
+    }
+    .download-card[data-status='failed'] .download-card__main {
+      display: contents;
+    }
+    .download-card[data-status='failed'] .download-card__link {
+      grid-area: 1 / 2;
+    }
+    .download-card[data-status='failed'] .download-card__meta {
+      grid-area: 2 / 2;
+    }
+    .download-card[data-status='failed'] .download-card__reason {
+      grid-area: 3 / 2 / auto / 4;
+    }
+    .download-card[data-status='failed'] > .glyph {
+      grid-row: 1 / span 2;
+    }
+    .download-card[data-status='failed'] .download-card__figures {
+      grid-area: 1 / 3 / span 2;
+      align-items: center;
+    }
+    .download-card[data-status='failed'] > .download-card__actions {
+      grid-area: 1 / 4 / span 2;
+    }
+
+    /* Finished rows fit on one line */
+    .download-card[data-status='completed'] {
+      min-height: var(--size-row-sm);
+      contain-intrinsic-size: auto var(--size-row-sm);
+    }
+    .download-card[data-status='completed'] .download-card__main {
+      grid-column: 2 / span 2;
+      grid-template-columns: minmax(0, 1fr) auto;
+      column-gap: var(--space-4);
+      align-items: center;
+    }
+    .download-card[data-status='completed'] .download-card__link {
+      grid-area: 1 / 1;
+    }
+    .download-card[data-status='completed'] .download-card__meta {
+      grid-area: 1 / 2;
+      display: grid;
+      grid-template-columns: var(--size-icon) 5.5rem 7rem 5rem;
+      column-gap: var(--space-3);
+      margin: 0;
+      clip-path: none;
+    }
+    .download-card[data-status='completed'] .download-card__meta > :global(*) {
+      padding: 0;
+    }
+    .download-card[data-status='completed'] .download-card__meta > :global(*)::before {
+      content: none;
+    }
+    .download-card__meta > .download-card__size {
+      grid-column: 2;
+      text-align: right;
+    }
+    .download-card__meta > .download-card__time {
+      text-align: right;
+    }
+    .download-card[data-status='completed'] .download-card__location {
+      grid-column: 3;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .download-card[data-status='completed'] .download-card__time {
+      grid-column: 4;
+    }
+  }
+
+  /* Medium list (tablet, or beside the detail panel): figures on two lines, so
+     that the name and the status line keep their room */
+  @container downloads (min-width: 680px) and (max-width: 899.98px) {
+    .download-card__figures {
+      grid-template-columns: 5.5rem 10rem;
+    }
+    .download-card__figures > .download-card__speed {
+      grid-area: 2 / 1;
+    }
+    .download-card__figures > .download-card__eta {
       grid-area: 2 / 2;
     }
   }
-  @media (min-width: 640px) {
-    .download-card {
-      padding-left: var(--space-4);
-      padding-right: var(--space-2);
+
+  /* With a mouse the actions appear on hover and focus. Their space is always
+     reserved, so nothing moves. On touch they stay visible. */
+  @media (hover: hover) and (pointer: fine) {
+    .download-card__actions {
+      opacity: 0;
+      transition: opacity var(--duration-fast) var(--ease-out);
     }
-    .download-card__figures {
-      display: flex;
-    }
-    .download-card__bytes {
-      flex: 1;
-    }
-    .download-card__speed + .download-card__eta {
-      min-width: 15ch;
-    }
-  }
-  @media (max-width: 359.98px) {
-    .download-card {
-      column-gap: var(--space-2);
-      --size-tile: 2rem;
+    .download-card:hover .download-card__actions,
+    .download-card:focus-within .download-card__actions,
+    .download-card__actions[data-busy='true'] {
+      opacity: 1;
     }
   }
   @media (hover: hover) {
@@ -584,7 +721,7 @@
     }
   }
   .download-card[data-selected='true'] {
-    border-color: var(--color-accent-text);
     background: var(--color-surface-2);
+    box-shadow: inset 2px 0 0 var(--color-text-2);
   }
 </style>

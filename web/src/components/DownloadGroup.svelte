@@ -62,22 +62,20 @@
 {/if}
 
 <style>
-  .download-group {
-    margin-bottom: var(--space-6);
+  .download-group + :global(.download-group) {
+    border-top: 1px solid var(--color-border);
   }
   .download-group__heading {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    margin: 0 0 var(--space-2);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    padding: var(--space-2) var(--space-4) var(--space-1);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--weight-medium);
     color: var(--color-text-2);
   }
-  .download-list {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-2);
+  @container downloads (min-width: 680px) {
+    .download-group__heading {
+      padding-left: var(--space-3);
+      padding-right: var(--space-3);
+    }
   }
 </style>

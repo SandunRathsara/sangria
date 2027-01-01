@@ -44,10 +44,10 @@
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    min-height: 3.5rem;
-    padding: var(--space-2) var(--space-1) var(--space-2) var(--space-4);
+    min-height: var(--size-header);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
     background: var(--color-surface-2);
-    border: 1px solid var(--color-border-strong);
+    border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-2);
   }
@@ -67,7 +67,7 @@
     line-height: var(--leading-sm);
   }
   .toast__title {
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .toast__detail {
     color: var(--color-text-2);

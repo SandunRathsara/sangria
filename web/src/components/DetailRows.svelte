@@ -30,16 +30,15 @@
     line-height: var(--leading-sm);
   }
   .rows__row {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
     gap: var(--space-4);
-    padding: var(--space-2) 0;
+    padding: var(--space-1) 0;
   }
   .rows__label {
     color: var(--color-text-2);
   }
   .rows__value {
-    text-align: right;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }

@@ -181,8 +181,8 @@
     z-index: var(--z-menu);
     right: 0;
     top: calc(100% + var(--space-1));
-    min-width: 13.5rem;
-    padding: var(--space-2);
+    min-width: 12rem;
+    padding: var(--space-1);
     background: var(--color-surface-2);
     border: 1px solid var(--color-border);
     border-radius: var(--radius-lg);
@@ -191,13 +191,14 @@
   .menu__item {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
+    gap: var(--space-2);
     width: 100%;
-    min-height: var(--size-touch);
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-md);
+    min-height: var(--size-control);
+    padding: var(--space-1) var(--space-2);
+    border-radius: var(--radius-sm);
     text-align: left;
-    font-size: var(--text-md);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
   }
   .menu__item > :global(.icon) {
     color: var(--color-text-2);
@@ -219,7 +220,7 @@
   }
   .menu__separator {
     height: 1px;
-    margin: var(--space-2) 0;
+    margin: var(--space-1) 0;
     background: var(--color-border);
   }
   .menu__item-text {
@@ -231,7 +232,7 @@
   .menu__hint {
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
-    color: var(--color-text-3);
+    color: var(--color-text-2);
   }
   @media (hover: hover) {
     .menu__item:not([aria-disabled='true']):hover {

@@ -92,6 +92,10 @@ check_artifacts() {
     fail "missing web icon at $REPO_ROOT/web/dist/icons/icon-192.png"
   [ -f "$REPO_ROOT/LICENSE" ] ||
     fail "missing LICENSE at $REPO_ROOT/LICENSE"
+  for font_license in LICENSE-Inter.txt LICENSE-JetBrains-Mono.txt; do
+    [ -s "$REPO_ROOT/web/dist/licenses/$font_license" ] ||
+      fail "missing or empty font licence at $REPO_ROOT/web/dist/licenses/$font_license"
+  done
 }
 
 stage_payload() {
@@ -106,6 +110,12 @@ stage_payload() {
   cp "$REPO_ROOT/LICENSE" "$STAGE/LICENSE"
 
   STAGE_ITEMS="sangria web LICENSE"
+  if [ -f "$REPO_ROOT/THIRD-PARTY-NOTICES.md" ]; then
+    cp "$REPO_ROOT/THIRD-PARTY-NOTICES.md" "$STAGE/THIRD-PARTY-NOTICES.md"
+    STAGE_ITEMS="$STAGE_ITEMS THIRD-PARTY-NOTICES.md"
+  else
+    log "note: THIRD-PARTY-NOTICES.md not found; packaging without it"
+  fi
   if [ -f "$REPO_ROOT/README.md" ]; then
     cp "$REPO_ROOT/README.md" "$STAGE/README.md"
     STAGE_ITEMS="$STAGE_ITEMS README.md"

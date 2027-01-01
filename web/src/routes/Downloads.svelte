@@ -217,21 +217,18 @@
       return {
         icon: 'loc-download',
         title: t('empty.activeTitle'),
-        body: t('empty.activeBody'),
       };
     }
     if (filter === 'completed') {
       return {
         icon: 'completed',
         title: t('empty.completedTitle'),
-        body: t('empty.completedBody'),
       };
     }
     if (filter === 'failed') {
       return {
         icon: 'completed',
         title: t('empty.failedTitle'),
-        body: t('empty.failedBody'),
       };
     }
     return null;
@@ -465,7 +462,7 @@
         }}
         menuDisabled={true}
       />
-      <DownloadCardSkeleton />
+      <DownloadCardSkeleton count={8} />
     {/if}
   {:else if totalDownloads === 0}
     <EmptyState
@@ -473,9 +470,7 @@
       title={t('empty.title')}
       body={t('empty.body', { host: hostName })}
       actionLabel={t('header.add')}
-      actionVariant="primary"
       actionIcon="plus"
-      actionClass="empty-state__add"
       onaction={onAddClick}
     />
   {:else}
@@ -512,7 +507,6 @@
         <EmptyState
           icon="no-results"
           title={t('empty.searchTitle', { query: search.trim() })}
-          body={t('empty.searchBody')}
           actionLabel={t('empty.searchAction')}
           onaction={() => {
             search = '';
@@ -522,29 +516,30 @@
         <EmptyState
           icon={filterEmptyView.icon}
           title={filterEmptyView.title}
-          body={filterEmptyView.body}
           actionLabel={t('empty.showAll')}
           onaction={() => onFilterChange('all')}
         />
       {/if}
     {:else}
-      {#each groups as group (group.id)}
-        <DownloadGroup
-          id={group.id}
-          heading={group.heading}
-          downloads={group.downloads}
-          {selectedId}
-          disabled={actionsDisabled}
-          {justChangedIds}
-          {busyMap}
-          {hostName}
-          onOpen={onOpenDetail}
-          onPause={handlePause}
-          onResume={handleResume}
-          onRetry={handleRetry}
-          onRemove={handleRemove}
-        />
-      {/each}
+      <div class="download-groups">
+        {#each groups as group (group.id)}
+          <DownloadGroup
+            id={group.id}
+            heading={group.heading}
+            downloads={group.downloads}
+            {selectedId}
+            disabled={actionsDisabled}
+            {justChangedIds}
+            {busyMap}
+            {hostName}
+            onOpen={onOpenDetail}
+            onPause={handlePause}
+            onResume={handleResume}
+            onRetry={handleRetry}
+            onRemove={handleRemove}
+          />
+        {/each}
+      </div>
     {/if}
 
     {#if hasMoreHistory}
@@ -589,13 +584,28 @@
 
 <style>
   .stale[data-stale='true'] {
-    opacity: 0.78;
-    --color-text-3: var(--color-text-2);
+    opacity: 0.82;
     filter: saturate(0.45);
+  }
+  .download-groups {
+    container: downloads / inline-size;
+    margin: 0 calc(-1 * var(--space-4) - var(--safe-right)) 0
+      calc(-1 * var(--space-4) - var(--safe-left));
+    background: var(--color-surface);
+    border: solid var(--color-border);
+    border-width: 1px 0;
   }
   .list-more {
     display: flex;
     justify-content: center;
     margin-top: var(--space-4);
+  }
+  @media (min-width: 640px) {
+    .download-groups {
+      margin: 0;
+      overflow: hidden;
+      border-width: 1px;
+      border-radius: var(--radius-lg);
+    }
   }
 </style>

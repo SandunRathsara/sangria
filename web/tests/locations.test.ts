@@ -588,17 +588,13 @@ describe('Locations route', () => {
     ]);
     render(Locations);
 
-    expect(
-      screen.getByText('Folders on homeserver that you can pick when you add a download.'),
-    ).toBeTruthy();
+    expect(screen.getByText('Folders on homeserver you can save to.')).toBeTruthy();
     const rows = screen.getAllByRole('listitem');
     expect(rows).toHaveLength(3);
     expect(within(rows[0]!).getByText('Default')).toBeTruthy();
     expect(within(rows[1]!).queryByText('Default')).toBeNull();
-    expect(rows[0]!.querySelector('.tile')?.getAttribute('data-tone')).toBe('accent');
-    expect(rows[1]!.querySelector('.tile')?.getAttribute('data-tone')).toBeNull();
-    expect(rows[0]!.querySelector('.tile use')?.getAttribute('href')).toBe('#i-loc-download');
-    expect(rows[1]!.querySelector('.tile use')?.getAttribute('href')).toBe('#i-loc-film');
+    expect(rows[0]!.querySelector('.glyph use')?.getAttribute('href')).toBe('#i-loc-download');
+    expect(rows[1]!.querySelector('.glyph use')?.getAttribute('href')).toBe('#i-loc-film');
     expect(within(rows[2]!).getByText(t('loc.unavailable'))).toBeTruthy();
     expect(rows[2]!.querySelector('.location-row__problem use')?.getAttribute('href')).toBe(
       '#i-warning',
@@ -718,8 +714,10 @@ describe('Locations route', () => {
     setupRoute([makeLocation({ id: 1, position: 0, is_default: true })]);
     render(Locations);
 
-    expect(screen.getByText(t('loc.onlyTitle'))).toBeTruthy();
-    expect(screen.getByText(t('loc.onlyBody'))).toBeTruthy();
+    const notice = screen.getByText(t('loc.onlyBody')).closest('.notice');
+    expect(notice?.getAttribute('data-tone')).toBe('info');
+    expect(notice?.querySelector('.notice__detail')?.textContent).toBe(t('loc.onlyBody'));
+    expect(notice?.querySelector('.notice__title')).toBeNull();
     expect(button('Move up: Downloads').disabled).toBe(true);
     expect(button('Move down: Downloads').disabled).toBe(true);
 

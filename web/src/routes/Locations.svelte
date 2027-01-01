@@ -177,12 +177,12 @@
   }
 </script>
 
-<main class="page page--reading" id="main-content">
+<div class="locations">
   <p class="page__intro">{t('loc.intro', { host: hostName })}</p>
-  <ul class="card">
+  <ul class="location-list">
     {#each locations as loc, index (loc.id)}
       <li class="location-row">
-        <span class="tile" data-tone={loc.is_default ? 'accent' : undefined}>
+        <span class="glyph">
           <Icon name={locationSpriteName(loc.icon)} />
         </span>
         <div class="location-row__text">
@@ -237,7 +237,7 @@
 
   {#if locations.length === 1}
     <div class="page__actions">
-      <Notice tone="info" title={t('loc.onlyTitle')} detail={t('loc.onlyBody')} />
+      <Notice tone="info" detail={t('loc.onlyBody')} />
     </div>
   {/if}
 
@@ -262,36 +262,30 @@
       deleteTarget = null;
     }}
   />
-</main>
+</div>
 
 <style>
-  .page {
-    max-width: calc(var(--size-content) + 2 * var(--space-4));
-    margin: 0 auto;
-    padding: var(--space-4) calc(var(--space-4) + var(--safe-right))
-      calc(var(--size-fab) + var(--space-12) + var(--safe-bottom))
-      calc(var(--space-4) + var(--safe-left));
-  }
-  .page--reading {
-    max-width: calc(var(--size-reading) + 2 * var(--space-4));
-    padding-bottom: calc(var(--space-8) + var(--safe-bottom));
-  }
   .page__intro {
     color: var(--color-text-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    margin-bottom: var(--space-4);
+    margin-bottom: var(--space-3);
   }
   .page__actions {
     margin-top: var(--space-4);
+  }
+  .location-list {
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
   }
   .location-row {
     position: relative;
     display: flex;
     align-items: center;
     gap: var(--space-3);
-    min-height: 4.5rem;
-    padding: var(--space-2) var(--space-1) var(--space-2) var(--space-4);
+    min-height: var(--size-row);
+    padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   }
   .location-row + .location-row {
     border-top: 1px solid var(--color-border);
@@ -304,8 +298,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-1) var(--space-2);
-    font-weight: var(--weight-semibold);
+    gap: 0 var(--space-2);
+    font-weight: var(--weight-medium);
     overflow-wrap: anywhere;
   }
   .location-row__path {
@@ -318,6 +312,9 @@
     gap: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
+    color: var(--color-text-2);
+  }
+  .location-row__problem :global(.icon) {
     color: var(--color-warning);
   }
   .location-row__move {
@@ -326,6 +323,16 @@
   @media (min-width: 640px) {
     .location-row__move {
       display: flex;
+    }
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .location-row__move {
+      opacity: 0;
+      transition: opacity var(--duration-fast) var(--ease-out);
+    }
+    .location-row:hover .location-row__move,
+    .location-row:focus-within .location-row__move {
+      opacity: 1;
     }
   }
 </style>

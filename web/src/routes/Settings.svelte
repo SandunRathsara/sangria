@@ -176,7 +176,7 @@
       <h2 class="settings-section__title" id="settings-notifications">
         {t('settings.notifications')}
       </h2>
-      <div class="card">
+      <div class="settings-section__content">
         <Switch
           checked={switchChecked}
           disabled={switchDisabled}
@@ -213,7 +213,7 @@
   {#if !standalone}
     <section class="settings-section" aria-labelledby="settings-install">
       <h2 class="settings-section__title" id="settings-install">{t('settings.install')}</h2>
-      <div class="card">
+      <div class="settings-section__content">
         {#if hasPrompt}
           <p class="settings-section__lead">{t('settings.installBody')}</p>
           <div class="settings-install-action">
@@ -292,17 +292,19 @@
 
   <section class="settings-section" aria-labelledby="settings-appearance">
     <h2 class="settings-section__title" id="settings-appearance">{t('settings.appearance')}</h2>
-    <Segmented
-      label={t('settings.theme')}
-      options={themeOptions}
-      value={settingsStore.theme}
-      onchange={handleThemeChange}
-    />
+    <div class="settings-section__content">
+      <Segmented
+        label={t('settings.theme')}
+        options={themeOptions}
+        value={settingsStore.theme}
+        onchange={handleThemeChange}
+      />
+    </div>
   </section>
 
   <section class="settings-section" aria-labelledby="settings-storage">
     <h2 class="settings-section__title" id="settings-storage">{t('settings.storage')}</h2>
-    <div class="card card--rows">
+    <div class="settings-section__content">
       <a class="settings-link" href="/locations" onclick={handleLocationsClick}>
         <Icon name="loc-folder" />
         <span>{t('loc.title')}</span>
@@ -316,7 +318,7 @@
 
   <section class="settings-section" aria-labelledby="settings-about">
     <h2 class="settings-section__title" id="settings-about">{t('settings.about')}</h2>
-    <div class="card card--rows">
+    <div class="settings-section__content">
       <dl class="rows">
         <div class="rows__row">
           <dt class="rows__label">{t('settings.appVersion')}</dt>
@@ -340,75 +342,71 @@
 </div>
 
 <style>
+  /* One list: a hairline between sections, the heading beside the content */
   .settings-section {
-    margin-bottom: var(--space-6);
+    padding: var(--space-4) 0;
+  }
+  .settings-section:first-child {
+    padding-top: 0;
+  }
+  .settings-section + .settings-section {
+    border-top: 1px solid var(--color-border);
   }
   .settings-section__title {
-    margin-bottom: var(--space-2);
-    font-size: var(--text-sm);
-    line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
-    color: var(--color-text-2);
+    line-height: var(--size-control);
+    font-weight: var(--weight-medium);
   }
-  .settings-section .card {
-    padding: var(--space-4);
+  .settings-section__content {
+    min-width: 0;
   }
-  .settings-section .card--rows {
-    padding: var(--space-1) var(--space-4);
-  }
-  .settings-section :global(.notice) {
-    margin-top: var(--space-4);
-  }
-  .settings-test,
-  .settings-install-action {
-    margin-top: var(--space-4);
+  .settings-section :global(.notice),
+  .settings-test {
+    margin-top: var(--space-3);
   }
   .settings-link {
     display: flex;
     align-items: center;
-    gap: var(--space-3);
-    min-height: 3.5rem;
-    font-weight: var(--weight-medium);
+    gap: var(--space-2);
+    min-height: var(--size-control);
+    border-radius: var(--radius-sm);
   }
   .settings-link__value {
     margin-left: auto;
-    font-size: var(--text-sm);
-    font-weight: var(--weight-regular);
     color: var(--color-text-2);
   }
   .settings-link > :global(.icon) {
     color: var(--color-text-2);
   }
+  @media (hover: hover) {
+    .settings-link:hover > span:first-of-type {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  }
   .install-steps {
     counter-reset: step;
   }
   .install-steps__title {
-    font-weight: var(--weight-semibold);
-    margin-bottom: var(--space-2);
+    font-weight: var(--weight-regular);
+    line-height: var(--size-control);
   }
   .install-steps__item {
     counter-increment: step;
     display: flex;
     align-items: center;
-    gap: var(--space-3);
-    min-height: var(--size-touch);
+    gap: var(--space-2);
+    padding: var(--space-1) 0;
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
   .install-steps__item::before {
-    content: counter(step);
-    display: grid;
-    place-items: center;
+    content: counter(step) '.';
     flex: none;
-    width: 1.75rem;
-    height: 1.75rem;
-    border-radius: 50%;
-    background: var(--color-surface-3);
-    font-weight: var(--weight-semibold);
+    width: var(--space-4);
+    color: var(--color-text-2);
     font-variant-numeric: tabular-nums;
   }
   .install-steps__item :global(.icon) {
-    margin-left: auto;
     color: var(--color-text-2);
   }
   .settings-section__lead {
@@ -422,23 +420,26 @@
     line-height: var(--leading-sm);
   }
   .rows__row {
-    display: flex;
-    justify-content: space-between;
+    display: grid;
+    grid-template-columns: 7.5rem minmax(0, 1fr);
     gap: var(--space-4);
-    padding: var(--space-2) 0;
+    padding: var(--space-1) 0;
   }
   .rows__label {
     color: var(--color-text-2);
   }
   .rows__value {
-    text-align: right;
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  @media (max-width: 639.98px) {
-    .settings-test :global(.button),
-    .settings-install-action :global(.button) {
-      width: 100%;
+  @media (min-width: 640px) {
+    .settings-section {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: var(--space-4);
+    }
+    .settings-section .rows {
+      padding-top: 3px;
     }
   }
 </style>
