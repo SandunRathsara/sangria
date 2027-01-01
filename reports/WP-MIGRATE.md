@@ -4,7 +4,8 @@ done
 
 ## COMMIT
 
-`ba5e5c7beb5cee639bf989810bd4b34589df0703`
+- Strike 1 installer fixes and drills — `4a4da34274451eef6271c36f7dcb49d947000653`
+- Initial implementation — `ba5e5c7beb5cee639bf989810bd4b34589df0703`
 
 ## FILES CHANGED
 
@@ -16,6 +17,9 @@ done
 - `install.sh` and `scripts/test-installer.sh`
 - `README.md` and `docs/compatibility.md`
 - `reports/WP-MIGRATE.md` in the subsequent report commit
+
+Strike 1 changed only the installer, its Docker harness, both runbooks and
+this report.
 
 **Release capture on nemeton**
 
@@ -113,6 +117,89 @@ isolated namespace. Ports, timestamps, aria2 GIDs and test keys vary by run.
    after path substitution and checked the decoded subscription key sizes.
 
 ## ACCEPTANCE OUTPUT
+
+**Strike 1 review fixes on nemeton**
+
+The new fallback test first reproduced the old behavior, selecting 99.10.0
+instead of the available lower stable release 0.1.0. The updated installer
+prefers the recorded eligible version, then the highest lower candidate,
+then the highest remaining alternative. A service switch marks its target
+before replacing `current`. Successful health verification clears the mark.
+Both metadata lookup and directory scanning skip failed versions.
+
+The Docker harness exercises a first failed upgrade with only one original
+release, a failed reinstall with stale metadata, and a successful reinstall
+that clears the failure marker. It rejects restarts without a preceding
+systemd reset. Each signal drill begins with a healthy upgrade and rollback
+to ensure no failure marker is left over from a previous drill.
+
+- TERM during the real health wait exits 143 after restoring and checking
+  the previous daemon. KILL exits 137. A retry of the broken version then
+  restores the recorded daemon and exits 1. Live checks verify the version.
+- A forced manual rollback restart failure prints recovery and config
+  guidance. Retrying rollback restores the release that was running.
+- A separate temporary-HOME check with stubbed service and HTTP commands
+  verified SIGINT exit 130, legacy symlink paths containing repeated
+  slashes, and fallback past a marked saved version. A same-version retry
+  also rejected a marked recovery target.
+- A launchctl stub succeeded on the third bootstrap attempt and failed
+  after six attempts when the job stayed unavailable. The Darwin branch
+  uses `/bin/mv -fh`. Native macOS execution remains unverified.
+
+`./scripts/check.sh installer` passed. After strengthening the interruption
+assertions, I ran `./scripts/check.sh all` with Docker and ShellCheck.
+
+```text
+ok: 0 lint findings
+ok listed=0 picked=163 executed=142 passed=163 failed=0 skipped=0 refused=0 cached=21
+      Tests  177 passed (177)
+  budget total: 95387 / 307200 B (93.2 KiB)
+==> using container runtime: docker
+==> upgrade, files-only rollback and fallback OK
+==> first failed upgrade auto-revert and rollback refusal OK
+==> live rollback OK
+==> stale recorded release and failed fallback both refused
+==> interrupted upgrade auto-revert OK
+==> hard-kill retry recovery OK
+==> manual rollback failure guidance and recovery OK
+```
+
+Last 30 lines of the Strike 1 full gate
+
+```text
+==> archive contents OK
+==> using version 0.2.0 from archive filename
+==> keeping existing configuration: /home/tester/.config/sangria/config.toml
+==> wrote systemd user unit: /home/tester/.config/systemd/user/sangria.service
+==> running: systemctl --user daemon-reload
+==> running: systemctl --user enable sangria.service
+install.sh: warning: could not enable linger automatically; run: sudo loginctl enable-linger "tester"
+==> installed Sangria 0.2.0 in /home/tester/.local/share/sangria/versions/0.2.0
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:36189/api/health (up to 30 s)
+==> health check OK: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> skipping Tailscale publishing (SANGRIA_NO_TAILSCALE=1)
+
+Sangria 0.2.0 is installed.
+Tailscale:      publishing skipped (SANGRIA_NO_TAILSCALE=1)
+Local URL:      http://127.0.0.1:36189
+Status:         systemctl --user status sangria.service
+Logs:           journalctl --user -u sangria.service -f
+Uninstall:      curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sangria/main/install.sh | sh -s -- --uninstall
+==> live health: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> using port 36189 from /home/tester/.config/sangria/config.toml
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:36189/api/health (up to 30 s)
+==> health check OK: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> restored Sangria 0.2.0
+==> live health: {"ok":true,"version":"0.2.0","engine_state":"starting"}
+==> manual rollback failure guidance and recovery OK
+==> all AT-13 checks passed
+==> installer smoke test passed
+==> [check] all OK
+```
+
+**Initial implementation**
 
 All four acceptance commands exited 0 on nemeton. Blood 0.0.26 passed 163
 tests with zero lint findings. The web suite passed 177 tests and the gzip
