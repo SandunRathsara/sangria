@@ -65,17 +65,14 @@ priv fn string_array(dotted: str, value: toml.Value) -> Vec<str> fails { Sangria
             if item is toml.Value.Str { v: s } {
                 out.push(s.clone())
             } else {
-                fail invalid_value(dotted, "must be an array of strings")
+                let index: u64 = std.u64.saturating_add(out.len(), 1u64)
+                fail invalid_value("$dotted[$index]", "must be a string")
             }
         }
         out
     } else {
         fail invalid_value(dotted, "must be an array of strings")
     }
-}
-
-priv fn extra_option_error(reason: str) -> SangriaError {
-    config_error("invalid config value for aria2.extra_options: $reason")
 }
 
 priv fn has_control_chars(text: str) -> bool {
@@ -178,7 +175,6 @@ priv fn allowlisted_option(key: str) -> bool {
     allowed.push("retry-wait")
     allowed.push("timeout")
     allowed.push("connect-timeout")
-    allowed.push("dns-timeout")
     allowed.push("lowest-speed-limit")
     allowed.push("max-overall-download-limit")
     allowed.push("max-download-limit")
@@ -267,54 +263,53 @@ priv fn allowlisted_option(key: str) -> bool {
     false
 }
 
-priv fn validate_extra_option(raw: str) -> str fails { SangriaError } {
-    if has_control_chars(raw) {
-        fail extra_option_error("option contains control characters")
-    }
+priv fn validate_extra_option(raw: str, index: u64) -> str fails { SangriaError } {
+    let field: str = "aria2.extra_options[$index]"
     let trimmed: str = raw.trim()
     if trimmed.is_empty() {
-        fail extra_option_error("option must not be empty")
+        fail invalid_value(field, "option must not be empty")
     }
-    let eq: u64 = match try trimmed.find("=") {
-        .Ok(i) => i,
-        .Err(_) => {
-            fail extra_option_error("option '$trimmed' must be key=value")
+    let pair: std.text.Pair = std.text.split_once(trimmed, "=") catch {
+        std.NotFound { .. } => {
+            let label: str = std.text.escape_term_hazards(trimmed)
+            fail invalid_value(field, "option '$label' must be key=value")
         },
     }
-    if !trimmed.is_char_boundary(eq) {
-        fail extra_option_error("option '$trimmed' has an invalid key")
-    }
-    let key_raw: str = trimmed[0u64..eq].trim()
-    let value_raw: str = trimmed[eq + 1u64..].trim()
+    let key_raw: str = pair.before.trim()
     if key_raw.is_empty() {
-        fail extra_option_error("option '$trimmed' has an empty key")
+        fail invalid_value(field, "option has an empty key")
+    }
+    let label: str = std.text.escape_term_hazards(key_raw)
+    if has_control_chars(raw) {
+        fail invalid_value(field, "option '$label' contains control characters")
     }
     if !valid_option_key(key_raw) {
-        fail extra_option_error("option has an invalid key '$key_raw'")
+        fail invalid_value(field, "option has an invalid key '$label'")
     }
     let key: str = std.text.ascii_lower_str(key_raw)
     match managed_option_reason(key) {
         .Some(reason) => {
-            fail extra_option_error("option '$key' is not allowed ($reason)")
+            fail invalid_value(field, "option '$key' is not allowed ($reason)")
         },
         .None => (),
     }
     match unsafe_option_reason(key) {
         .Some(reason) => {
-            fail extra_option_error("option '$key' is not allowed ($reason)")
+            fail invalid_value(field, "option '$key' is not allowed ($reason)")
         },
         .None => (),
     }
     if !allowlisted_option(key) {
-        fail extra_option_error("unknown or unsupported option '$key'")
+        fail invalid_value(field, "unknown or unsupported option '$key'")
     }
-    "$key=$value_raw"
+    "$key=${pair.after.trim()}"
 }
 
 priv fn validate_extra_options(options: Vec<str>) -> Vec<str> fails { SangriaError } {
     let out: Vec<str> = Vec.with_capacity<str>(options.len())
     for option in options {
-        out.push(validate_extra_option(option)?)
+        let index: u64 = std.u64.saturating_add(out.len(), 1u64)
+        out.push(validate_extra_option(option, index)?)
     }
     out
 }

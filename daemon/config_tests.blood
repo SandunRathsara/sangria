@@ -265,49 +265,53 @@ test "extra_options_reject_injection_empty_malformed_and_bad_keys" {
         "[aria2]\nextra_options = [\"max-tries=5\\nenable-rpc=true\"]\n",
         "/home/sam",
     )
-    assert newline_msg.contains("aria2.extra_options")
+    assert newline_msg.contains("aria2.extra_options[1]")
+    assert newline_msg.contains("max-tries")
     assert newline_msg.contains("control")
 
     let cr_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"max-tries=5\\rretry-wait=1\"]\n",
         "/home/sam",
     )
-    assert cr_msg.contains("aria2.extra_options")
+    assert cr_msg.contains("aria2.extra_options[1]")
+    assert cr_msg.contains("max-tries")
     assert cr_msg.contains("control")
 
     let tab_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"max-tries=5\\tretry-wait=1\"]\n",
         "/home/sam",
     )
-    assert tab_msg.contains("aria2.extra_options")
+    assert tab_msg.contains("aria2.extra_options[1]")
+    assert tab_msg.contains("max-tries")
     assert tab_msg.contains("control")
 
     let nul_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"max-tries=5\\u0000retry-wait=1\"]\n",
         "/home/sam",
     )
-    assert nul_msg.contains("aria2.extra_options")
+    assert nul_msg.contains("aria2.extra_options[1]")
+    assert nul_msg.contains("max-tries")
     assert nul_msg.contains("control")
 
     let empty_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"\"]\n",
         "/home/sam",
     )
-    assert empty_msg.contains("aria2.extra_options")
+    assert empty_msg.contains("aria2.extra_options[1]")
     assert empty_msg.contains("empty")
 
     let blank_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"   \"]\n",
         "/home/sam",
     )
-    assert blank_msg.contains("aria2.extra_options")
+    assert blank_msg.contains("aria2.extra_options[1]")
     assert blank_msg.contains("empty")
 
     let no_eq_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"max-tries\"]\n",
         "/home/sam",
     )
-    assert no_eq_msg.contains("aria2.extra_options")
+    assert no_eq_msg.contains("aria2.extra_options[1]")
     assert no_eq_msg.contains("max-tries")
     assert no_eq_msg.contains("key=value")
 
@@ -315,22 +319,41 @@ test "extra_options_reject_injection_empty_malformed_and_bad_keys" {
         "[aria2]\nextra_options = [\"=5\"]\n",
         "/home/sam",
     )
-    assert empty_key_msg.contains("aria2.extra_options")
+    assert empty_key_msg.contains("aria2.extra_options[1]")
     assert empty_key_msg.contains("empty key")
 
     let bad_key_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"bad_key=1\"]\n",
         "/home/sam",
     )
-    assert bad_key_msg.contains("aria2.extra_options")
+    assert bad_key_msg.contains("aria2.extra_options[1]")
     assert bad_key_msg.contains("bad_key")
 
     let space_key_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"bad key=1\"]\n",
         "/home/sam",
     )
-    assert space_key_msg.contains("aria2.extra_options")
+    assert space_key_msg.contains("aria2.extra_options[1]")
     assert space_key_msg.contains("bad key")
+}
+
+test "extra_options_identify_index_and_escape_keys_without_echoing_values" {
+    let prefix: str = "[aria2]\nextra_options = [\"max-tries=1\", "
+    let msg: str = config_error_message(
+        "$prefix\"http-passwd=secret\\nmore\"]\n", "/home/sam",
+    )
+    assert msg.contains("aria2.extra_options[2]")
+    assert msg.contains("http-passwd")
+    assert !msg.contains("secret")
+    let key: str = config_error_message("$prefix\"bad\\tkey=secret\"]\n", "/home/sam")
+    assert key.contains("aria2.extra_options[2]")
+    assert key.contains("bad\\tkey")
+    assert !key.contains("\t")
+    assert !key.contains("secret")
+    let blank: str = config_error_message("$prefix\"\"]\n", "/home/sam")
+    assert blank.contains("aria2.extra_options[2]")
+    let number: str = config_error_message("$prefix 42]\n", "/home/sam")
+    assert number.contains("aria2.extra_options[2]")
 }
 
 test "extra_options_reject_managed_rpc_and_hook_keys_case_insensitively" {
@@ -393,25 +416,32 @@ test "extra_options_reject_managed_rpc_and_hook_keys_case_insensitively" {
 }
 
 test "extra_options_reject_misspelled_and_unlisted_keys" {
+    let dns_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"dns-timeout=5\"]\n",
+        "/home/sam",
+    )
+    assert dns_msg.contains("aria2.extra_options[1]")
+    assert dns_msg.contains("unknown or unsupported option 'dns-timeout'")
+
     let bogus_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"bogus=1\"]\n",
         "/home/sam",
     )
-    assert bogus_msg.contains("aria2.extra_options")
+    assert bogus_msg.contains("aria2.extra_options[1]")
     assert bogus_msg.contains("unknown or unsupported option 'bogus'")
 
     let typo_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"max-tryes=5\"]\n",
         "/home/sam",
     )
-    assert typo_msg.contains("aria2.extra_options")
+    assert typo_msg.contains("aria2.extra_options[1]")
     assert typo_msg.contains("unknown or unsupported option 'max-tryes'")
 
     let file_alloc_msg: str = config_error_message(
         "[aria2]\nextra_options = [\"file-allocation=prealloc\"]\n",
         "/home/sam",
     )
-    assert file_alloc_msg.contains("aria2.extra_options")
+    assert file_alloc_msg.contains("aria2.extra_options[1]")
     assert file_alloc_msg.contains("file-allocation")
     assert file_alloc_msg.contains("managed by Sangria")
 
@@ -419,7 +449,7 @@ test "extra_options_reject_misspelled_and_unlisted_keys" {
         "[aria2]\nextra_options = [\"stop=1\"]\n",
         "/home/sam",
     )
-    assert stop_msg.contains("aria2.extra_options")
+    assert stop_msg.contains("aria2.extra_options[1]")
     assert stop_msg.contains("stop")
     assert stop_msg.contains("unsafe option")
 }
@@ -473,5 +503,34 @@ test "env_overrides_and_xdg_paths" {
         assert cfg.server_port == 7264u16
         let probe_exists: bool = std.sys.Fs.exists("/data/probe")?
         assert probe_exists
+    }
+}
+
+// Inspect the config while the simulated child is running, before cleanup.
+priv layer DoctorOptionProcess: std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.args.len() == 1u64
+        let arg: str = cmd.args.get_cloned(0u64) ?? ""
+        assert arg.starts_with("--conf-path=/data/")
+        assert !arg.contains("secret")
+        let path: str = std.text.strip_prefix(arg, "--conf-path=") ?? ""
+        let contents: str = std.sys.Fs.read_text(path) ?? ""
+        assert contents == "http-passwd=secret\nall-proxy=http://user:secret@localhost\n"
+        std.sys.Process.run_status(cmd)?
+    }
+    ..
+}
+
+test "doctor_checks_extra_options_in_private_file_and_cleans_up_after_process" {
+    let cfg: Config = default_config()
+    cfg.data_dir = "/data"
+    cfg.aria2_extra_options = ["http-passwd=secret", "all-proxy=http://user:secret@localhost"]
+    provide { std.sys.MemFs, std.sys.Process.Test, DoctorOptionProcess } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        assert doctor_check_aria2_options(cfg).ok
+        assert std.sys.Fs.list("/data")?.is_empty()
+        cfg.aria2_path = ""
+        assert !doctor_check_aria2_options(cfg).ok
+        assert std.sys.Fs.list("/data")?.is_empty()
     }
 }

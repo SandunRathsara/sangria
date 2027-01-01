@@ -113,18 +113,25 @@ priv fn doctor_run_cmd(prog: str, args: Vec<str>) -> Result<std.sys.Output, str>
     .Ok(out)
 }
 
-priv fn doctor_run_cmd_timeout(
-    prog: str,
-    args: Vec<str>,
-    timeout_ns: u64,
-) -> Result<std.sys.Output, str> needs { std.sys.Process } {
-    let cmd: std.sys.Command = std.sys.command(prog)
-    for a in args {
-        std.sys.arg(mut cmd, a)
+priv fn doctor_run_option_check(cfg: Config) -> Result<std.sys.Output, str>
+    needs { std.sys.Process, std.sys.Fs } {
+    // Use only the exclusive staging file. Never publish it over a live config.
+    let target: str = std.path.join(cfg.data_dir, "aria2-doctor.conf")
+    let file: std.sys.AtomicFile = std.sys.AtomicFile.create(target, 0o600u32) catch {
+        err => return .Err("cannot create temporary config: $err"),
     }
-    if timeout_ns > 0u64 {
-        std.sys.timeout(mut cmd, timeout_ns)
+    defer std.sys.AtomicFile.abort(move file)
+    let content: str = std.text.join(cfg.aria2_extra_options, "\n")
+    content.push("\n")
+    file.write_all(content) catch {
+        err => return .Err("cannot write temporary config: $err"),
     }
+    let path: str = file.temp_path().to_str() catch {
+        std.Malformed { .. } => return .Err("invalid temporary config path"),
+    }
+    let cmd: std.sys.Command = std.sys.command(cfg.aria2_path)
+    std.sys.arg(mut cmd, "--conf-path=$path")
+    std.sys.timeout(mut cmd, 3_000_000_000u64)
     let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
         err => return .Err("$err"),
     }
@@ -145,7 +152,7 @@ priv fn doctor_truncate(text: str, max_bytes: u64) -> str {
     "${text[0u64..cut]}..."
 }
 
-priv fn doctor_check_aria2_options(cfg: Config) -> DoctorCheck needs { std.sys.Process } {
+priv fn doctor_check_aria2_options(cfg: Config) -> DoctorCheck needs { std.sys.Process, std.sys.Fs } {
     if cfg.aria2_extra_options.is_empty() {
         return DoctorCheck {
             name: "aria2_options",
@@ -153,12 +160,7 @@ priv fn doctor_check_aria2_options(cfg: Config) -> DoctorCheck needs { std.sys.P
             detail: "no extra options configured",
         }
     }
-    let args: Vec<str> = Vec.new<str>()
-    args.push("--no-conf=true")
-    for opt in cfg.aria2_extra_options {
-        args.push("--$opt")
-    }
-    match doctor_run_cmd_timeout(cfg.aria2_path, args, 3_000_000_000u64) {
+    match doctor_run_option_check(cfg) {
         .Err(msg) => DoctorCheck {
             name: "aria2_options",
             ok: false,

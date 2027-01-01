@@ -901,6 +901,37 @@ test "rpc_change_option_retries_stale_readback_until_updated" {
     }
 }
 
+test "rpc_change_option_fails_when_every_get_option_object_is_stale" {
+    let secret_box = std.sync.Shared.new_mutex<str>("retry-secret")
+    defer secret_box.release_mutex()
+    let replies: Vec<str> = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"dir\":\"/old\"}]]}",
+    ]
+    for _ in 0u64..5u64 {
+        replies.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"dir\":\"/old\"}}")
+    }
+    let queue = std.sync.Shared.new_mutex<Vec<str>>(replies)
+    defer queue.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), T30SequenceClient(queue) } {
+        provide { http.Call.FromClient, Aria2.Rpc(19999u16, secret_box) } {
+            let result: Result<(), SangriaError> = try Aria2.change_option(
+                "g1", [Aria2Option { key: "dir", value: "/new" }],
+            )
+            match result {
+                .Ok(()) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option 'dir'")
+                },
+            }
+            assert http.ClientStubCtrl.request_count() == 6u64
+            assert last_request_text().contains("\"method\":\"aria2.getOption\"")
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
 test "rpc_error_and_malformed_numbers_never_trap_and_never_leak_secret" {
     let secret: str = "SUPER-SECRET-TOKEN-98765"
     let secret_box: std.sync.Shared<std.sync.Mutex<str>> =

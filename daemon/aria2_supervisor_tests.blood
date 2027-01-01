@@ -432,6 +432,7 @@ test "stderr_warning_helpers_extract_unknown_options_and_sanitize" {
             assert line.contains("WARN")
             assert line.contains("Unknown option: bogus=1")
             assert !line.contains(esc)
+            assert line == "01/01 12:00:00 [WARN] Unknown option: bogus=1"
         },
         .None => assert false,
     }
@@ -486,6 +487,29 @@ test "stderr_warning_tracking_handles_empty_append_and_partial_lines" {
         aria2_new_stderr_warnings(tail, st_live, true)
     assert wt_exit.len() == 1u64
     assert st_exit == 1u64
+    let (after, seen_after): (Vec<str>, u64) =
+        aria2_new_stderr_warnings(tail, st_exit, false)
+    assert after.is_empty()
+    assert seen_after == st_exit
+}
+
+test "stderr_offset_tracks_raw_bytes_and_resets_on_truncation" {
+    provide { std.sys.MemFs } {
+        let path: str = "/aria2.log"
+        let bytes: Vec<u8> = [255u8, 10u8]
+        bytes.push_str("Unknown option: partial")
+        std.sys.Fs.write(path, bytes)?
+        let (live, offset) = read_aria2_warnings(path, 0u64, false)?
+        assert live.is_empty()
+        assert offset == 2u64
+        let (last, end) = read_aria2_warnings(path, offset, true)?
+        assert last.len() == 1u64
+        assert end == bytes.len()
+        std.sys.write_text(path, "Unknown option: new\n")?
+        let (fresh, next) = read_aria2_warnings(path, end, false)?
+        assert fresh.len() == 1u64
+        assert next == "Unknown option: new\n".len()
+    }
 }
 
 test "stderr_log_path_and_option_rejection_lines" {
@@ -505,6 +529,8 @@ test "stderr_log_path_and_option_rejection_lines" {
     let download_error: str =
         "01/01 12:00:00 [ERROR] CUID#10 - Download aborted. URI=http://example.com/none?sig=SECRET\n"
     assert aria2_stderr_warning_lines(download_error).is_empty()
+    let signed: str = "WARN Unknown option: URI=https://example.com/a?sig=SECRET\n"
+    assert aria2_stderr_warning_lines(signed).is_empty()
     let warn_noise: str =
         "01/01 12:00:00 [WARN] Something unrelated but contains error text\n"
     assert aria2_stderr_warning_lines(warn_noise).is_empty()
@@ -835,7 +861,10 @@ test "supervisor_surfaces_aria2_stderr_warnings_once" {
     provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test } {
         std.sys.Fs.create_dir_mode("/data", 0o700u32)?
         provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            std.sys.write_text("/data/aria2.log", "Unknown option: previous-run\n")?
             assert Supervisor.tick(0u64).state == "starting"
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
+            // Live spawn replaces the previous log. Simulate the new log here.
             std.sys.write_text(
                 "/data/aria2.log",
                 "01/01 12:00:00 [WARN] Unknown option: bogus=1\n",
@@ -847,6 +876,41 @@ test "supervisor_surfaces_aria2_stderr_warnings_once" {
             assert Supervisor.tick(200u64).state == "running"
             let second_text: str = std.sys.Stdio.Capture.stderr_text()?
             assert second_text == first_text
+        }
+    }
+}
+
+test "supervisor_flushes_partial_line_once_even_across_backoff_ticks" {
+    let cfg: Config = test_config()
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>("initial")
+    defer secret_box.release_mutex()
+    let aria2_state = fake_aria2_new()
+    let aria2_layer = aria2_state.share()
+    defer aria2_state.release_mutex()
+    defer aria2_layer.release_mutex()
+    let proc_state = fake_proc_new()
+    let proc_layer = proc_state.share()
+    defer proc_state.release_mutex()
+    defer proc_layer.release_mutex()
+
+    provide { std.sys.Stdio.Capture, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test } {
+        std.sys.Fs.create_dir_mode("/data", 0o700u32)?
+        provide { Aria2.Fake(aria2_layer), Aria2Proc.Fake(proc_layer), Supervisor.Process(cfg, "/downloads", secret_box) } {
+            assert Supervisor.tick(0u64).state == "starting"
+            let log: str = "Unknown option: first\nUnknown opt"
+            std.sys.write_text("/data/aria2.log", log)?
+            assert Supervisor.tick(100u64).state == "running"
+            assert std.sys.Stdio.Capture.stderr_text()? == "sangria: aria2 warning: Unknown option: first\n"
+            std.sys.Stdio.Capture.clear_stderr()
+            log.push("ion: last")
+            std.sys.write_text("/data/aria2.log", log)?
+            fake_proc_set_child_alive(proc_state, 1u64, false)
+            assert Supervisor.tick(200u64).state == "restarting"
+            assert std.sys.Stdio.Capture.stderr_text()? == "sangria: aria2 warning: Unknown option: last\n"
+            std.sys.Stdio.Capture.clear_stderr()
+            assert Supervisor.tick(300u64).state == "restarting"
+            assert std.sys.Stdio.Capture.stderr_text()? == ""
         }
     }
 }
