@@ -44,21 +44,28 @@ as a trusted tailnet client. Treat a shared device like a shared password.
 
 A tagged device (for example a server tag) may reach Sangria if its ACL grant
 allows the host and port. Tailscale ACLs are the only access-control boundary
-for who can use Sangria. Restrict the Sangria host and Serve port to the
-users and devices that need it; do not grant a broad tag access to personal
-download management. `server.allowed_hosts` narrows nothing by itself (it
-only adds accepted `Host` names); ACLs are what restrict who can connect.
+for remote network clients; they do not restrict local accounts or processes
+on the host that can connect to the unauthenticated loopback API. Restrict
+the Sangria host and Serve port to the users and devices that need it; do
+not grant a broad tag access to personal download management.
+`server.allowed_hosts` narrows nothing by itself (it only adds accepted
+`Host` names); ACLs are what restrict who can connect over the tailnet.
 
 ### Local host processes
 
-Any process running as the host user can read the user's files and the
-Sangria data directory, connect to loopback ports and signal the daemon.
-Different local users cannot read the `0600` files inside the `0700` data
-directory, and the aria2 RPC port is protected by a per-start random secret
-stored in `<data>/aria2.conf` (`0600`) and in daemon memory. A host process
-running as the host user is inside the trust boundary; the data file modes
-protect against other local users and casual disclosure, not against
-same-user malware.
+The loopback HTTP API (`127.0.0.1:7264`) has no local-user authentication.
+Any local account or process able to connect to `127.0.0.1:7264` can use the
+full API as the host user: read state, make downloads, browse directories,
+create folders and delete download files. The `0600`/`0700` file modes
+protect files on disk from other local users, not the loopback API serving
+them. Any process running as the host user can also read the user's files
+and the Sangria data directory, connect to loopback ports and signal the
+daemon. The aria2 RPC port is additionally protected by a per-start random
+secret stored in `<data>/aria2.conf` (`0600`) and in daemon memory, though a
+same-user process can read that file. A host process running as the host
+user is inside the trust boundary; the data file modes protect against other
+local users and casual disclosure, not against same-user malware or local
+access to the loopback HTTP API.
 
 ### Remote download servers, redirectors and torrent metadata
 
@@ -75,8 +82,11 @@ errors. Protections:
 - Delete-files removes only files aria2 reported for that download that lie
   strictly inside the download's own directory, plus the matching `.aria2`
   control file, without following symlinks out of the directory (`SEC-6`).
-- aria2 error messages are redacted before being stored or returned, so the
-  RPC secret cannot leak through a malicious or malformed RPC error (`SEC-8`).
+- RPC-level aria2 errors are redacted by `redact_message` before being
+  stored or returned, so the RPC secret cannot leak through a malicious or
+  malformed RPC-level error (`SEC-8`). Per-job failing download
+  `errorMessage` values from `aria2.tellStatus` pass through `map_aria2_error`
+  without secret redaction.
 - A trusted tailnet member can intentionally make the host fetch URLs on
   the host's network (including private addresses). Blocking private IPs is
   not a goal: the tailnet member is trusted to fetch what the host can reach.
@@ -116,8 +126,8 @@ files outside a download's own directory.
 The supervisor generates a new 64-hex-character secret at each start,
 writes it into `<data>/aria2.conf` with mode `0600` (atomic temp+rename) and
 passes only `--conf-path` to `aria2c`. The secret is held in a shared mutex
-in memory, read for each RPC call, and redacted from all error messages.
-Generated aria2 configuration also sets `rpc-listen-all=false`,
+in memory, read for each RPC call, and redacted from RPC-level error
+messages. Generated aria2 configuration also sets `rpc-listen-all=false`,
 `rpc-listen-port=<loopback RPC port>` and `rpc-allow-origin-all=false`.
 The secret is never logged or returned by the API.
 
@@ -144,9 +154,11 @@ cannot block API or download control.
 `<data>/vapid.json` are written atomically (temp file, flush, rename) with
 mode `0600` in a directory created with mode `0700`. A corrupt or newer
 schema file is renamed aside with a timestamp instead of being trusted.
-History is bounded by `downloads.history_limit`. Download source URLs and
-paths in state files are local data protected by the file and directory
-modes; they are not exposed to other local users.
+History is bounded by `downloads.history_limit`. The file and directory
+modes prevent other local users from reading these files directly, but the
+loopback API that serves them is unauthenticated: any local account or
+process able to reach `127.0.0.1:7264` can read download and location state
+through the API as the host user.
 
 ## 3. Host Header Trade-off Analysis
 
@@ -251,6 +263,10 @@ the repository at this revision.
 - **Residual risk:** no automated test attempts a connection on a
   non-loopback interface; the loopback bind is delegated to the pinned
   `http.listen` helper (`LOOPBACK`) and to aria2's `rpc-listen-all=false`.
+  Loopback binding does not authenticate local callers: any local account or
+  process able to reach `127.0.0.1:7264` has full API access as the host
+  user. Non-local network clients are excluded by the loopback bind and
+  Tailscale ACLs.
 
 ### SEC-2 — Host allow-list / 403 on disallowed Host
 
@@ -263,7 +279,9 @@ the repository at this revision.
   `orchestrator_adversarial_guard_and_static_checks`;
   `daemon/security_matrix_tests.blood`
   `security_matrix_host_allowlist_all_routes` (all 29 mounted routes with
-  loopback Host, `.ts.net` Host, disallowed Host and missing Host);
+  loopback Host, `.ts.net` Host, disallowed Host and missing Host; also
+  cross-checks the compiled `Router.len` against the matrix count and that
+  accepted requests do not get router-level unmatched 404/405 replies);
   `daemon/main_tests.blood`
   `sangria exchange wires all routes, guard, security headers, and static SPA`.
 - **Residual risk:** wildcard `*.ts.net` trade-off documented in section 3
@@ -275,18 +293,24 @@ the repository at this revision.
   `guard_media_type_is_json`, `check_request_guard`): state-changing
   methods require JSON Content-Type; Origin host must equal Host on
   state-changing requests and on `GET`/`HEAD` `/api` + `/api/*` when Origin
-  is present; `Origin: null` and malformed values fail closed; path bytes
-  are decoded with fallible `std.text.from_utf8_slice`.
+  is present; `Origin: null`, malformed values, non-UTF-8 raw header values
+  and duplicate `Origin` headers fail closed; path bytes are decoded with
+  fallible `std.text.from_utf8_slice`.
 - **Tests:** `daemon/api_guard_tests.blood`
-  `csrf_guard_checks_content_type_and_origin`, `get_head_api_origin_guard`;
+  `csrf_guard_checks_content_type_and_origin`, `get_head_api_origin_guard`,
+  `origin_guard_rejects_non_utf8_and_duplicate_headers`;
   `daemon/security_matrix_tests.blood`
   `security_matrix_origin_guard_all_api_routes` (all 27 API routes reject
-  cross-origin and `Origin: null`, accept same-origin),
+  cross-origin and `Origin: null`, accept same-origin; every GET API route
+  also rejects cross-origin `HEAD`),
   `security_matrix_content_type_required_on_mutations` (all 19 mutating
   routes reject missing and `text/plain` Content-Type).
 - **Residual risk:** Origin is not a substitute for Tailscale ACLs; a
   non-browser local client can omit Origin and still acts as a trusted
-  tailnet client.
+  tailnet client. Origin host matching ignores port and scheme: another
+  application on the same hostname at a different port (for example
+  `http://box.tail1234.ts.net:8080` vs `https://box.tail1234.ts.net`) is
+  treated as same-origin.
 
 ### SEC-4 — Link scheme validation
 
@@ -352,8 +376,9 @@ the repository at this revision.
   `write_aria2_conf` uses `0o600`; `daemon/push_vapid.blood` persists keys
   through `Store.save_vapid`.
 - **Tests:** `daemon/aria2_supervisor_tests.blood`
-  `startup_writes_0600_conf_rotates_secret_and_becomes_running`;
-  `daemon/store_tests.blood` `roundtrip_all_four_files`,
+  `startup_writes_0600_conf_rotates_secret_and_becomes_running` exercises
+  the `0600` write path on `MemFs` (asserts file existence/content, not
+  POSIX mode bits); `daemon/store_tests.blood` `roundtrip_all_four_files`,
   `sequential_and_repeated_saves_leave_no_tmp_files`;
   `daemon/push_vapid_tests.blood`
   `vapid_load_or_create_persists_and_reloads_on_memfs`;
@@ -363,14 +388,17 @@ the repository at this revision.
   bits, so `0600` file creation relies on the explicit `open_mode_os(0o600)`
   calls; the container installer smoke test checks only the `0700`
   directory mode. `docs/manual-acceptance.md` MT-1 checks the data directory
-  layout during manual acceptance.
+  layout during manual acceptance. File modes protect files at rest, not
+  the unauthenticated loopback API: any local account or process able to
+  reach `127.0.0.1:7264` can read state through the API as the host user
+  (see SEC-1 residual risk).
 
 ### SEC-8 — Secrets never logged or returned by the API
 
 - **Implementation:** `daemon/aria2_rpc.blood` reads the secret from the
   shared mutex per call and `redact_message`/`rpc_error` strip it from
-  returned errors; `daemon/aria2_supervisor.blood` writes the secret only
-  to the `0600` aria2 config and memory; `daemon/push_vapid.blood`,
+  RPC-level returned errors; `daemon/aria2_supervisor.blood` writes the
+  secret only to the `0600` aria2 config and memory; `daemon/push_vapid.blood`,
   `daemon/push_ece.blood` and `daemon/push_sender.blood` never include VAPID
   private key or subscription keys in errors or API responses;
   `daemon/api_downloads.blood`/`daemon/api_locations.blood` return only
@@ -387,7 +415,9 @@ the repository at this revision.
   losslessly` pins the API object shapes (`public_key` only).
 - **Residual risk:** no test captures every daemon log line across all
   paths; protection is centralised in redaction, generic error constructors
-  and response models that never carry private key material.
+  and response models that never carry private key material. Redaction
+  covers RPC-level errors; per-job `errorMessage` values mapped by
+  `map_aria2_error` are not passed through `redact_message`.
 
 ### SEC-9 — Security headers and no third-party web assets
 
@@ -395,8 +425,10 @@ the repository at this revision.
   `apply_security_headers` (`X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`,
   `Content-Security-Policy`); `daemon/api_routes.blood`
-  `SangriaExchange.on_send` applies them to every response; web app assets
-  are bundled locally with no inline scripts or style attributes.
+  `SangriaExchange.on_send` applies them to every response produced by the
+  application exchange (JSON replies, static files, SSE heads and guard
+  rejections that reach `on_send`); web app assets are bundled locally with
+  no inline scripts or style attributes.
 - **Tests:** `daemon/api_guard_tests.blood`
   `security_headers_present_on_all_responses`;
   `daemon/security_matrix_tests.blood` `security_matrix_security_headers`
@@ -409,7 +441,11 @@ the repository at this revision.
   `sets --progress only through CSSOM and has no inline style attributes`.
 - **Residual risk:** CSP is enforced by the web app never emitting inline
   script/style/third-party asset URLs; the static tests cover the source
-  tree, not a full browser network trace on every platform.
+  tree, not a full browser network trace on every platform. Responses
+  refused by the `http` server before `check_head`/`on_send` run are
+  plain-text and do not carry the security headers: an invalid
+  `Content-Length` or an HTTP/1.1 request with no `Host` returns `400`, and a
+  chunked body over 256 KiB returns `413`.
 - **Implementation/test note:** `web/tests/pwa.test.ts`
   `sw_never_intercepts_api_and_handles_cache_strategies` also confirms the
   service worker does not cache API responses.
@@ -430,7 +466,13 @@ the repository at this revision.
   `daemon/api_guard_tests.blood`
   `orchestrator_adversarial_guard_and_static_checks`.
 - **Residual risk:** tests exercise representative malformed inputs and the
-  link fuzz corpus rather than a formal proof over every byte sequence.
+  link fuzz corpus rather than a formal proof over every byte sequence. The
+  `http` server performs transport-level refusals before `check_head` runs:
+  an invalid `Content-Length` returns plain-text `400` (no JSON envelope or
+  security headers) and a chunked body over the 256 KiB cap returns
+  plain-text `413`. The declared `Content-Length` check in the guard
+  produces the JSON `413 body_too_large` envelope only for requests that
+  reach `check_head`.
 
 ### SEC-11 — Installer sudo scope, HTTPS-only downloads and checksums
 

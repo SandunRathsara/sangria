@@ -267,6 +267,119 @@ priv fn guard_origin_host(raw_origin: str) -> Option<str> {
     guard_normalize_host(authority)
 }
 
+priv fn guard_ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 {
+        b + 32u8
+    } else {
+        b
+    }
+}
+
+priv fn guard_header_name_is(
+    rx: [u8],
+    start: u64,
+    len: u64,
+    expected: str,
+) -> bool {
+    let eb: [u8] = expected
+    if len != eb.len {
+        return false
+    }
+    if start > rx.len || len > rx.len - start {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < len {
+        let got: u8 = guard_ascii_lower_byte(rx[start + i])
+        if got != eb[i] {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+/// Returns true when an Origin header is present but invalid, non-UTF-8, or
+/// duplicated. Scans raw header lines so non-UTF-8 values cannot look absent.
+priv fn guard_origin_invalid(req: http.Request, request_host: str) -> bool {
+    let hspan: std.bytes.Span = req.head.headers
+    let start: u64 = hspan.off.to_u64()
+    let len: u64 = hspan.len.to_u64()
+    let rx: [u8] = req.rx.view_of()
+    if start > rx.len || len > rx.len - start {
+        return false
+    }
+    let end: u64 = start + len
+    let cursor: u64 = start
+    let count: u64 = 0u64
+    while cursor < end {
+        let lf: u64 = end
+        let scan: u64 = cursor
+        while scan < end {
+            if rx[scan] == 10u8 {
+                lf = scan
+                break
+            }
+            scan = scan + 1u64
+        }
+        let content_end: u64 = if lf > cursor && rx[lf - 1u64] == 13u8 {
+            lf - 1u64
+        } else {
+            lf
+        }
+        let colon: Option<u64> = .None
+        let j: u64 = cursor
+        while j < content_end {
+            if rx[j] == 58u8 {
+                colon = .Some(j)
+                break
+            }
+            j = j + 1u64
+        }
+        if colon is .Some(cpos) {
+            let name_len: u64 = cpos - cursor
+            if guard_header_name_is(rx, cursor, name_len, "origin") {
+                count = count + 1u64
+                if count > 1u64 {
+                    return true
+                }
+                let value_end: u64 = content_end
+                let vstart: u64 = cpos + 1u64
+                while vstart < value_end
+                    && (rx[vstart] == 32u8 || rx[vstart] == 9u8)
+                {
+                    vstart = vstart + 1u64
+                }
+                let trimmed_start: u64 = vstart
+                let vend: u64 = value_end
+                while vend > trimmed_start
+                    && (rx[vend - 1u64] == 32u8 || rx[vend - 1u64] == 9u8)
+                {
+                    vend = vend - 1u64
+                }
+                let raw_origin: str = std.text.from_utf8_slice(
+                    rx[trimmed_start..vend],
+                ) catch {
+                    std.Malformed { .. } => return true,
+                }
+                match guard_origin_host(raw_origin) {
+                    .Some(origin_host) => {
+                        if origin_host != request_host {
+                            return true
+                        }
+                    },
+                    .None => return true,
+                }
+            }
+        }
+        if lf >= end {
+            break
+        }
+        cursor = lf + 1u64
+    }
+    false
+}
+
 priv fn guard_media_type_is_json(raw_ct: str) -> bool {
     let b: [u8] = raw_ct
     let semi: Option<u64> = .None
@@ -370,20 +483,10 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
     }
     let api_request: bool = path == "/api" || path.starts_with("/api/")
     if state_changing || api_request {
-        if req.header("origin") is .Some(raw_origin) {
-            let origin_host: str = match guard_origin_host(raw_origin) {
-                .Some(h) => h,
-                .None => {
-                    return http.ExchangeHeadVerdict.Reply(
-                        api_error_response(403u16, "forbidden_origin", "Cross-origin request is not allowed."),
-                    )
-                },
-            }
-            if origin_host != request_host {
-                return http.ExchangeHeadVerdict.Reply(
-                    api_error_response(403u16, "forbidden_origin", "Cross-origin request is not allowed."),
-                )
-            }
+        if guard_origin_invalid(req, request_host) {
+            return http.ExchangeHeadVerdict.Reply(
+                api_error_response(403u16, "forbidden_origin", "Cross-origin request is not allowed."),
+            )
         }
     }
 

@@ -97,6 +97,49 @@ priv fn t22_no_extra_hosts() -> Vec<str> {
     none
 }
 
+priv fn t22_response_error_code(resp: http.Response) -> str {
+    match resp.body {
+        http.Body.Text(raw) => {
+            let env: ApiErrorEnvelope = std.json.decode<ApiErrorEnvelope>(raw) catch {
+                std.json.Bad { .. } => return "",
+            }
+            env.error.code.clone()
+        },
+        _ => "",
+    }
+}
+
+priv fn t22_raw_origin_request(method: http.Method, target: str) -> http.Request {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(target)
+    let target_len: u32 = target.len().to_u32()
+    let headers_off: u64 = rx.len()
+    rx.push_str("Host: localhost\r\nContent-Type: application/json\r\nOrigin: https://evil")
+    rx.push_byte(0xFFu8)
+    rx.push_str(".example\r\n")
+    let headers_len: u32 = (rx.len() - headers_off).to_u32()
+    let head: http.RequestHead = http.RequestHead {
+        method,
+        target: std.bytes.Span { off: 0u32, len: target_len },
+        path_len: target_len,
+        minor: 1u8,
+        headers: std.bytes.Span {
+            off: headers_off.to_u32(),
+            len: headers_len,
+        },
+        header_count: 3u32,
+        content_length: 0u64,
+        chunked: false,
+        keep_alive: true,
+    }
+    let wire: http.WireRequest = http.WireRequest {
+        head,
+        body: std.bytes.Span { off: 0u32, len: 0u32 },
+        trailers: std.bytes.Span { off: 0u32, len: 0u32 },
+    }
+    http.Request.from_wire(wire, move rx)
+}
+
 test "host_guard_accepts_allowed_and_rejects_rebinding" {
     // Pure helper checks for odd authorities the HTTP test harness rejects.
     let none: Vec<str> = t22_no_extra_hosts()
@@ -399,6 +442,61 @@ test "get_head_api_origin_guard" {
                         .header("Origin", "https://evil.example"),
                 )
                 assert asset_cross_origin.status == 200u16
+            }
+        }
+    }
+}
+
+test "origin_guard_rejects_non_utf8_and_duplicate_headers" {
+    let none: Vec<str> = t22_no_extra_hosts()
+
+    // Non-UTF-8 Origin bytes must fail closed on GET API reads.
+    let get_req: http.Request = t22_raw_origin_request(http.Method.Get, "/api/health")
+    match check_request_guard(get_req, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 403u16
+            assert t22_response_error_code(resp) == "forbidden_origin"
+        },
+        _ => assert false,
+    }
+
+    // Non-UTF-8 Origin bytes must fail closed on state-changing requests too.
+    let post_req: http.Request = t22_raw_origin_request(http.Method.Post, "/api/action")
+    match check_request_guard(post_req, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 403u16
+            assert t22_response_error_code(resp) == "forbidden_origin"
+        },
+        _ => assert false,
+    }
+
+    provide { std.sys.MemFs } {
+        t22_setup_web()?
+        provide { http.SseHub.None, std.sys.Stdio.Null } {
+            provide { T22GuardExchange("/web", none) } {
+                let srv: http.TestServer = http.TestServer.new()?
+
+                // Duplicate Origin headers are rejected even if both match Host.
+                let dup_same: http.TestRes = srv.call(
+                    http.TestReq.get("/api/health")
+                        .host("localhost")
+                        .header("Origin", "https://localhost")
+                        .header("Origin", "https://localhost"),
+                )
+                assert dup_same.status == 403u16
+                assert dup_same.json<ApiErrorEnvelope>()?.error.code == "forbidden_origin"
+
+                // Duplicate Origin headers with one foreign value are rejected.
+                let dup_mixed: http.TestRes = srv.call(
+                    http.TestReq.post("/api/action")
+                        .host("localhost")
+                        .header("Content-Type", "application/json")
+                        .header("Origin", "http://localhost")
+                        .header("Origin", "https://evil.example")
+                        .body_text("{\"text\":\"ok\"}"),
+                )
+                assert dup_mixed.status == 403u16
+                assert dup_mixed.json<ApiErrorEnvelope>()?.error.code == "forbidden_origin"
             }
         }
     }

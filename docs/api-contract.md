@@ -279,6 +279,12 @@ Request guard rules enforced before any handler runs:
   `body_too_large`; an invalid `Content-Length` returns HTTP 400
   `bad_request`.
 
+Some malformed framing is refused by the embedded `http` server before the
+request guard or the response `on_send` hook runs. Those responses are plain
+text and do not use the JSON error envelope or carry security headers: an
+invalid `Content-Length` returns `400`, an HTTP/1.1 request with no `Host`
+returns `400`, and a chunked request body over the 256 KiB cap returns `413`.
+
 ### 5.2 Error object on a failed download or probe
 
 ```json

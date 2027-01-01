@@ -239,9 +239,20 @@ priv fn matrix_guard_code(res: http.TestRes) -> str {
     ""
 }
 
-priv fn matrix_assert_no_guard_rejection(res: http.TestRes) {
+priv fn matrix_is_router_unmatched(res: http.TestRes) -> bool {
+    if res.status == 405u16 {
+        return true
+    }
+    if res.status == 404u16 && matrix_error_code(res) == "not_found" {
+        return true
+    }
+    false
+}
+
+priv fn matrix_assert_route_accepted(res: http.TestRes) {
     let code: str = matrix_guard_code(res)
     assert code == ""
+    assert !matrix_is_router_unmatched(res)
 }
 
 priv fn matrix_assert_error(res: http.TestRes, status: u16, code: str) {
@@ -358,17 +369,20 @@ test "security_matrix_host_allowlist_all_routes" {
             } {
                 provide { Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
+                        let router: http.Router = http.compile_exchange()?
+                        assert http.Router.len(router) == 29u64
+                        assert http.Router.len(router) == routes.len()
                         let srv: http.TestServer = http.TestServer.new()?
                         for route in routes {
                             let loopback: http.TestRes = srv.call(
                                 matrix_valid_req(route, "127.0.0.1:7264"),
                             )
-                            matrix_assert_no_guard_rejection(loopback)
+                            matrix_assert_route_accepted(loopback)
 
                             let tailnet: http.TestRes = srv.call(
                                 matrix_valid_req(route, "box.tail1234.ts.net"),
                             )
-                            matrix_assert_no_guard_rejection(tailnet)
+                            matrix_assert_route_accepted(tailnet)
 
                             let forbidden: http.TestRes = srv.call(
                                 matrix_valid_req(route, "evil.example"),
@@ -468,7 +482,27 @@ test "security_matrix_origin_guard_all_api_routes" {
                                     "https://box.tail1234.ts.net",
                                 )
                                 let same: http.TestRes = srv.call(req_same)
-                                matrix_assert_no_guard_rejection(same)
+                                matrix_assert_route_accepted(same)
+
+                                if !route.is_mutating {
+                                    let head_evil: http.TestRes = srv.call(
+                                        http.TestReq.head(route.target)
+                                            .host("box.tail1234.ts.net")
+                                            .header("Origin", "https://evil.example"),
+                                    )
+                                    assert head_evil.status == 403u16
+                                    assert head_evil.body.is_empty()
+
+                                    let head_same: http.TestRes = srv.call(
+                                        http.TestReq.head(route.target)
+                                            .host("box.tail1234.ts.net")
+                                            .header(
+                                                "Origin",
+                                                "https://box.tail1234.ts.net",
+                                            ),
+                                    )
+                                    matrix_assert_route_accepted(head_same)
+                                }
                             } else {
                                 // Static GET routes ignore Origin for navigation.
                                 let req_static: http.TestReq =
@@ -479,7 +513,7 @@ test "security_matrix_origin_guard_all_api_routes" {
                                 )
                                 let static_ok: http.TestRes = srv.call(req_static)
                                 assert static_ok.status == 200u16
-                                matrix_assert_no_guard_rejection(static_ok)
+                                matrix_assert_route_accepted(static_ok)
                             }
                         }
                         assert api_seen == 27u64

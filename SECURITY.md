@@ -71,7 +71,10 @@ We do not run a paid bug bounty program.
   [docs/threat-model.md](docs/threat-model.md) for the per-boundary analysis.
 - **The daemon and aria2 RPC listen on loopback only.** Inbound HTTPS is
   terminated by `tailscale serve`; public exposure through Tailscale Funnel is
-  not supported.
+  not supported. The loopback HTTP API (`127.0.0.1:7264`) has no local-user
+  authentication: any local account or process able to reach it has full API
+  access as the host user. `0600`/`0700` file modes protect state at rest,
+  not the loopback API.
 - **Browser-origin protections are enforced by the request guard.** Requests
   with a disallowed `Host` are rejected with `403 forbidden_host`.
   State-changing requests require `Content-Type: application/json` and, when
