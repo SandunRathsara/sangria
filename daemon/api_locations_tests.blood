@@ -625,3 +625,137 @@ test "api_push_endpoints_and_disabled_mode" {
         }
     }
 }
+
+priv fn t24_push_body(endpoint: str, p256dh: str, auth: str) -> PushSubscribeRequest {
+    PushSubscribeRequest {
+        endpoint: endpoint.clone(),
+        keys: PushKeys { p256dh: p256dh.clone(), auth: auth.clone() },
+    }
+}
+
+test "api_push_subscribe_enforces_endpoint_policy_with_live_push" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer ev_log.release_mutex()
+        provide { Store.Files("/data", 100u64), Events.Recorder(ev_log) } {
+            // `push.allowed_hosts` travels from config text to the live service.
+            let cfg: Config = parse_config_toml(
+                "[push]\nallowed_hosts = [\"push.example.org\", \"*.up.example.net\"]\n",
+                "/home/sam",
+            )?
+            let state = push_state_init(
+                cfg.push_enabled,
+                cfg.push_contact,
+                cfg.push_allowed_hosts,
+            )?
+            defer state.release_mutex()
+            let ch = std.sync.Channel.new<PushJob>(4u64)
+            defer std.sync.Channel.release(move ch)
+            let sink = ch.sink()
+            provide {
+                Locations.Live("/home/sam", "/home/sam/Downloads", "sam"),
+                Push.Live(state, move sink),
+                http.SseHub.None,
+            } {
+                provide { T24ApiExchange } {
+                    let srv: http.TestServer = http.TestServer.new()?
+                    let p256dh: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-"
+                    p256dh.push("AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
+                    let auth: str = "BTBZMqHH6r4Tts7J_aSIgg"
+
+                    let good: Vec<str> = [
+                        "https://fcm.googleapis.com/fcm/send/abc",
+                        "https://updates.push.services.mozilla.com:443/wpush/v2/abc",
+                        "https://WEB.push.apple.com/abc",
+                        "https://wns2-bl2p.notify.windows.com/w/?token=abc",
+                        "https://push.example.org/up",
+                        "https://node1.up.example.net/up",
+                    ]
+                    for endpoint in good {
+                        let res: http.TestRes = srv.call(
+                            http.TestReq.post("/api/push/subscribe")
+                                .host("localhost")
+                                .json(t24_push_body(endpoint, p256dh, auth)),
+                        )
+                        assert res.status == 204u16
+                    }
+
+                    let long_url: str = "https://fcm.googleapis.com/"
+                    for _i in 0..2048u64 {
+                        long_url.push("a")
+                    }
+                    let bad: Vec<str> = [
+                        "https://evilfcm.googleapis.com/x",
+                        "https://fcm.googleapis.com.evil.com/x",
+                        "https://push.services.mozilla.com/x",
+                        "https://user:pass@fcm.googleapis.com/x",
+                        "https://127.0.0.1/push",
+                        "https://169.254.169.254/latest",
+                        "https://[::1]/push",
+                        "https://localhost/push",
+                        "https://fcm.googleapis.com:8443/push",
+                        "http://fcm.googleapis.com/push",
+                        "https://a..push.apple.com/x",
+                        "https://up.example.net/up",
+                        long_url,
+                    ]
+                    for endpoint in bad {
+                        let res: http.TestRes = srv.call(
+                            http.TestReq.post("/api/push/subscribe")
+                                .host("localhost")
+                                .json(t24_push_body(endpoint, p256dh, auth)),
+                        )
+                        t24_expect_error(res, 422u16, "bad_subscription")?
+                    }
+
+                    let big_key: str = p256dh.clone()
+                    for _i in 0..512u64 {
+                        big_key.push("A")
+                    }
+                    let url: str = "https://fcm.googleapis.com/fcm/send/keys"
+                    let big_p256dh: http.TestRes = srv.call(
+                        http.TestReq.post("/api/push/subscribe")
+                            .host("localhost")
+                            .json(t24_push_body(url, big_key, auth)),
+                    )
+                    t24_expect_error(big_p256dh, 422u16, "bad_subscription")?
+                    let big_auth: http.TestRes = srv.call(
+                        http.TestReq.post("/api/push/subscribe")
+                            .host("localhost")
+                            .json(t24_push_body(url, p256dh, big_key)),
+                    )
+                    t24_expect_error(big_auth, 422u16, "bad_subscription")?
+
+                    // Six accepted above; fill to 50, then the next one is refused.
+                    for i in 0..44u64 {
+                        let res: http.TestRes = srv.call(
+                            http.TestReq.post("/api/push/subscribe")
+                                .host("localhost")
+                                .json(t24_push_body("https://push.example.org/$i", p256dh, auth)),
+                        )
+                        assert res.status == 204u16
+                    }
+                    let over: http.TestRes = srv.call(
+                        http.TestReq.post("/api/push/subscribe")
+                            .host("localhost")
+                            .json(t24_push_body("https://push.example.org/over", p256dh, auth)),
+                    )
+                    t24_expect_error(over, 422u16, "bad_subscription")?
+                    let refresh: http.TestRes = srv.call(
+                        http.TestReq.post("/api/push/subscribe")
+                            .host("localhost")
+                            .json(t24_push_body("https://push.example.org/0", p256dh, auth)),
+                    )
+                    assert refresh.status == 204u16
+                }
+            }
+            assert Store.load_push()?.subscriptions.len() == 50u64
+        }
+    }
+}

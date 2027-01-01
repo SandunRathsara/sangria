@@ -94,14 +94,102 @@ errors. Protections:
 ### Browser Web Push endpoints
 
 A trusted tailnet member registers a browser push subscription (endpoint
-plus `p256dh`/`auth` keys). The endpoint must be HTTPS and is stored with
-mode `0600` in `<data>/push.json`. The daemon sends notifications to those
-endpoints using outbound HTTPS. The VAPID private key lives in
+plus `p256dh`/`auth` keys). The endpoint must be HTTPS on port 443 at an
+allowlisted push service host and is stored with mode `0600` in
+`<data>/push.json`. The daemon sends notifications to those endpoints using
+outbound HTTPS. The VAPID private key lives in
 `<data>/vapid.json` (`0600`) and is never returned by the API; only the
 public key is exposed in `/api/state`. Push can be disabled with
-`push.enabled = false`, which suppresses key generation and all outbound
-push traffic. Blood's TLS and cryptography used on this outbound path are
-pre-alpha and unaudited (`SEC-12`).
+`push.enabled = false`, which suppresses VAPID key generation and loading and
+all outbound push traffic; stored subscription records are still read. Blood's TLS and cryptography used on this outbound path are
+pre-alpha and not independently audited (`SEC-12`).
+
+#### SSRF controls
+
+Without limits, a subscription would let any API caller make the daemon send
+HTTPS requests to a host of their choice. Three layers prevent that:
+
+1. **Subscribe time.** `push_validate_endpoint` (`daemon/push_vapid.blood`)
+   accepts only a strict `https://` DNS name on port 443 that matches the
+   push service allowlist. `docs/api-contract.md` §3.5 lists every rule. The
+   50-subscription, endpoint-length and key-length limits bound stored state.
+2. **Send time.** The same check runs before every delivery, so entries in
+   an older `push.json` or for a host removed from `push.allowed_hosts` are
+   never contacted.
+3. **Connect time.** `push_client_config` sets `allow_http: false` and
+   `allow_private_ips: false`. The client resolves the host once, refuses the
+   request if any answer is loopback, private, link-local, CGNAT (which
+   includes tailnet addresses), metadata or otherwise non-global, and dials
+   only the addresses it checked, so DNS rebinding cannot swap them. It
+   handles a single hop and never follows a redirect; `http` 0.0.26 has no
+   `max_redirects` setting because this client cannot follow any.
+
+An operator who adds a host to `push.allowed_hosts` extends layers 1 and 2
+only. A wildcard entry trusts everyone who can create names under that suffix,
+and wildcards over shared suffixes such as `*.co.uk` are not detected.
+
+#### Web Push TLS and cryptography review
+
+Issue `#7` chose to keep `push.enabled = true` and review the code path. This
+was an internal review done while hardening the code, **not an independent
+audit**.
+
+**In scope:** Sangria's own code in `daemon/push_vapid.blood` (VAPID keys,
+RFC 8292 tokens, DER conversion, endpoint parsing), `daemon/push_ece.blood`
+(RFC 8291 encryption) and `daemon/push_sender.blood` (delivery and retries),
+plus how the pinned `http` 0.0.26 client resolves, verifies and reports errors.
+
+**Out of scope:** the correctness and side-channel resistance of Blood's own
+`tls`, `http` and `std.crypto` code and of its compiler.
+
+Findings, all fixed:
+
+- Endpoint parsing accepted IP literals, credentials, any port and any host.
+- Permanent failures (bad certificates, private addresses, cleartext, invalid
+  URLs) were retried three times and logged only as "transport error".
+- An oversized or malformed reply was also retried, which could repeat a
+  notification that had already been accepted. Replies were read up to 8 MiB;
+  the limit is now 64 KiB.
+- Encryption accepted a plaintext too large for the single 4096-byte record
+  that RFC 8291 allows. Sangria's payloads (at most 1000 bytes) never reached
+  that limit.
+- The ephemeral private key, ECDH secret and derived keys stayed in memory
+  after use. They are now wiped, as is each delivery's copy of the VAPID key.
+- Key strings were decoded before any length check.
+- A bad server-side key was reported as a bad subscription.
+- Success replies other than `200`, `201` and `202` were treated as failures.
+
+Tested TLS behaviour, using a real TLS 1.3 handshake on loopback with
+generated certificates:
+
+- A trusted, current certificate for the right host is accepted.
+- A certificate that is expired, not yet valid, for another host, from an
+  unknown CA, or signed by a CA that only shares a trusted root's name is
+  refused, and the server receives no request.
+- Every such failure is final after one attempt.
+
+A manual check on 2027-01-01 with the same client settings completed verified
+TLS connections to one host of each built-in allowlist rule.
+
+**Residual risk:**
+
+- Blood's TLS and cryptography are early pre-alpha, and their authors advise
+  against production use. An undiscovered flaw could let an attacker on the
+  network path read or alter push traffic, expose the VAPID private key, or
+  crash the daemon. Payloads are encrypted separately, but by the same
+  library family.
+- Certificate revocation (OCSP and CRL) is not checked.
+- Only TLS 1.3 is supported. A push service without it cannot be reached.
+- The VAPID private key stays in memory while push is enabled, and its stored
+  text form cannot be wiped after loading.
+- Push services see the endpoint, timing and size of each message. Payloads
+  are not padded, so size reveals the approximate length of a download name.
+
+To remove this risk, set `enabled = false` under `[push]` in `config.toml` and
+restart the service. Sangria then neither creates nor loads the VAPID key and
+sends no push traffic. It still reads the subscription records in `push.json`
+at startup, so they are kept and can be removed with
+`POST /api/push/unsubscribe`, but nothing is delivered to them.
 
 ## 2. Protected Assets
 
@@ -137,7 +225,7 @@ The P-256 VAPID private key is generated on first enablement and persisted
 in `<data>/vapid.json` with mode `0600` inside the `0700` data directory.
 Only the base64url public key is returned in the server info; private key
 material is never logged, included in error messages or exposed by a
-response. Push disabled mode does not generate or load keys.
+response. With `push.enabled = false` the key is neither generated nor loaded.
 
 ### Push subscription endpoints and keys
 
@@ -145,8 +233,12 @@ Subscriptions (endpoint, `p256dh`, `auth`, `added_at_ms`) are stored in
 `<data>/push.json` with mode `0600`. Subscription keys are never returned by
 the API or included in errors. Subscriptions reported as gone (HTTP 404 or
 410) are pruned automatically, and a device can unsubscribe. Subscription
-count is capped at 50 and delivery runs in a background lane so push work
-cannot block API or download control.
+count is capped at 50 (new devices are refused beyond that, so one client
+cannot evict another) and delivery runs in a background lane so push work
+cannot block API or download control. The cost of refusing is that stale or
+unwanted entries can fill the list and keep new devices out. The operator
+recovers by removing them with `POST /api/push/unsubscribe`, or by stopping the
+daemon and pruning `push.json`; `docs/api-contract.md` §3.5 has the steps.
 
 ### Download and location state files
 
@@ -498,16 +590,21 @@ the repository at this revision.
 - **Implementation:** `README.md` "Security model" section states in plain
   words that any tailnet member with access can make the host fetch a URL
   and write into directories the host user can write to, and that Blood's
-  TLS/cryptography is pre-alpha and unaudited and used only for outbound Web
-  Push; links to `SECURITY.md` and this threat model. `SECURITY.md` states
+  TLS/cryptography is pre-alpha, not independently audited and used only for
+  outbound Web Push; links to `SECURITY.md` and this threat model. `SECURITY.md` states
   the disclosure process and trust boundary summary.
 - **Tests:** documentation review recorded in `docs/STATUS.md` (T-67) and
   this traceability matrix; no automated test parses prose. Outbound push
   cryptography is covered separately by `daemon/push_ece_tests.blood`
   `rfc8291_appendix_a_exact_vector` and `daemon/push_vapid_tests.blood`
-  `vapid_jwt_sign_verify_and_claims`.
-- **Residual risk:** Blood's TLS and cryptography are pre-alpha and
-  unaudited; only outbound Web Push uses them. Setting
+  `vapid_jwt_sign_verify_and_claims`, and its TLS and SSRF behaviour by
+  `daemon/push_sender_tests.blood`
+  `push_client_verifies_certificates_in_a_real_tls_handshake`,
+  `push_client_config_refuses_cleartext_and_private_addresses` and
+  `push_deliver_classifies_errors_and_never_retries_permanent_ones`.
+- **Residual risk:** Blood's TLS and cryptography are pre-alpha and not
+  independently audited; only outbound Web Push uses them. See "Web Push TLS
+  and cryptography review" in section 1 for the review scope. Setting
   `push.enabled = false` avoids that path. Inbound TLS is terminated by
   Tailscale and file transfers are handled by `aria2c`.
 

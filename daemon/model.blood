@@ -383,6 +383,7 @@ pub struct Config {
     pub torrent_seed_minutes: u64 = 0u64,
     pub push_enabled: bool = true,
     pub push_contact: str = "https://github.com/SandunRathsara/sangria",
+    pub push_allowed_hosts: Vec<str> = [],
     pub config_path: str = "",
     pub data_dir: str = "",
     pub web_dir: str = "",

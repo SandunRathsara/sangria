@@ -17,6 +17,7 @@ pub fn default_config() -> Config {
         torrent_seed_minutes: 0u64,
         push_enabled: true,
         push_contact: "https://github.com/SandunRathsara/sangria",
+        push_allowed_hosts: Vec.new<str>(),
         config_path: "",
         data_dir: "",
         web_dir: "",
@@ -314,6 +315,23 @@ priv fn validate_extra_options(options: Vec<str>) -> Vec<str> fails { SangriaErr
     out
 }
 
+priv fn validate_push_hosts(hosts: Vec<str>) -> Vec<str> fails { SangriaError } {
+    let out: Vec<str> = Vec.with_capacity<str>(hosts.len())
+    for raw in hosts {
+        match push_normalize_allowed_host(raw) {
+            .Some(host) => out.push(host),
+            .None => {
+                let index: u64 = std.u64.saturating_add(out.len(), 1u64)
+                fail invalid_value(
+                    "push.allowed_hosts[$index]",
+                    "must be a DNS host name or *.suffix with at least two labels"
+                )
+            },
+        }
+    }
+    out
+}
+
 priv fn apply_section(
     mut cfg: Config,
     section: str,
@@ -399,6 +417,9 @@ priv fn apply_section(
                 } else {
                     fail invalid_value(dotted, "must be a string")
                 }
+            } else if entry.key == "allowed_hosts" {
+                cfg.push_allowed_hosts =
+                    validate_push_hosts(string_array(dotted, entry.value)?)?
             } else {
                 fail unknown_key(dotted)
             }

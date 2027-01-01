@@ -61,6 +61,7 @@ test "defaults_when_file_missing" {
         assert cfg.torrent_seed_minutes == 0u64
         assert cfg.push_enabled
         assert cfg.push_contact == "https://github.com/SandunRathsara/sangria"
+        assert cfg.push_allowed_hosts.is_empty()
         assert cfg.config_path == "/home/sam/.config/sangria/config.toml"
         assert cfg.data_dir == "/home/sam/.local/share/sangria/data"
         assert cfg.web_dir == "./web"
@@ -533,4 +534,38 @@ test "doctor_checks_extra_options_in_private_file_and_cleans_up_after_process" {
         assert !doctor_check_aria2_options(cfg).ok
         assert std.sys.Fs.list("/data")?.is_empty()
     }
+}
+
+test "push_allowed_hosts_are_parsed_normalized_and_validated" {
+    let cfg: Config = parse_config_toml(
+        "[push]\nallowed_hosts = [\"Push.Example.org\", \"*.UP.example.net\"]\n",
+        "/home/sam",
+    )?
+    assert cfg.push_enabled
+    assert cfg.push_allowed_hosts.len() == 2u64
+    assert cfg.push_allowed_hosts.get_cloned(0u64) == .Some("push.example.org")
+    assert cfg.push_allowed_hosts.get_cloned(1u64) == .Some("*.up.example.net")
+
+    let empty: Config = parse_config_toml("[push]\nallowed_hosts = []\n", "/home/sam")?
+    assert empty.push_allowed_hosts.is_empty()
+
+    let bad: Vec<str> = [
+        "", "*", "*.com", "https://push.example.org", "push.example.org/x",
+        "push.example.org:443", "127.0.0.1", "[::1]", "localhost", "a..example.org",
+        "-a.example.org", "user@push.example.org", "push.*.org",
+    ]
+    for entry in bad {
+        let msg: str = config_error_message(
+            "[push]\nallowed_hosts = [\"ok.example.org\", \"$entry\"]\n",
+            "/home/sam",
+        )
+        assert msg.contains("push.allowed_hosts[2]")
+    }
+    let not_array: str = config_error_message(
+        "[push]\nallowed_hosts = \"push.example.org\"\n",
+        "/home/sam",
+    )
+    assert not_array.contains("push.allowed_hosts")
+    let not_str: str = config_error_message("[push]\nallowed_hosts = [1]\n", "/home/sam")
+    assert not_str.contains("push.allowed_hosts[1]")
 }

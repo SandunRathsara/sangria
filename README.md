@@ -93,11 +93,18 @@ protected assets, `Host` header trade-off and `SEC-1`..`SEC-12` traceability.
   write to, and they can delete those files.** If other people share your
   tailnet, restrict access to the Sangria host and port with Tailscale ACLs,
   or do not share the tailnet.
-- **Blood's TLS and cryptography are pre-alpha and unaudited.** Sangria uses
-  them only for outbound Web Push notification delivery (HTTPS to browser push
-  services and Web Push payload encryption). All inbound TLS is terminated by
-  Tailscale, and file transfers are performed by `aria2c`, not by the daemon.
-  Web Push can be turned off in `config.toml` with:
+- **Blood's TLS and cryptography are pre-alpha and not independently audited.**
+  Sangria uses them only for outbound Web Push notification delivery (HTTPS to
+  browser push services and Web Push payload encryption), which is on by
+  default. All inbound TLS is terminated by Tailscale, and file transfers are
+  performed by `aria2c`, not by the daemon. We reviewed Sangria's own push code
+  and test that expired, untrusted and wrong-host certificates are refused, but
+  that review does not cover the Blood libraries underneath. A flaw there could
+  expose notification text (download names and error messages) or the push
+  signing key. See the
+  [threat model](docs/threat-model.md#web-push-tls-and-cryptography-review) for
+  the scope and the remaining risk. If you do not accept it, turn Web Push off
+  in `config.toml`:
 
   ```toml
   [push]
@@ -106,6 +113,10 @@ protected assets, `Host` header trade-off and `SEC-1`..`SEC-12` traceability.
 
   With `push.enabled = false` the daemon sends no push messages and the app
   hides the notification controls.
+- **Push messages go only to known push services.** Subscriptions are accepted
+  only for HTTPS endpoints at Google, Mozilla, Apple and Microsoft push hosts,
+  plus any you list in `push.allowed_hosts`. Redirects are not followed, and a
+  host that resolves to a private address is never contacted.
 - **Local-only listener.** The Sangria daemon and aria2's RPC interface bind
   to loopback (`127.0.0.1`) only. Other devices reach the app solely through
   `tailscale serve`, which proxies to the loopback port.
@@ -163,6 +174,7 @@ seed_minutes = 0
 [push]
 enabled = true
 contact = "https://github.com/SandunRathsara/sangria"
+allowed_hosts = []
 ```
 
 | Key | Type | Default | Meaning |
@@ -179,6 +191,7 @@ contact = "https://github.com/SandunRathsara/sangria"
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+| `push.allowed_hosts` | array of strings | `[]` | Extra push service hosts, such as `push.example.org` or `*.up.example.org`; must be public HTTPS on port 443 |
 
 ### Environment variables
 
