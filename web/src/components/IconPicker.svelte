@@ -93,23 +93,21 @@
 <style>
   .icon-picker {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(var(--size-touch), 1fr));
-    gap: var(--space-2);
+    grid-template-columns: repeat(auto-fill, var(--size-control));
+    gap: var(--space-1);
   }
   .icon-picker__option {
     display: grid;
     place-items: center;
-    height: var(--size-touch);
-    border: 1px solid var(--color-border);
+    height: var(--size-control);
+    border: 1px solid transparent;
     border-radius: var(--radius-md);
     color: var(--color-text-2);
-    background: var(--color-surface-2);
   }
   .icon-picker__option[aria-checked='true'] {
-    background: var(--color-accent-soft);
-    border-color: var(--color-accent-text);
-    color: var(--color-accent-text);
-    box-shadow: inset 0 0 0 1px var(--color-accent-text);
+    background: var(--color-surface-3);
+    border-color: var(--color-text);
+    color: var(--color-text);
   }
   .icon-picker__option:disabled {
     opacity: 0.45;

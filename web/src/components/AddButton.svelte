@@ -48,7 +48,7 @@
 {#if visible}
   <button class="fab" type="button" aria-keyshortcuts="N" {disabled} {onclick}>
     <Icon name="plus" />
-    {t('header.add')}
+    <span class="visually-hidden">{t('header.add')}</span>
   </button>
 {/if}
 
@@ -58,16 +58,13 @@
     z-index: var(--z-fab);
     right: calc(var(--space-4) + var(--safe-right));
     bottom: calc(var(--space-4) + var(--safe-bottom));
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-2);
+    display: grid;
+    place-items: center;
+    width: var(--size-fab);
     height: var(--size-fab);
-    padding: 0 var(--space-6) 0 var(--space-5);
-    border-radius: var(--radius-full);
+    border-radius: 50%;
     background: var(--color-accent);
     color: var(--color-on-accent);
-    box-shadow: var(--shadow-accent);
-    font-weight: var(--weight-semibold);
   }
   .fab:active {
     background: var(--color-accent-active);
@@ -75,7 +72,6 @@
   .fab:disabled {
     background: var(--color-surface-3);
     color: var(--color-text-2);
-    box-shadow: none;
     cursor: not-allowed;
   }
   @media (min-width: 640px) {

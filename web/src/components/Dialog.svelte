@@ -195,7 +195,8 @@
     display: flex;
     align-items: center;
     gap: var(--space-1);
-    padding: var(--space-3) var(--space-2) var(--space-1) var(--space-5);
+    min-height: calc(var(--size-control) + var(--space-4));
+    padding: var(--space-2) var(--space-3) var(--space-1) var(--space-5);
   }
   .dialog__header--back {
     padding-left: var(--space-2);
@@ -203,7 +204,7 @@
   .dialog__title {
     flex: 1;
     font-size: var(--text-lg);
-    line-height: var(--leading-lg);
+    line-height: var(--leading-md);
     font-weight: var(--weight-semibold);
     overflow-wrap: anywhere;
   }
@@ -218,7 +219,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-2);
-    padding: var(--space-3) var(--space-5) var(--space-4);
+    padding: var(--space-3) var(--space-5);
     border-top: 1px solid var(--color-border);
   }
   .dialog__footer > :global(.button) {
@@ -231,12 +232,13 @@
     font-variant-numeric: tabular-nums;
   }
   .dialog--confirm .dialog__header {
-    padding-top: var(--space-5);
+    padding-top: var(--space-3);
     padding-right: var(--space-5);
   }
   .dialog--confirm .dialog__footer {
     border-top: 0;
     padding-top: 0;
+    padding-bottom: var(--space-4);
   }
   .dialog--confirm .dialog__body {
     color: var(--color-text-2);

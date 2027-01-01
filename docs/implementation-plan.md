@@ -1,6 +1,6 @@
 # Sangria — Implementation plan
 
-Version 1.0 (2026-12-29). Read together with [requirements.md](requirements.md) (what to build), [api-contract.md](api-contract.md) (the seam between daemon and web app), `docs/design/` (wireframes, mockups, tokens, microcopy) and [model-research.md](model-research.md) (evidence behind section 9).
+Version 1.0 (2026-12-29). Read together with [requirements.md](requirements.md) (what to build), [api-contract.md](api-contract.md) (the seam between daemon and web app), `docs/design/` (wireframes, screenshots, tokens, microcopy) and [model-research.md](model-research.md) (evidence behind section 9).
 
 **Audience.** An orchestrator agent — Gemini Neon, run through the Antigravity CLI inside T3 Code — that directs worker agents — DeepSeek V4.1 Flash 1214, run on the Pi harness with the OpenCode Go subscription — to implement the whole product in one run. Section 9 is the operating manual for that run. Sections 2–7 are the design every task must follow. Section 8 is the task list.
 
@@ -97,7 +97,7 @@ sangria/
 ├── assets/icon.svg
 ├── docs/
 │   ├── requirements.md  api-contract.md  implementation-plan.md  model-research.md
-│   ├── design/                   README.md, design-spec.md, tokens.css, icons.svg, wireframes.md, mockups/, screens/
+│   ├── design/                   README.md, design-spec.md, tokens.css, icons.svg, wireframes.md, screens/
 │   ├── blood-notes.md            verified Blood patterns and known issues (T-06; appended to all run long)
 │   ├── STATUS.md                 task board and requirement traceability (orchestrator only)
 │   └── manual-acceptance.md      checklist for the owner (T-67)
@@ -210,8 +210,8 @@ A failed RPC call inside the tick is logged and the tick ends; the next tick ret
 
 ## 6. Web app design
 
-- **Source of truth for look and wording:** `docs/design/`. Start at its `README.md`, which maps every screen and state to a mockup, screenshots, requirement IDs and component names. Components are named as in `design-spec.md` §3; CSS variables come from `tokens.css` unchanged; icons come from `icons.svg` only; every user-visible string comes from the microcopy tables (`design-spec.md` §8) via `src/lib/strings.ts`. Workers do not invent colours, spacings, components, icons or text. Class names and markup structure are taken from the matching `mockups/*.html` file; `wireframes.md` is the text fallback.
-- **The implementation warnings in `design-spec.md` §10 are binding.** In particular: the Content-Security-Policy forbids inline `style="…"` attributes and inline scripts, so dynamic values are set with Svelte's `style:--name={value}` and the theme is applied by a small same-origin `theme.js` loaded in `<head>`; Safari 16.4 lacks CSS nesting, `light-dark()`, `popover` and `@starting-style`; `mockup.css` §27, `mockup.js` and the `.is-*` classes exist only for the static mockups.
+- **Source of truth for look and wording:** `docs/design/`. Start at its `README.md`, which maps the screens to screenshots, requirement IDs and component names. Components are named as in `design-spec.md` §3; CSS variables come from `tokens.css` unchanged; icons come from `icons.svg` only; every user-visible string comes from the microcopy tables (`design-spec.md` §8) via `src/lib/strings.ts`. Workers do not invent colours, spacings, components, icons or text. The Svelte components are the reference for markup; `npm run screens` regenerates the screenshots from the running app; `wireframes.md` is the text fallback.
+- **The implementation warnings in `design-spec.md` §10 are binding.** In particular: the Content-Security-Policy forbids inline `style="…"` attributes and inline scripts, so dynamic values are set with Svelte's `style:--name={value}` and the theme is applied by a small same-origin `theme.js` loaded in `<head>`; Safari 16.4 lacks CSS nesting, `light-dark()`, `popover` and `@starting-style`.
 - **Counts.** The filter-tab counts for Completed and Failed come from `server.completed_total` and `server.failed_total`; the header's "N downloading" is `server.active_count`.
 - **State.** Svelte 5 runes in `lib/stores/*.svelte.ts`. `events.ts` owns the `EventSource`: on `state` replace everything; on other events upsert; on failure back off 1 s → 15 s; after three consecutive failures switch to polling `GET /api/state` every 2 s while still retrying the stream every 30 s. The `connection` store exposes `connected | reconnecting | engine_down` for the banner (DL-11).
 - **Progress smoothness (DL-4, DL-5).** The store keeps server values; the card animates the bar with a CSS transition on `transform: scaleX()` lasting the update interval, and never renders a lower percentage than it has already shown for the same download while it is `downloading`.
@@ -328,13 +328,13 @@ Conventions:
 
 ### Phase 2 — Web app (parallel with Phase 1; starts when T-07 and `docs/design/` are ready)
 
-**T-40 Tokens and base components** · W · high — `app.css`, `tokens.css` (copied unchanged), `theme.js`, the Icon component over `docs/design/icons.svg`, and the base components of design-spec §3 (Button, IconButton, Dialog, ConfirmDialog, Menu, Toast and ToastRegion, Notice, Switch, Checkbox, Segmented, Field, Input, EmptyState, skeleton styles), following `mockups/components.html`. Accept: component tests; a `/dev/components` page rendering every variant; orchestrator compares its screenshots with the mockups.
+**T-40 Tokens and base components** · W · high — `app.css`, `tokens.css` (copied unchanged), `theme.js`, the Icon component over `docs/design/icons.svg`, and the base components of design-spec §3 (Button, IconButton, Dialog, ConfirmDialog, Menu, Toast and ToastRegion, Notice, Switch, Checkbox, Segmented, Field, Input, EmptyState, skeleton styles), following design-spec §3. Accept: component tests; a `/dev/components` page rendering every variant; orchestrator compares it with the spec.
 
 **T-41 API client and stores** · W · high — `lib/api/client.ts`, `events.ts`, all stores, `format.ts` (UX-5), `links.ts`. Accept: Vitest for upsert logic, reconnect and polling fallback with a fake `EventSource`, formatters, and all `fixtures/links.json` vectors.
 
 **T-42 Mock daemon** · W · high — `mock/server.mjs` per section 6. Accept: a script that walks every endpoint and checks shapes against the fixtures; the event stream emits progress.
 
-**T-43 App shell** · W · high — `App.svelte`, `router.ts`, AppHeader (speed, active count), FilterTabs, ConnectionBanner, theme switching, safe areas, layout at the three breakpoints (UX-3). Accept: Playwright (mock) screenshots at 360, 768 and 1280 px match the mockups' structure.
+**T-43 App shell** · W · high — `App.svelte`, `router.ts`, AppHeader (speed, active count), FilterTabs, ConnectionBanner, theme switching, safe areas, layout at the three breakpoints (UX-3). Accept: Playwright (mock) screenshots at 360, 768 and 1280 px match the structure in design-spec §6.
 
 **T-44 Download card and progress bar** · W · max — DownloadCard for all six statuses, ProgressBar with the motion spec (DL-5), reduced-motion behaviour, ARIA. Accept: component tests for each status; no backwards movement test; orchestrator visual review against `docs/design/screens/`.
 
@@ -484,7 +484,7 @@ YOU OWN (create or edit only these): <file list>
 DO NOT TOUCH: everything else. If you need a change elsewhere, stop and say so in your report.
 READ FIRST (in this order, only these):
   1. AGENTS.md
-  2. docs/blood-notes.md                      (Blood tasks)   |  docs/design/design-spec.md §<n> + mockups/<file>.html (web tasks)
+  2. docs/blood-notes.md                      (Blood tasks)   |  docs/design/design-spec.md §<n> + screens/<file>.png (web tasks)
   3. docs/api-contract.md §<n>
   4. docs/requirements.md: <requirement IDs>
   5. <the interface file and one existing module that is a good example>

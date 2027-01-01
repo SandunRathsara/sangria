@@ -64,7 +64,7 @@ YOU OWN (create or edit only these): <file list>
 DO NOT TOUCH: everything else. If you need a change elsewhere, stop and say so in your report.
 READ FIRST (in this order, only these):
   1. AGENTS.md
-  2. docs/blood-notes.md                      (Blood tasks)   |  docs/design/design-spec.md §<n> + mockups/<file>.html (web tasks)
+  2. docs/blood-notes.md                      (Blood tasks)   |  docs/design/design-spec.md §<n> + screens/<file>.png (web tasks)
   3. docs/api-contract.md §<n>
   4. docs/requirements.md: <requirement IDs>
   5. <the interface file and one existing module that is a good example>

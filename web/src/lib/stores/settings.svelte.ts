@@ -48,7 +48,7 @@ export class SettingsStore {
       if (theme === 'system') root.removeAttribute('data-theme');
       else root.dataset.theme = theme;
       const meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', theme === 'light' ? '#fbf5f3' : '#140b0f');
+      if (meta) meta.setAttribute('content', theme === 'light' ? '#ffffff' : '#111113');
     }
   }
 

@@ -95,10 +95,9 @@ describe('ProgressBar', () => {
     expect(inline).toContain('--progress');
     expect(inline.replace(/--progress\s*:\s*[^;]+;?/, '').trim()).toBe('');
     expect(bar.querySelectorAll('[style]')).toHaveLength(0);
-    expect(bar.querySelector('.progress__track .progress__fill .progress__sheen')).toBeTruthy();
-    expect(bar.querySelector('.progress__fizz')).toBeNull();
-    const tip = bar.querySelector('.progress__track')?.nextElementSibling;
-    expect(tip?.classList.contains('progress__tip')).toBe(true);
+    // Flat bar: one track with one fill, nothing on top (DL-5).
+    expect(bar.querySelector('.progress__track > .progress__fill')).toBeTruthy();
+    expect(bar.querySelectorAll('*')).toHaveLength(2);
   });
 
   it('clamps determinate values and reports 100 for completed', () => {
@@ -145,7 +144,7 @@ describe('ProgressBar', () => {
     }
   });
 
-  it('renders fizz only for lg and exposes data attributes', () => {
+  it('exposes size and state as data attributes, with the same flat markup for every size', () => {
     const lg = render(ProgressBar, {
       props: {
         state: 'downloading',
@@ -161,7 +160,7 @@ describe('ProgressBar', () => {
     expect(lgBar.getAttribute('data-size')).toBe('lg');
     expect(lgBar.getAttribute('data-just-changed')).toBe('true');
     expect(lgBar.getAttribute('data-instant')).toBe('true');
-    expect(lgBar.querySelector('.progress__fizz')).toBeTruthy();
+    expect(lgBar.querySelectorAll('*')).toHaveLength(2);
     lg.unmount();
 
     const md = render(ProgressBar, {
@@ -171,7 +170,7 @@ describe('ProgressBar', () => {
     expect(mdBar.getAttribute('data-size')).toBeNull();
     expect(mdBar.getAttribute('data-just-changed')).toBeNull();
     expect(mdBar.getAttribute('data-instant')).toBeNull();
-    expect(mdBar.querySelector('.progress__fizz')).toBeNull();
+    expect(mdBar.querySelectorAll('*')).toHaveLength(2);
     md.unmount();
 
     render(ProgressBar, {
@@ -179,7 +178,7 @@ describe('ProgressBar', () => {
     });
     const smBar = screen.getByRole('progressbar', { name: 'Small' });
     expect(smBar.getAttribute('data-size')).toBe('sm');
-    expect(smBar.querySelector('.progress__fizz')).toBeNull();
+    expect(smBar.querySelectorAll('*')).toHaveLength(2);
   });
 });
 
@@ -229,25 +228,15 @@ describe('DownloadCard', () => {
     const { container } = render(DownloadCard, { props: { download } });
     const card = container.querySelector('.download-card') as HTMLElement;
     expect(card.getAttribute('data-status')).toBe('queued');
-    const tile = card.querySelector('.tile') as HTMLElement;
-    expect(tile.getAttribute('role')).toBe('img');
-    expect(tile.getAttribute('aria-label')).toBe(t('kind.http'));
-    expect(tile.getAttribute('data-tone')).toBeNull();
-    expect(tile.querySelector('use')?.getAttribute('href')).toBe('#i-http');
+    const glyph = card.querySelector('.glyph') as HTMLElement;
+    expect(glyph.getAttribute('role')).toBe('img');
+    expect(glyph.getAttribute('aria-label')).toBe(t('kind.http'));
+    expect(glyph.querySelector('use')?.getAttribute('href')).toBe('#i-http');
     expect(card.querySelector('.status-label')?.getAttribute('data-status')).toBe('queued');
     expect(card.querySelector('.download-card__meta')?.textContent).toContain('Downloads');
-    expect(card.querySelector('.download-card__bytes')?.textContent).toBe(t('progress.queued'));
-    expect(card.querySelector('.download-card__eta')?.textContent).toBe(formatBytes(2 * MiB));
-    const bar = progressOf(card);
-    expect(bar.getAttribute('data-state')).toBe('queued');
-    expect(bar.getAttribute('aria-valuenow')).toBe('0');
-    expect(bar.getAttribute('aria-valuetext')).toBe(
-      `0%, ${t('progress.bytes', {
-        done: formatBytes(0),
-        total: formatBytes(2 * MiB),
-      })}`,
-    );
-    expect(progressValue(bar)).toBeCloseTo(0);
+    expect(card.querySelector('.download-card__bytes')?.textContent).toBe(formatBytes(2 * MiB));
+    expect(card.querySelector('.download-card__percent')).toBeNull();
+    expect(within(card).queryByRole('progressbar')).toBeNull();
     buttonByLabel(card, t('action.pauseNamed', { name: download.name }));
     buttonByLabel(card, t('action.removeNamed', { name: download.name }));
   });
@@ -264,13 +253,10 @@ describe('DownloadCard', () => {
     expect(card.querySelector('.download-card__bytes')?.textContent).toBe(
       t('progress.bytes', { done: formatBytes(MiB), total: formatBytes(2 * MiB) }),
     );
-    const bar = progressOf(card);
-    expect(bar.getAttribute('data-state')).toBe('queued');
-    expect(bar.getAttribute('aria-valuenow')).toBe('50');
-    expect(progressValue(bar)).toBeCloseTo(50);
+    expect(within(card).queryByRole('progressbar')).toBeNull();
   });
 
-  it('renders a preparing magnet download with an indeterminate violet bar', () => {
+  it('renders a preparing magnet download with an indeterminate neutral bar', () => {
     const download = makeDownload({
       status: 'preparing',
       kind: 'magnet',
@@ -281,10 +267,9 @@ describe('DownloadCard', () => {
     });
     const { container } = render(DownloadCard, { props: { download } });
     const card = container.querySelector('.download-card') as HTMLElement;
-    const tile = card.querySelector('.tile') as HTMLElement;
-    expect(tile.getAttribute('data-tone')).toBe('accent');
-    expect(tile.getAttribute('aria-label')).toBe(t('kind.magnet'));
-    expect(tile.querySelector('use')?.getAttribute('href')).toBe('#i-magnet');
+    const glyph = card.querySelector('.glyph') as HTMLElement;
+    expect(glyph.getAttribute('aria-label')).toBe(t('kind.magnet'));
+    expect(glyph.querySelector('use')?.getAttribute('href')).toBe('#i-magnet');
     const bar = progressOf(card);
     expect(bar.getAttribute('data-state')).toBe('preparing');
     expect(bar.hasAttribute('aria-valuenow')).toBe(false);
@@ -308,7 +293,7 @@ describe('DownloadCard', () => {
     });
     const { container } = render(DownloadCard, { props: { download } });
     const card = container.querySelector('.download-card') as HTMLElement;
-    expect(card.querySelector('.tile')?.getAttribute('data-tone')).toBe('accent');
+    expect(card.querySelector('.glyph')?.getAttribute('aria-label')).toBe(t('kind.http'));
     const percent = formatPercent(1.5 * MiB, 4 * MiB, 'downloading');
     const bytes = t('progress.bytes', {
       done: formatBytes(1.5 * MiB),
@@ -356,10 +341,9 @@ describe('DownloadCard', () => {
     });
     const { container } = render(DownloadCard, { props: { download } });
     const card = container.querySelector('.download-card') as HTMLElement;
-    const tile = card.querySelector('.tile') as HTMLElement;
-    expect(tile.getAttribute('data-tone')).toBe('accent');
-    expect(tile.getAttribute('aria-label')).toBe(t('kind.ftp'));
-    expect(tile.querySelector('use')?.getAttribute('href')).toBe('#i-ftp');
+    const glyph = card.querySelector('.glyph') as HTMLElement;
+    expect(glyph.getAttribute('aria-label')).toBe(t('kind.ftp'));
+    expect(glyph.querySelector('use')?.getAttribute('href')).toBe('#i-ftp');
     const bar = progressOf(card);
     expect(bar.getAttribute('data-state')).toBe('unknown');
     expect(bar.hasAttribute('aria-valuenow')).toBe(false);
@@ -409,7 +393,6 @@ describe('DownloadCard', () => {
     let card = normal.container.querySelector('.download-card') as HTMLElement;
     expect(card.getAttribute('data-status')).toBe('completed');
     expect(card.querySelector('.download-card__progress')).toBeNull();
-    expect(card.querySelector('.tile')?.getAttribute('data-tone')).toBeNull();
     const meta = card.querySelector('.download-card__meta')?.textContent ?? '';
     expect(meta).toContain(t('status.completed'));
     expect(meta).toContain(formatBytes(4 * MiB));
@@ -432,8 +415,7 @@ describe('DownloadCard', () => {
       total: formatBytes(4 * MiB),
     });
     expect(bar.getAttribute('aria-valuetext')).toBe(`100%, ${fullBytes}`);
-    expect(card.querySelector('.download-card__percent')?.textContent).toBe('100%');
-    expect(card.querySelector('.download-card__bytes')?.textContent).toBe(fullBytes);
+    expect(card.querySelector('.download-card__figures')).toBeNull();
     expect(within(card).getAllByRole('button')).toHaveLength(1);
   });
 
@@ -453,7 +435,6 @@ describe('DownloadCard', () => {
     });
     const card = container.querySelector('.download-card') as HTMLElement;
     expect(card.getAttribute('data-status')).toBe('failed');
-    expect(card.querySelector('.tile')?.getAttribute('data-tone')).toBeNull();
     const percent = formatPercent(1 * MiB, 4 * MiB, 'failed');
     const bytes = t('progress.bytes', {
       done: formatBytes(1 * MiB),
@@ -700,7 +681,7 @@ describe('DownloadCardSkeleton', () => {
     const cards = container.querySelectorAll('.download-card');
     expect(cards).toHaveLength(4);
     for (const card of cards) {
-      expect(card.querySelector('.skeleton--tile')).toBeTruthy();
+      expect(card.querySelector('.skeleton--glyph')).toBeTruthy();
       const main = card.querySelector('.download-card__main');
       expect(main?.querySelector('.skeleton--wide')).toBeTruthy();
       expect(main?.querySelector('.skeleton--half')).toBeTruthy();
@@ -738,12 +719,24 @@ describe('motion and CSP source constraints', () => {
     expect(progress).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     const reduced = progress.slice(progress.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(reduced).toContain('animation: none !important');
-    expect(reduced).toContain('opacity: 0 !important');
     expect(reduced).toContain('width: 100%');
     expect(reduced).toContain('transform: none');
     expect(reduced).toContain('opacity: 0.55');
     expect(progress).toContain(":global([data-stale='true'])");
     expect(progress).toContain('animation-play-state: paused');
-    expect(source('StatusLabel.svelte')).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
+    // The only motion left in a status label is the shared spinner from app.css.
+    expect(source('StatusLabel.svelte')).not.toMatch(/animation|@keyframes/);
+    const appCss = fs.readFileSync(path.join(webRoot, 'src', 'app.css'), 'utf8');
+    const appReduced = appCss.slice(appCss.indexOf('@media (prefers-reduced-motion: reduce)'));
+    expect(appReduced).toContain('.icon--spin');
+    expect(appReduced).toContain('animation: none !important');
+  });
+
+  it('keeps the bar flat: no gradient, shadow or glow', () => {
+    expect(source('ProgressBar.svelte')).not.toMatch(/gradient|box-shadow|filter:/);
+    const tokens = fs.readFileSync(path.join(webRoot, 'src', 'tokens.css'), 'utf8');
+    expect(tokens).not.toMatch(/gradient\(/);
+    const specTokens = path.resolve(webRoot, '..', 'docs', 'design', 'tokens.css');
+    expect(tokens).toBe(fs.readFileSync(specTokens, 'utf8'));
   });
 });

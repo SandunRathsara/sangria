@@ -299,7 +299,7 @@ test.describe('add dialog with mock daemon', () => {
     expect(firstPayload.rejected).toHaveLength(1);
     const firstIds = firstPayload.probes.map((probe) => probe.id);
 
-    await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
     await expect(dialog.locator('.add-preview__probe')).toHaveCount(2);
     await expect(dialog).toContainText('one.zip');
     await expect(dialog).toContainText('two.zip');
@@ -329,7 +329,7 @@ test.describe('add dialog with mock daemon', () => {
     const secondPayload = (await (await secondPost).json()) as ProbePayload;
     expect(secondPayload.probes).toHaveLength(2);
     const secondIds = secondPayload.probes.map((probe) => probe.id);
-    await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
     await expect(dialog.locator('.add-preview__probe')).toHaveCount(2);
 
     await dialog.getByRole('button', { name: 'Close' }).click();
@@ -362,7 +362,7 @@ test.describe('add dialog with mock daemon', () => {
       (_, index) => `https://example.com/file-${index + 1}.zip`,
     );
     await textarea.fill(lines.join('\n'));
-    await expect(dialog.locator('.field__error')).toHaveText('Only 50 links can be added at once');
+    await expect(dialog.locator('.field__error')).toHaveText('Add up to 50 links at once');
     await expect(textarea).toHaveAttribute('aria-invalid', 'true');
     await expect(dialog.getByRole('button', { name: 'Show preview' })).toBeDisabled();
     await expect(page.locator('.toast')).toHaveCount(0);

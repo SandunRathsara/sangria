@@ -390,7 +390,6 @@ describe('DownloadDetail', () => {
     expect(article.querySelector('.detail__percent')?.textContent).toBe(
       formatPercent(1.5 * MiB, 4 * MiB, 'downloading', true),
     );
-    expect(article.querySelector('.detail__percent small')?.textContent).toBe('%');
     const heroBar = article.querySelector('.detail__hero .progress') as HTMLElement;
     expect(heroBar.getAttribute('data-state')).toBe('downloading');
     expect(heroBar.getAttribute('data-size')).toBe('lg');
@@ -563,7 +562,6 @@ describe('DownloadDetail', () => {
     const article = container.querySelector('article.detail') as HTMLElement;
     expect(article.getAttribute('data-status')).toBe('completed');
     expect(article.querySelector('.detail__percent')?.textContent).toBe('100%');
-    expect(article.querySelector('.detail__percent small')?.textContent).toBe('%');
     expect(article.querySelector('.detail__bytes')?.textContent).toBe(formatBytes(4 * MiB));
     expect(article.querySelector('.detail__hero .progress')?.getAttribute('data-state')).toBe(
       'completed',

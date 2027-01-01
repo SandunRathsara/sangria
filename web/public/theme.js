@@ -3,7 +3,7 @@
    data-theme plus the meta theme-color. No inline script (SEC-9). */
 (function () {
   var STORAGE_KEY = 'sangria.theme';
-  var COLORS = { dark: '#140b0f', light: '#fbf5f3' };
+  var COLORS = { dark: '#111113', light: '#ffffff' };
 
   function readTheme() {
     try {

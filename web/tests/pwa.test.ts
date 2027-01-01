@@ -48,8 +48,8 @@ describe('manifest_valid_and_matches_spec', () => {
     expect(manifest.start_url).toBe('/');
     expect(manifest.scope).toBe('/');
     expect(manifest.display).toBe('standalone');
-    expect(manifest.background_color).toBe('#140b0f');
-    expect(manifest.theme_color).toBe('#140b0f');
+    expect(manifest.background_color).toBe('#111113');
+    expect(manifest.theme_color).toBe('#111113');
     expect(manifest.icons).toEqual([
       { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
@@ -614,7 +614,7 @@ describe('update_prompt_and_pwa_helpers', () => {
     expect(prompt.classList.contains('update-prompt')).toBe(true);
     expect(prompt.querySelector('use')?.getAttribute('href')).toBe('#i-update');
     expect(screen.getByText('Update available')).toBeTruthy();
-    expect(screen.getByText('Reload to use the new version. Downloads keep running.')).toBeTruthy();
+    expect(screen.getByText('Reload for the new version. Downloads keep running.')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
     expect(onReload).toHaveBeenCalledTimes(1);
     await fireEvent.click(screen.getByRole('button', { name: 'Later' }));

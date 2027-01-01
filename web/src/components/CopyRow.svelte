@@ -39,18 +39,14 @@
 <style>
   .copy-row {
     display: flex;
-    align-items: center;
-    gap: var(--space-1);
-    padding-left: var(--space-3);
-    background: var(--color-surface-2);
-    border-radius: var(--radius-md);
+    align-items: flex-start;
+    gap: var(--space-2);
   }
   .copy-row__value {
     flex: 1;
     min-width: 0;
-    padding: var(--space-3) 0;
+    padding: calc((var(--size-control-sm) - var(--leading-sm)) / 2) 0;
     overflow-wrap: anywhere;
-    color: var(--color-text-2);
     user-select: all;
     max-height: 7.75rem;
     overflow-y: auto;

@@ -551,7 +551,7 @@ describe('static security constraints (SEC-9)', () => {
     expect(moduleIndex).toBeGreaterThan(themeIndex);
     expect(html).toContain('viewport-fit=cover');
     expect(html).toContain('interactive-widget=resizes-content');
-    expect(html).toContain('name="theme-color" content="#140b0f"');
+    expect(html).toContain('name="theme-color" content="#111113"');
   });
 
   it('copies tokens.css byte-for-byte unchanged', () => {

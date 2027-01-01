@@ -1,6 +1,8 @@
 # Sangria wireframes
 
-Low-fidelity layout of every screen, for readers without image support. Exact sizes and colours: [design-spec.md](design-spec.md). Exact markup: [mockups/](mockups/). Text in the drawings is the real microcopy.
+Low-fidelity layout of every screen, for readers without image support. They show which regions a screen has and where
+they are. Look, sizes and wording: [design-spec.md](design-spec.md), which wins if the two disagree. Screen 1 is drawn for
+the current design. The other drawings keep the boxes, the two-line header figures and some texts of the first version.
 
 **Legend**
 
@@ -17,98 +19,71 @@ Bars in the drawings have one width; the real colours per status are in design-s
 
 ## 1. Downloads list — `/`
 
-Home screen with all statuses. History is grouped by day.
+Home screen with all statuses. Rows in one divided list; history is grouped by day.
 
 **Mobile (below 640px)**
 
 ```text
 ┌──────────────────────────────────────────────┐
-│ [S] Sangria ①              ↓ 25.7 MiB/s      │
-│                        3 downloading ②  [⚙]③ │
+│ [S] Sangria ①  25.7 MiB/s · 3 downloading ②  │
+│                                         [⚙]③ │
 ├──────────────────────────────────────────────┤
-│ [⌕ Search by name            ⑤]         [⋮]⑥ │
-│ [*All 12*|Active 6|Completed 5|Failed 1]     │
-│ ⑦                                            │
+│ [⌕ Search             ⑤]                [⋮]⑥ │
+│ *All 12*  Active 6  Completed 5  Failed 1 ⑦  │
+├──────────────────────────────────────────────┤
 │ In progress ⑧                                │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (M) Cosmos Laundromat            [‖] [x] │ │
-│ │     ◌ Preparing · Movies                 │ │
-│ │ ░░░░░░░░░░░░░░░░░░░░▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░ │ │
-│ │ Fetching file list from peers    5 peers │ │
-│ └──────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (H) blender-5.1.0-linux-x64…     [‖] [x] │ │
-│ │     ↓ Downloading · Downloads            │ │
-│ │ ██████████████████████████░░░░░░░░░░░░░░ │ │
-│ │ 64%                           18.4 MiB/s │ │
-│ │ 264.9 MiB of 412.6 MiB          9 s left │ │
-│ └──────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (H) europe-latest.osm.pbf        [‖] [x] │ │
-│ │     ◷ Queued · Downloads                 │ │
-│ │ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ Waiting for a free slot         31.4 GiB │ │
-│ └──────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (H) debian-13.3.0-amd64…         [▷] [x] │ │
-│ │     ‖ Paused · Disk images               │ │
-│ │ ████████████████░░░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ 41%                                      │ │
-│ │ 1.6 GiB of 3.7 GiB                       │ │
-│ └──────────────────────────────────────────┘ │
+│ (M) Cosmos Laundromat                [‖] [x] │
+│     ◌ Preparing · Movies                     │
+│     Fetching metadata                5 peers │
+│ ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ │
+│ (H) blender-5.1.0-linux-x64…         [‖] [x] │
+│     ↓ Downloading · Downloads     18.4 MiB/s │
+│     64%  264.9 MiB of 412.6 MiB     9 s left │
+│ ████████████████████████████░░░░░░░░░░░░░░░░ │
+│ (H) europe-latest.osm.pbf            [‖] [x] │
+│     ◷ Queued · Downloads            31.4 GiB │
+├──────────────────────────────────────────────┤
+│ (H) debian-13.3.0-amd64…             [▷] [x] │
+│     ‖ Paused · Disk images                   │
+│     41%  1.6 GiB of 3.7 GiB                  │
+│ ██████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░ │
 │ Today ⑨                                      │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (H) imagenet-sample-ann…         [↻] [x] │ │
-│ │     ! Failed · Downloads · 13:58         │ │
-│ │     Access denied. The link needs a      │ │
-│ │     login or has expired.                │ │
-│ │ ████████████████░░░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ 41%                                      │ │
-│ │ 61.8 MiB of 148.2 MiB                    │ │
-│ └──────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────┐ │
-│ │ (H) ubuntu-26.04-desktop…            [x] │ │
-│ │     ✓ Completed · 5.9 GiB ·              │ │
-│ │     Disk images · 11:42                  │ │
-│ └──────────────────────────────────────────┘ │
-│                          ( + Add download )④ │
+│ (H) imagenet-sample-ann…             [↻] [x] │
+│     ! Failed · Downloads · 13:58             │
+│     The link needs a login or has expired.   │
+│     41%  61.8 MiB of 148.2 MiB               │
+│ ██████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│ (H) ubuntu-26.04-desktop…                [x] │
+│     ✓ 5.9 GiB · Disk images · 11:42          │
+│                                       ( + )④ │
 └──────────────────────────────────────────────┘
 ```
 
-**Desktop (1280px)**
+**Desktop (1280px)** — the row buttons appear on hover and focus; the second row is hovered
 
 ```text
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ [S] Sangria ①                                           ↓ 25.7 MiB/s ②   [+ Add download]④  [⚙]③ │
-│                                                      3 downloading                               │
+│ [S] Sangria ①                              25.7 MiB/s · 3 downloading ②  [+ Add download]④  [⚙]③ │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ [*All 12*|Active 6|Completed 5|Failed 1]⑦  [⌕ Search by name ⑤                           ]  [⋮]⑥ │
-│                                                                                                  │
+│ *All 12*  Active 6  Completed 5  Failed 1 ⑦                          [⌕ Search          ⑤]  [⋮]⑥ │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ In progress ⑧                                                                                    │
-│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │
-│ │ (M) Cosmos Laundromat, First Cycle                                                   [‖] [x] │ │
-│ │     ◌ Preparing · Movies                                                                     │ │
-│ │ ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ Fetching file list from peers                                                        5 peers │ │
-│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │
-│ │ (H) blender-5.1.0-linux-x64.tar.xz                                                   [‖] [x] │ │
-│ │     ↓ Downloading · Downloads                                                                │ │
-│ │ ███████████████████████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ 64%  264.9 MiB of 412.6 MiB                                            18.4 MiB/s   9 s left │ │
-│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
+│ (M) Cosmos Laundromat, First Cycle                 Fetching metadata             5 peers         │
+│     ◌ Preparing · Movies                                                                         │
+│ ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ │
+│ (H) blender-5.1.0-linux-x64.tar.xz       64% 264.9 MiB of 412.6 MiB 18.4 MiB/s  9 s left [‖] [x] │
+│     ↓ Downloading · Downloads                                                                    │
+│ █████████████████████████████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│ (H) europe-latest.osm.pbf                                   31.4 GiB                             │
+│     ◷ Queued · Downloads                                                                         │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ Today ⑨                                                                                          │
-│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │
-│ │ (H) imagenet-sample-annotations-v2.zip                                               [↻] [x] │ │
-│ │     ! Failed · Downloads · 13:58                                                             │ │
-│ │     Access denied. The link needs a login or has expired.                                    │ │
-│ │ ██████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │ │
-│ │ 41%  61.8 MiB of 148.2 MiB                                                                   │ │
-│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
-│ ┌──────────────────────────────────────────────────────────────────────────────────────────────┐ │
-│ │ (H) ubuntu-26.04-desktop-amd64.iso                                                       [x] │ │
-│ │     ✓ Completed · 5.9 GiB · Disk images · 11:42                                              │ │
-│ └──────────────────────────────────────────────────────────────────────────────────────────────┘ │
+│ (H) imagenet-sample-annotations-v2.zip    41%  61.8 MiB of 148.2 MiB                             │
+│     ! Failed · Downloads · 13:58 · The link needs a login or has expired.                        │
+│ ███████████████████████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░ │
+│ (H) ubuntu-26.04-desktop-amd64.iso                     ✓   5.9 GiB   Disk images   11:42         │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│ (H) big-buck-bunny-4k.mp4                              ✓   1.2 GiB   Movies        09:20         │
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -123,8 +98,6 @@ Home screen with all statuses. History is grouped by day.
 | 7 | Filters with counts | FilterTabs | DL-8 |
 | 8 | Unfinished downloads, newest first | DownloadGroup, DownloadCard, ProgressBar, StatusLabel | DL-1 to DL-6 |
 | 9 | Finished downloads by day | DownloadGroup, DownloadCard | DL-1, DL-2 |
-
-Mockups: [downloads-populated](mockups/downloads-populated.html), [downloads-loading](mockups/downloads-loading.html), [downloads-toasts](mockups/downloads-toasts.html)
 
 ## 2. List actions menu
 
@@ -168,8 +141,6 @@ Opens under the menu button, right-aligned. The rest of the screen is as in 1.
 |---|---|---|---|
 | 1 | Menu button and menu | BulkActionsMenu, Menu | DL-7 |
 |  | Clear finished opens a confirmation (screen 10) | ConfirmDialog | UX-4 |
-
-Mockups: [downloads-bulk-menu](mockups/downloads-bulk-menu.html), [clear-finished-confirm](mockups/clear-finished-confirm.html)
 
 ## 3. Empty list
 
@@ -215,8 +186,6 @@ No toolbar while there is nothing to filter.
 | 1 | Explanation | EmptyState | UX-6 |
 | 2 | Button, from 640px only | EmptyState, Button | UX-6 |
 | 3 | Add download | AddButton | ADD-1 |
-
-Mockups: [downloads-empty](mockups/downloads-empty.html)
 
 ## 4. No results
 
@@ -268,8 +237,6 @@ Toolbar stays. The same layout is used for an empty filter tab.
 | 1 | Title and advice | EmptyState | UX-6, DL-8 |
 | 2 | One way out | Button | UX-6 |
 |  | Filter variants: “Nothing is downloading”, “Nothing finished yet”, “No failed downloads”, each with “Show all downloads” | EmptyState | UX-6 |
-
-Mockups: [downloads-no-results](mockups/downloads-no-results.html), [downloads-filter-empty](mockups/downloads-filter-empty.html)
 
 ## 5. Disconnected and engine states
 
@@ -327,8 +294,6 @@ Banner under the header. The last known list stays, dimmed (shown with `~`), bar
 | 3 | Dimmed last known list; search, filters and details still work | `.stale` wrapper, DownloadCard | DL-11, PWA-2 |
 | 4 | Disabled | AddButton | DL-11 |
 |  | No known list: empty state “Cannot reach Sangria” instead of 3 | EmptyState | PWA-2 |
-
-Mockups: [downloads-disconnected](mockups/downloads-disconnected.html), [downloads-engine-restarting](mockups/downloads-engine-restarting.html), [downloads-engine-unavailable](mockups/downloads-engine-unavailable.html), [downloads-never-connected](mockups/downloads-never-connected.html)
 
 ## 6. Download detail — `/downloads/:id`
 
@@ -420,8 +385,6 @@ A page below 1100px, a side panel beside the list from 1100px. At 640 to 1099px 
 | 8 | Times and average speed | DetailRows | DL-9 |
 | 10 | Card of the open download | DownloadCard `selected` | UX-3 |
 
-Mockups: [detail-downloading](mockups/detail-downloading.html), [detail-preparing](mockups/detail-preparing.html), [detail-completed](mockups/detail-completed.html), [detail-not-found](mockups/detail-not-found.html)
-
 ## 7. Detail: failed, and multi-file torrent
 
 Only the blocks that differ from 6. On desktop the same blocks are inside the 440px panel. Left: failed. Right: torrent.
@@ -456,8 +419,6 @@ Only the blocks that differ from 6. On desktop the same blocks are inside the 44
 | 2 | Raw code and message, only here | Notice | DL-9, UX-4 |
 | 3 | Retry is the primary button | Button | DL-6 |
 | 4 | Files with size and progress | FileList | DL-9 |
-
-Mockups: [detail-failed](mockups/detail-failed.html), [detail-torrent](mockups/detail-torrent.html)
 
 ## 8. Add download, step 1 — `/?add=1`
 
@@ -517,8 +478,6 @@ Bottom sheet on mobile, 600px modal on desktop, over the dimmed list. First: cli
 | 5 | Badge and Clear | LinkInput | ADD-3 |
 | 6 | Counts | LinkInput | ADD-4 |
 | 7 | Rejected line with its reason | InvalidLineList | ADD-4 |
-
-Mockups: [add-empty-paste](mockups/add-empty-paste.html), [add-empty](mockups/add-empty.html), [add-from-clipboard](mockups/add-from-clipboard.html), [add-batch-invalid](mockups/add-batch-invalid.html)
 
 ## 9. Add download, step 2: previews
 
@@ -603,8 +562,6 @@ First: probing. Second: ready, with the rejected line. Third: failed. With a sin
 | 10 | Reason | Notice `danger` | ADD-7 |
 | 11 | Start anyway, Retry | Button | ADD-7 |
 
-Mockups: [add-probing](mockups/add-probing.html), [add-probing-slow-magnet](mockups/add-probing-slow-magnet.html), [add-previews-ready](mockups/add-previews-ready.html), [add-preview-failed](mockups/add-preview-failed.html)
-
 ## 9b. One preview, and its special cases
 
 First: duplicate hint (1), one-off folder (2) and refused start (3), drawn together to save space; they appear independently. Second: renaming with an error. The desktop drawing is the plain case.
@@ -662,8 +619,6 @@ First: duplicate hint (1), one-off folder (2) and refused start (3), drawn toget
 | 3 | Start refused; no download is created | Notice `danger` | LOC-7 |
 | 4 | File name field | PreviewCard `renaming` | ADD-11 |
 
-Mockups: [add-preview-single](mockups/add-preview-single.html), [add-preview-magnet](mockups/add-preview-magnet.html), [add-preview-rename](mockups/add-preview-rename.html), [add-preview-duplicate](mockups/add-preview-duplicate.html), [add-start-failed](mockups/add-start-failed.html), [add-one-off-location](mockups/add-one-off-location.html)
-
 ## 10. Confirmations
 
 Mobile: an unfinished download. Desktop: a completed download. “Clear finished downloads?” and “Delete location “{name}”?” use the same frame without the checkbox.
@@ -708,8 +663,6 @@ Mobile: an unfinished download. Desktop: a completed download. “Clear finished
 | 1 | Question | ConfirmDialog | UX-4 |
 | 2 | Delete files: on for unfinished and failed, off for completed | ConfirmDialog, Checkbox | DL-6 |
 | 3 | Red button; its text follows the checkbox | Button `danger` | DL-6, UX-4 |
-
-Mockups: [remove-confirm-unfinished](mockups/remove-confirm-unfinished.html), [remove-confirm-completed](mockups/remove-confirm-completed.html), [clear-finished-confirm](mockups/clear-finished-confirm.html), [locations-delete-confirm](mockups/locations-delete-confirm.html)
 
 ## 11. Folder browser
 
@@ -785,8 +738,6 @@ Replaces the content of the dialog that opened it. Drawn as opened from “Other
 | 9 | Save as location, with a name | Checkbox, Field | LOC-6 |
 | 10 | Use this folder | Button | LOC-3 |
 
-Mockups: [folder-browser](mockups/folder-browser.html), [folder-browser-one-off](mockups/folder-browser-one-off.html), [folder-browser-new-folder](mockups/folder-browser-new-folder.html), [folder-browser-not-found](mockups/folder-browser-not-found.html), [folder-browser-not-writable](mockups/folder-browser-not-writable.html)
-
 ## 12. Locations — `/locations`
 
 Mobile drawing has the More menu beside it. Desktop content is a 640px column.
@@ -846,8 +797,6 @@ Mobile drawing has the More menu beside it. Desktop content is a 640px column.
 | 5 | Reorder buttons, from 640px; on mobile in the menu | IconButton | LOC-5 |
 |  | One location only: info box “Add more places to save to”; Delete is disabled | Notice | UX-6, LOC-5 |
 
-Mockups: [locations-list](mockups/locations-list.html), [locations-menu](mockups/locations-menu.html), [locations-unavailable](mockups/locations-unavailable.html), [locations-only-default](mockups/locations-only-default.html)
-
 ## 13. Location form
 
 Dialog for adding and editing. Errors appear under their field.
@@ -898,8 +847,6 @@ Dialog for adding and editing. Errors appear under their field.
 | 2 | Read-only path; Browse… opens the folder browser | LocationForm | LOC-3, LOC-4 |
 | 3 | 12 icons | IconPicker | LOC-1 |
 | 4 | Default switch | Switch | LOC-5 |
-
-Mockups: [locations-form-edit](mockups/locations-form-edit.html), [locations-form-errors](mockups/locations-form-errors.html)
 
 ## 14. Settings and About — `/settings`
 
@@ -986,8 +933,6 @@ A 640px column on desktop.
 | 6 | Versions, engine state, host | AboutSection | PWA-4 |
 |  | `push.enabled = false`: the Notifications section is absent | NotificationSettings | NTF-7 |
 
-Mockups: [settings-notifications-off](mockups/settings-notifications-off.html), [settings-notifications-waiting](mockups/settings-notifications-waiting.html), [settings-notifications-on](mockups/settings-notifications-on.html), [settings-notifications-unsupported](mockups/settings-notifications-unsupported.html), [settings-notifications-blocked](mockups/settings-notifications-blocked.html), [settings-push-disabled](mockups/settings-push-disabled.html)
-
 ## 15. Settings: iOS before installation, and install steps
 
 Shows how a disabled notification switch and the install steps look. Other browsers get their own steps from `install.*`. The desktop drawing is an iPad in landscape.
@@ -1050,8 +995,6 @@ Shows how a disabled notification switch and the install steps look. Other brows
 | 1 | Why the switch is disabled | Notice `info` | NTF-3 |
 | 2 | Steps for this browser | InstallSection | PWA-4 |
 
-Mockups: [settings-notifications-unsupported](mockups/settings-notifications-unsupported.html), [install-instructions](mockups/install-instructions.html)
-
 ## 16. Toasts and update prompt
 
 Above the floating button on mobile, bottom right on desktop. The list behind is as in 1.
@@ -1107,5 +1050,3 @@ Above the floating button on mobile, bottom right on desktop. The list behind is
 |---|---|---|---|
 | 1 | In-app message on completion or failure; at most three | ToastRegion, Toast | NTF-5, UX-4 |
 | 2 | New web app version | UpdatePrompt | PWA-3 |
-
-Mockups: [downloads-toasts](mockups/downloads-toasts.html), [downloads-update-available](mockups/downloads-update-available.html)

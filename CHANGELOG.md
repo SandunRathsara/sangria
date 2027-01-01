@@ -5,6 +5,28 @@ All notable changes to Sangria are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Calmer, denser interface. Downloads are rows in one divided list instead of
+  cards, so a desktop window shows about twelve at once. Surfaces are neutral
+  greys; wine is kept for the main action and the running progress bar.
+- The progress bar is thin and flat. The gradient, moving sheen and glow are
+  gone, and queued downloads no longer show an empty bar.
+- Row actions appear on hover and keyboard focus with a mouse. They stay
+  visible on touch screens, where every control is at least 44 px.
+- Inter and JetBrains Mono are bundled with the app. Nothing is loaded from
+  other servers.
+- The header and the browser tab use a flat version of the logo. The
+  installed app keeps its detailed icon.
+- Shorter wording across the app.
+
+### Removed
+
+- The static HTML design mockups. `npm run screens` in `web/` now takes the
+  documentation screenshots from the real app.
+
 ## [0.2.0] - 2026-12-30
 
 ### Changed

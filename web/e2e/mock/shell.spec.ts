@@ -258,20 +258,20 @@ test.describe('app shell with mock daemon', () => {
     await page.evaluate(() => window.localStorage.setItem('sangria.theme', 'light'));
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#fbf5f3');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#ffffff');
     const lightBg = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),
     );
-    expect(lightBg.toLowerCase()).toBe('#fbf5f3');
+    expect(lightBg.toLowerCase()).toBe('#ffffff');
 
     await page.evaluate(() => window.localStorage.setItem('sangria.theme', 'dark'));
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#140b0f');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#111113');
     const darkBg = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim(),
     );
-    expect(darkBg.toLowerCase()).toBe('#140b0f');
+    expect(darkBg.toLowerCase()).toBe('#111113');
     expect(errors).toEqual([]);
   });
 });

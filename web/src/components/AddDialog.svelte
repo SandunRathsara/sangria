@@ -530,7 +530,7 @@
 <Dialog
   {open}
   size={folderOpen ? 'lg' : 'md'}
-  title={folderOpen ? t('folder.title') : step === 'links' ? t('add.title') : t('add.previewTitle')}
+  title={folderOpen ? t('folder.title') : t('add.title')}
   onback={folderOpen ? exitFolderBrowser : step === 'preview' ? () => void handleBack() : undefined}
   onclose={() => void handleClose()}
   backdropClosable={!folderOpen && step === 'links' && text.trim() === ''}
@@ -622,10 +622,18 @@
   .add-preview__list {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-3);
   }
   .add-preview__probe {
     min-width: 0;
+  }
+  .add-preview__probe + .add-preview__probe,
+  .save-to--shared + .add-preview__list,
+  .add-preview__skipped {
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-border);
+  }
+  .add-preview__probe + .add-preview__probe {
+    margin-top: var(--space-4);
   }
   .add-preview__skipped {
     display: grid;
@@ -634,16 +642,13 @@
   .add-preview__skipped-title {
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .save-to__label {
     display: block;
     margin-bottom: var(--space-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
-  }
-  .save-to--shared {
-    margin-bottom: var(--space-1);
+    font-weight: var(--weight-medium);
   }
 </style>

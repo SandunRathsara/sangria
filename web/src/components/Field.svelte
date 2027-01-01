@@ -44,21 +44,21 @@
   }
   .field__label {
     display: block;
-    margin-bottom: var(--space-2);
+    margin-bottom: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .field__hint {
-    margin-top: var(--space-2);
+    margin-top: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    color: var(--color-text-3);
+    color: var(--color-text-2);
   }
   .field__error {
     display: flex;
     gap: var(--space-2);
-    margin-top: var(--space-2);
+    margin-top: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     color: var(--color-danger);
