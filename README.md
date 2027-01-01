@@ -243,7 +243,10 @@ state and downloaded files stay in place.
 **If the new service fails to start or pass health checks**, the installer
 switches back to the previous eligible version when available, restarts it
 and checks health again. It exits `1` even when recovery succeeds. The same
-recovery runs if you interrupt the switch with Ctrl-C or SIGTERM.
+recovery runs if you interrupt the switch with Ctrl-C or SIGTERM, or if
+your terminal disconnects. Reinstalling a healthy release you already run
+does not switch versions, even if you interrupt it or it fails its health
+check.
 Check the reported version and [service logs](#status-and-logs).
 
 **After a power loss or forced kill**, rerun the installer for the same
@@ -260,9 +263,11 @@ curl -fsS http://127.0.0.1:7264/api/health
 
 Rollback prefers the recorded previous release, then the highest installed
 version below the current one. If no lower version qualifies, it uses the
-highest other eligible version. A failed or interrupted release stays
-excluded until an explicit installation passes its health check. If no
-candidate remains, install a release explicitly, for example
+highest other eligible version. A release that failed or was interrupted
+during an upgrade is excluded. It becomes eligible again when you reinstall
+it and it passes its health check, or when you repair it yourself and it is
+running and healthy on `/api/health` as the next upgrade or rollback begins.
+If no candidate remains, install a release explicitly, for example
 `SANGRIA_VERSION=0.2.0 sh install.sh`.
 
 If manual rollback leaves the service unhealthy, run `sh install.sh --rollback`

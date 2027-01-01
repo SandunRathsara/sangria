@@ -500,17 +500,29 @@ The installer records the previous eligible version in
 `$DATA_ROOT/.previous-version` before atomically replacing `$DATA_ROOT/current`.
 Here `DATA_ROOT` is `${XDG_DATA_HOME:-$HOME/.local/share}/sangria`.
 For service installs and rollbacks the installer creates
-`versions/.failed-<version>` before switching and clears it only after a
+`versions/.failed-<version>` before switching and clears it after a
 successful restart and health check. Both the saved choice and fallback
-search exclude marked versions. To retry one, install it explicitly with
-service checks enabled.
+search exclude marked versions. A marked version becomes eligible again in
+either of these cases:
+
+- An explicit installation with service checks enabled passes its health
+  check.
+- It is the current version when a switch to another version begins, and
+  `/api/health` reports `"ok":true` with that exact version. This covers a
+  release the user repaired and restarted outside the installer.
 
 If startup or the 30-second health check fails during an upgrade, the
 installer restores the previous eligible version when available, restarts
-it, rechecks health and exits `1`. SIGINT and SIGTERM during an unverified
-switch trigger the same recovery with exit `130` and `143` respectively.
-SIGKILL cannot be trapped. When retrying the version already selected by
-`current`, the installer uses the recorded eligible version for recovery.
+it, rechecks health and exits `1`. SIGHUP, SIGINT and SIGTERM during an
+unverified switch trigger the same recovery with exit `129`, `130` and `143`
+respectively. SIGKILL cannot be trapped. When retrying a marked version
+already selected by `current`, the installer uses the recorded eligible
+version for recovery.
+
+Reinstalling the current version when it is not marked never selects an
+older release. If interrupted, it stays selected and unmarked. If it fails
+its health check, it stays selected and is marked failed, and `--rollback`
+returns to an earlier release.
 
 Manual rollback prefers the recorded version, then the highest eligible
 installed version below the current version, then the highest other
@@ -518,17 +530,18 @@ eligible version. Fallback compares major, minor and patch numerically,
 placing prereleases below the matching stable release. With no candidate
 it exits `1` without changing `current`. If the rollback fails its health
 check, the selected version stays active and is marked failed. Run
-`--rollback` again to return to the previous healthy release.
+`--rollback` again to return to the previous healthy release. Interrupting
+a rollback does not mark a target that was eligible when it began.
 
 `SANGRIA_NO_SERVICE=1` skips restarts and health checks and leaves failure
 markers unchanged. Neither installation nor rollback restores old state
 or configuration files.
 
 Installer exit codes: `0` on success or `--help`; `1` on validation,
-download, checksum, service, or Tailscale publish failure; `130` when
-interrupted by SIGINT; `143` when terminated by SIGTERM. The installer refuses
-to run as root (`exit 1`). During `--uninstall`, `SANGRIA_NO_SERVICE=1` skips
-service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
+download, checksum, service, or Tailscale publish failure; `129` on SIGHUP;
+`130` when interrupted by SIGINT; `143` when terminated by SIGTERM. The
+installer refuses to run as root (`exit 1`). During `--uninstall`,
+`SANGRIA_NO_SERVICE=1` skips service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
 
 ## Compatibility gates
 
@@ -551,7 +564,8 @@ service removal and `SANGRIA_NO_TAILSCALE=1` skips `tailscale serve` cleanup.
   fixtures, and runs the same additive-only and enum validator negative tests.
 - `daemon/store_tests.blood` loads the v0.1.0 and v0.2.0 release fixtures
   in memory and checks schema compatibility and quarantine behavior.
-- `scripts/test-installer.sh` exercises upgrade, failed-release exclusion,
-  TERM recovery, retry after KILL and manual rollback with live loopback
-  health checks in an offline container.
+- `scripts/test-installer.sh` exercises upgrade, failed-release exclusion
+  and repair, HUP and TERM recovery, retry after KILL, manual rollback and
+  purge with live loopback health checks. Independent drill groups run in
+  parallel offline containers.
 - Run `./scripts/check.sh all` for the daemon, web and installer gates.

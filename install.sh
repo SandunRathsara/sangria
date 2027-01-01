@@ -31,12 +31,13 @@ Environment:
 EOF
 }
 
+# A closed pipe or terminal must not stop recovery through set -e.
 log() {
-  printf '%s\n' "$*"
+  printf '%s\n' "$*" || :
 }
 
 warn() {
-  printf 'install.sh: warning: %s\n' "$*" >&2
+  printf 'install.sh: warning: %s\n' "$*" >&2 || :
 }
 
 fail() {
@@ -159,6 +160,12 @@ normalize_version() {
   printf '%s\n' "$NV_VALUE"
 }
 
+# The root directory becomes an empty prefix, so "$prefix/name" stays valid.
+normalize_dir() {
+  ND_PATH=$(printf '%s\n' "$1" | sed 's|//*|/|g')
+  printf '%s\n' "${ND_PATH%/}"
+}
+
 load_env() {
   if [ -z "${HOME:-}" ]; then
     fail "HOME is not set"
@@ -202,12 +209,9 @@ load_env() {
     DOWNLOAD_MODE=1
   fi
 
-  CONFIG_BASE="${XDG_CONFIG_HOME:-$HOME/.config}"
+  CONFIG_BASE=$(normalize_dir "${XDG_CONFIG_HOME:-$HOME/.config}")
   CONFIG_ROOT="$CONFIG_BASE/sangria"
-  DATA_BASE="${XDG_DATA_HOME:-$HOME/.local/share}"
-  while [ "${DATA_BASE%/}" != "$DATA_BASE" ]; do
-    DATA_BASE=${DATA_BASE%/}
-  done
+  DATA_BASE=$(normalize_dir "${XDG_DATA_HOME:-$HOME/.local/share}")
   DATA_ROOT="$DATA_BASE/sangria"
   BIN_DIR="$HOME/.local/bin"
 }
@@ -285,6 +289,7 @@ setup_temp() {
   trap cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'exit 129' HUP
   TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sangria-install.XXXXXX")
 }
 
@@ -612,8 +617,8 @@ installed_version() {
 
 current_version() {
   CV_LINK=$(readlink "$DATA_ROOT/current" 2>/dev/null) || return 1
-  # Earlier installers kept a trailing slash from XDG_DATA_HOME in the link.
-  CV_LINK=$(printf '%s\n' "$CV_LINK" | sed 's|//*|/|g')
+  # Earlier installers kept repeated slashes from the environment in the link.
+  CV_LINK=$(normalize_dir "$CV_LINK")
   case "$CV_LINK" in
     "$DATA_ROOT"/versions/*) CV_NAME=${CV_LINK#"$DATA_ROOT"/versions/} ;;
     versions/*) CV_NAME=${CV_LINK#versions/} ;;
@@ -652,8 +657,34 @@ recorded_version() {
   printf '%s\n' "$RV_NAME"
 }
 
+# True when the daemon answering on the configured port is healthy and is
+# the given release. Another release still running must not vouch for it.
+running_healthy() {
+  RH_BODY=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null |
+    tr -d '[:space:]') || return 1
+  case "$RH_BODY" in
+    *'"ok":true'*) ;;
+    *) return 1 ;;
+  esac
+  case "$RH_BODY" in
+    *"\"version\":\"$1\""*) return 0 ;;
+  esac
+  return 1
+}
+
 switch_version() {
   TMP_SWITCH=$(mktemp -d "$DATA_ROOT/.switch.XXXXXX")
+  # The user may have repaired and restarted a release that failed here.
+  if [ "$NO_SERVICE" -eq 0 ] && [ -n "$PREVIOUS" ] &&
+    [ "$PREVIOUS" != "$VERSION" ] &&
+    [ -e "$DATA_ROOT/versions/.failed-$PREVIOUS" ] &&
+    running_healthy "$PREVIOUS"; then
+    rm -f "$DATA_ROOT/versions/.failed-$PREVIOUS"
+    log "==> Sangria $PREVIOUS is healthy again; it can be used for rollback"
+  fi
+  if [ -e "$DATA_ROOT/versions/.failed-$VERSION" ]; then
+    HAD_FAILED_MARKER=1
+  fi
   if eligible_version "$PREVIOUS" "$VERSION"; then
     REVERT_TO=$PREVIOUS
     printf '%s\n' "$PREVIOUS" > "$TMP_SWITCH/previous"
@@ -661,17 +692,26 @@ switch_version() {
       cp "$DATA_ROOT/.previous-version" "$TMP_SWITCH/before"
     fi
     replace_entry "$TMP_SWITCH/previous" "$DATA_ROOT/.previous-version"
+  elif routine_reinstall; then
+    REVERT_TO=""
   else
     # A retry after SIGKILL may already point at the unverified version.
     REVERT_TO=$(recorded_version "$VERSION") || REVERT_TO=""
   fi
   if [ "$NO_SERVICE" -eq 0 ]; then
-    : > "$TMP_SWITCH/pending"
-    replace_entry "$TMP_SWITCH/pending" "$DATA_ROOT/versions/.failed-$VERSION"
     trap 'interrupt_switch 130' INT
     trap 'interrupt_switch 143' TERM
+    trap 'interrupt_switch 129' HUP
+    : > "$TMP_SWITCH/pending"
+    replace_entry "$TMP_SWITCH/pending" "$DATA_ROOT/versions/.failed-$VERSION"
   fi
   replace_link "$VERSION"
+}
+
+# Reinstalling the selected release is routine unless an earlier attempt at
+# it failed or was killed, which leaves its marker behind.
+routine_reinstall() {
+  [ "$PREVIOUS" = "$VERSION" ] && [ "$HAD_FAILED_MARKER" -eq 0 ]
 }
 
 rollback_target() {
@@ -942,14 +982,31 @@ wait_for_health() {
 }
 
 verify_switch() {
-  restart_service && wait_for_health || return 1
+  restart_service || return 1
+  RESTARTED=1
+  wait_for_health || return 1
   trap 'exit 130' INT
   trap 'exit 143' TERM
+  trap 'exit 129' HUP
   rm -f "$DATA_ROOT/versions/.failed-$VERSION"
 }
 
 interrupt_switch() {
-  trap '' INT TERM
+  # PIPE too: Ctrl-C can kill a downstream tee before recovery prints.
+  trap '' INT TERM HUP PIPE
+  if routine_reinstall; then
+    rm -f "$DATA_ROOT/versions/.failed-$VERSION"
+    warn "reinstall of Sangria $VERSION was interrupted; keeping $VERSION"
+    # On macOS the service may be unloaded at this point.
+    if [ "$RESTARTED" -eq 0 ] && ! restart_service; then
+      warn "could not restart the service; check logs"
+    fi
+    exit "$1"
+  fi
+  if [ "$ROLLBACK" -eq 1 ] && [ "$HAD_FAILED_MARKER" -eq 0 ]; then
+    # Interrupting a rollback says nothing about the target's health.
+    rm -f "$DATA_ROOT/versions/.failed-$VERSION"
+  fi
   if [ "$(current_version || true)" = "$VERSION" ]; then
     revert_upgrade "$1" "was interrupted before health verification"
   fi
@@ -958,7 +1015,12 @@ interrupt_switch() {
 
 revert_upgrade() {
   # Do not interrupt recovery a second time while restoring the old service.
-  trap '' INT TERM
+  trap '' INT TERM HUP PIPE
+  if routine_reinstall; then
+    warn "Sangria $VERSION $2 after a reinstall and remains selected; check logs"
+    warn "To return to an earlier release, run sh install.sh --rollback."
+    exit "$1"
+  fi
   if [ -z "$REVERT_TO" ]; then
     warn "Sangria $VERSION $2 and no previous version is available"
     exit "$1"
@@ -1372,6 +1434,7 @@ uninstall_program_files() {
   UPF_BIN="$BIN_DIR/sangria"
   if [ -L "$UPF_BIN" ]; then
     UPF_TARGET=$(readlink "$UPF_BIN" 2>/dev/null || true)
+    UPF_TARGET=$(normalize_dir "$UPF_TARGET")
     case "$UPF_TARGET" in
       "$DATA_ROOT"/*)
         rm -f "$UPF_BIN"
@@ -1386,6 +1449,8 @@ uninstall_program_files() {
   fi
 
   rm -f "$DATA_ROOT/.previous-version"
+  # A killed installer cannot remove its staging directory.
+  rm -rf "$DATA_ROOT"/.switch.*
   if [ -L "$DATA_ROOT/current" ] || [ -e "$DATA_ROOT/current" ]; then
     if ! rm -f "$DATA_ROOT/current" 2>/dev/null; then
       rm -rf "$DATA_ROOT/current"
@@ -1486,6 +1551,9 @@ main() {
   HTTPS_URL=""
   TMP_SWITCH=""
   PREVIOUS=""
+  REVERT_TO=""
+  HAD_FAILED_MARKER=0
+  RESTARTED=0
   ROLLBACK=0
   UNINSTALL=0
   PURGE=0
