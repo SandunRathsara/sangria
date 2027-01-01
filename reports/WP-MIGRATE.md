@@ -4,6 +4,7 @@ done
 
 ## COMMIT
 
+- Retry 2 Round-3 review fixes and drills — `33bd7c3751de5aa8a0ee3a8186ac47e1a580fd0c`
 - Retry 1 Round-2 review fixes and drills — `e9165b590dd4c8c273f01afafaee06d753d4046b`
 - Strike 1 installer fixes and drills — `4a4da34274451eef6271c36f7dcb49d947000653`
 - Initial implementation — `ba5e5c7beb5cee639bf989810bd4b34589df0703`
@@ -19,6 +20,8 @@ done
 - `README.md` and `docs/compatibility.md`
 - `reports/WP-MIGRATE.md` in the subsequent report commit
 
+Retry 2 changed `install.sh`, `scripts/test-installer.sh`,
+`docs/compatibility.md` and this report.
 Retry 1 changed `install.sh`, `scripts/test-installer.sh`, `README.md`,
 `docs/compatibility.md` and this report. Strike 1 changed only the installer, its Docker harness, both runbooks and
 this report.
@@ -119,6 +122,81 @@ isolated namespace. Ports, timestamps, aria2 GIDs and test keys vary by run.
    after path substitution and checked the decoded subscription key sizes.
 
 ## ACCEPTANCE OUTPUT
+
+**Retry 2, Round-3 review fixes on nemeton**
+
+`./scripts/check.sh all` exited 0 in 2 min 1 s with Docker and with
+`SANGRIA_ALLOW_NO_CONTAINER` unset. It ran on the Retry 2 commit above.
+Only this report changed afterwards. `shellcheck -s sh` on both scripts and
+`git diff --check` were clean.
+
+```text
+ok: 0 lint findings
+ok listed=0 picked=163 executed=142 passed=163 failed=0 skipped=0 refused=0 cached=21
+      Tests  177 passed (177)
+  budget total: 95387 / 307200 B (93.2 KiB)
+==> all AT-13 checks passed (failures)
+==> all AT-13 checks passed (interrupts)
+==> all AT-13 checks passed (repairs)
+==> all AT-13 checks passed (unattended)
+==> all AT-13 checks passed (paths)
+```
+
+- Blocking 1: steps 21 to 24 use `9.9.9-broken`, and the harness refuses to
+  run if `VERSION` ever equals it. The full harness also passed in a
+  temporary copy built with `VERSION` and the daemon set to 0.3.0.
+- Blocking 2: `running_healthy` checks curl before parsing. Step 14b serves
+  a healthy-looking truncated body with exit 18 and the marker survives.
+- Minor 3: `cleanup` now undoes a switch that stops before `current` is
+  replaced. This covers signals, failed commands and
+  `SANGRIA_NO_SERVICE=1`. Step 18a stops the installer between the record
+  update and the link change. It checks TERM, HUP, a failing `ln`, an
+  absent earlier record and a marker that existed before.
+- Minor 4: every group except the purge group rechecks preserved files
+  after the final stop.
+- Minor 5: `cleanup` waits for each client. Sending TERM during a live run
+  exited 143 and left no container or harness directory.
+- Item 6: step 16a drills the failed routine reinstall. The policy is
+  unchanged.
+
+All five groups also passed with the installer running under bash. Five
+deliberately broken installers, one or more per behavior change and the
+reinstall policy, each failed their drill.
+
+Last 30 lines of the Retry 2 full gate
+
+```text
+==> trailing slash OK
+==> step 24: purge removes what a killed installer left behind
+==> using port 57775 from /home/tester/.config/sangria/config.toml
+==> aria2c 1.37.0 OK
+==> SHA-256 OK: broken.tar.gz
+==> extracting broken.tar.gz
+==> archive contents OK
+==> keeping existing configuration: /home/tester/.config/sangria/config.toml
+==> wrote systemd user unit: /home/tester/.config/systemd/user/sangria.service
+==> running: systemctl --user daemon-reload
+==> running: systemctl --user enable sangria.service
+install.sh: warning: could not enable linger automatically; run: sudo loginctl enable-linger "tester"
+==> installed Sangria 9.9.9-broken in /home/tester/.local/share/sangria/versions/9.9.9-broken
+==> running: systemctl --user restart sangria.service
+==> waiting for http://127.0.0.1:57775/api/health (up to 30 s)
+==> using port 57775 from /home/tester/.config/sangria/config.toml
+==> uninstalling Sangria (with purge)
+==> skipping service removal (SANGRIA_NO_SERVICE=1)
+==> skipping tailscale serve cleanup (SANGRIA_NO_TAILSCALE=1)
+==> removed /home/tester/.local/bin/sangria
+==> removed /home/tester/.local/share/sangria/current
+==> removed /home/tester/.local/share/sangria/versions
+==> removed configuration: /home/tester/.config/sangria
+==> removed data: /home/tester/.local/share/sangria/data
+==> downloaded files were not touched
+==> Sangria uninstall complete
+==> purge after KILL OK
+==> all AT-13 checks passed (paths)
+==> installer smoke test passed
+==> [check] all OK
+```
 
 **Retry 1, Round-2 review fixes on nemeton**
 
@@ -334,6 +412,13 @@ Uninstall:      curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sang
 
 ## DEVIATIONS FROM THE BRIEF
 
+**Retry 2**
+
+- The `leftovers` drill group is now two groups, `unattended` and `paths`,
+  to shorten the gate. No drill was removed.
+- INT and TERM now make the harness exit after cleanup. Before, it cleaned
+  up and then carried on without its temporary directory.
+
 **Retry 1**
 
 - The drills now run as four independent groups in parallel containers.
@@ -360,9 +445,7 @@ Clang 23.1.5 during optimized compilation. The build and tests passed.
 
 ## QUESTIONS
 
-Should a same-version reinstall that fails its health check, rather than
-being interrupted, revert to the recorded release as it did before? I
-followed the wording of Minor 4, which removes that fallback.
+None. Round 3 confirmed the reinstall policy questioned in Retry 1.
 
 ## NOTES ADDED TO blood-notes.md
 
