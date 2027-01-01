@@ -1,29 +1,40 @@
 STATUS
 done
 
+Round 2 review fixes applied: the live route sweep is now driven from
+`fixtures/v1_api_snapshot.json` and dispatches every snapshot route
+(including `GET /api/events`) through `SangriaExchange`; route count checks
+use a subset/superset rule for additive routes; HTTP error `{ code, status }`
+pairs are frozen and enforced live and in `fixtures/errors.json`; enum values
+are frozen in the snapshot/docs and checked in both test suites; docs and
+fixtures were corrected for all minor findings (202 status, config error
+wording, SPA fallback 404 and `400 bad_path`, optional request fields,
+installer 130/143 and uninstall skip behavior, `0.2.0` replay version, and
+allowlisted FCM endpoint with valid RFC 8291 keys).
+
 COMMIT
-a2e7afb9424f2f5245d0d62039db74412c006868
+74cd23c9bd4f3482ff25c2f8b14862e520998375
 
 FILES CHANGED
-- `docs/compatibility.md` (new)
-- `README.md` (documentation links section only: added link to `docs/compatibility.md`)
-- `fixtures/v1_api_snapshot.json` (new v1 API surface snapshot)
-- `fixtures/v02_client_replay.json` (new recorded v0.2.x client replay)
-- `daemon/compat_tests.blood` (new snapshot validator, SSE, live routes, replay tests)
-- `web/tests/contracts.test.ts` (snapshot/replay contract validation tests)
-- `reports/WP-COMPAT.md` (new, this report)
+- `docs/compatibility.md`
+- `fixtures/v1_api_snapshot.json`
+- `fixtures/v02_client_replay.json`
+- `fixtures/errors.json`
+- `daemon/compat_tests.blood`
+- `web/tests/contracts.test.ts`
+- `reports/WP-COMPAT.md`
 
 ACCEPTANCE OUTPUT
 ```
- ✓ tests/contracts.test.ts (17 tests) 48ms
- ✓ tests/locations.test.ts (19 tests) 2600ms
-   ✓ IconPicker > renders all 12 icons in spec order with roving tabindex and keyboard selection  421ms
-   ✓ FolderBrowser > loads the home folder, shows shortcuts, and navigates with rows, up, and breadcrumbs  635ms
+ ✓ tests/smoke.test.ts (1 test) 5ms
+ ✓ tests/locations.test.ts (19 tests) 2635ms
+   ✓ IconPicker > renders all 12 icons in spec order with roving tabindex and keyboard selection  458ms
+   ✓ FolderBrowser > loads the home folder, shows shortcuts, and navigates with rows, up, and breadcrumbs  681ms
 
  Test Files  10 passed (10)
       Tests  168 passed (168)
-   Start at  13:55:05
-   Duration  6.07s (transform 4.39s, setup 0ms, collect 14.17s, tests 9.85s, environment 8.21s, prepare 1.53s)
+   Start at  14:22:31
+   Duration  6.21s (transform 4.51s, setup 0ms, collect 14.84s, tests 9.88s, environment 8.23s, prepare 1.56s)
 
 
 > sangria-web@0.2.0 build
@@ -51,15 +62,15 @@ Daemon portion of the same command exited 0 with:
 `ok: built sangria.main -> sangria`, `==> [check] daemon OK`.
 
 DEVIATIONS FROM THE BRIEF
-- The brief listed `DELETE /api/push/subscribe`; `daemon/api_routes.blood` and
-  `docs/api-contract.md` define the actual v1 route as
-  `POST /api/push/unsubscribe`, so the replay fixture uses that exact route.
-- The compiled-router cross-check asserts `http.Router.len(router) == 29`
-  (27 API routes + 2 static routes) and exercises every snapshot route through
-  `SangriaExchange`. `Router.route_pattern` is not enumerated by dense index
-  because `SangriaExchange` assigns sparse route IDs (1..61).
-- Added extra web tests validating `fixtures/v02_client_replay.json` structure
-  in `web/tests/contracts.test.ts` (beyond the required snapshot assertions).
+- The original brief listed `DELETE /api/push/subscribe`; the actual v1 route
+  in `daemon/api_routes.blood` is `POST /api/push/unsubscribe`, so the replay
+  uses that route.
+- Added baseline-frozen enum and HTTP error pair checks in both test suites,
+  and added `400 bad_path` plus `405 bad_request` to `fixtures/errors.json`
+  and the snapshot so every live error pair is recorded.
+- The static `400 bad_path` live check invokes `serve_static_or_spa` directly
+  with a crafted request because the HTTP router rejects raw backslash/dot
+  targets before the handler runs through `TestServer`.
 
 QUESTIONS
 None.
