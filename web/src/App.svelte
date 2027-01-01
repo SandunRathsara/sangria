@@ -268,6 +268,11 @@
 {/if}
 
 <style>
+  @media (display-mode: standalone) {
+    .app {
+      padding-top: calc(var(--size-header) + var(--safe-top) + 1px);
+    }
+  }
   .page {
     max-width: calc(var(--size-content) + 2 * var(--space-4));
     margin: 0 auto;

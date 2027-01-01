@@ -128,6 +128,17 @@
     background: var(--color-bg);
     border-bottom: 1px solid var(--color-border);
   }
+  /* Standalone PWA (iOS 26+): pin the opaque full-width header with
+     position: fixed at y=0 so WebKit's fixedContainerEdges suppresses the
+     system top scroll-edge progressive blur over header controls. */
+  @media (display-mode: standalone) {
+    .app-header {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+    }
+  }
   .app-header__inner {
     display: flex;
     align-items: center;

@@ -552,6 +552,22 @@ describe('static security constraints (SEC-9)', () => {
     expect(html).toContain('viewport-fit=cover');
     expect(html).toContain('interactive-widget=resizes-content');
     expect(html).toContain('name="theme-color" content="#111113"');
+    expect(html).toContain('name="apple-mobile-web-app-status-bar-style" content="default"');
+    expect(html).not.toContain('black-translucent');
+  });
+
+  it('pins the opaque header in standalone PWA mode and reserves its height', () => {
+    const headerCss = fs.readFileSync(
+      path.join(webRoot, 'src', 'components', 'AppHeader.svelte'),
+      'utf8',
+    );
+    const appCss = fs.readFileSync(path.join(webRoot, 'src', 'App.svelte'), 'utf8');
+    expect(headerCss).toMatch(
+      /@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*?\.app-header\s*\{[\s\S]*?position:\s*fixed;/,
+    );
+    expect(appCss).toMatch(
+      /@media\s*\(display-mode:\s*standalone\)\s*\{[\s\S]*?\.app\s*\{[\s\S]*?padding-top:\s*calc\(var\(--size-header\)\s*\+\s*var\(--safe-top\)\s*\+\s*1px\);/,
+    );
   });
 
   it('copies tokens.css byte-for-byte unchanged', () => {
