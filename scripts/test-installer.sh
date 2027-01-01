@@ -16,10 +16,16 @@ fail() {
 
 TMP_ROOT=""
 DRILL_PIDS=""
+DRILLS="failures interrupts repairs unattended paths"
 cleanup() {
   for pid in $DRILL_PIDS; do
     kill "$pid" 2>/dev/null || true
   done
+  # Containers still read the bind mount until their clients exit.
+  for pid in $DRILL_PIDS; do
+    wait "$pid" 2>/dev/null || true
+  done
+  DRILL_PIDS=""
   if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
     rm -rf "$TMP_ROOT"
   fi
@@ -319,6 +325,9 @@ log "stubbed tailscale selective removal OK"
 
 log "step 9: upgrade retains both releases, user files and rollback metadata"
 OLD=0.1.0-test
+# Never a real release, so it cannot collide when VERSION is bumped.
+BROKEN=9.9.9-broken
+[ "$VERSION" != "$BROKEN" ] || fail "VERSION equals the synthetic broken release"
 PREVIOUS="$DATA_ROOT/.previous-version"
 SANGRIA_NO_SERVICE=1 SANGRIA_NO_TAILSCALE=1 SANGRIA_VERSION="$OLD" \
   SANGRIA_TARBALL=/mnt/old.tar.gz sh /mnt/install.sh
@@ -400,6 +409,12 @@ use strict;
 use IO::Socket::INET;
 # Lets a drill hold a healthy release in the installer's health wait.
 exit 1 if -e "$ENV{HOME}/hold-health";
+# Answers one probe with a healthy-looking body but fails like a cut transfer.
+if (-e "$ENV{HOME}/truncate-health") {
+  unlink "$ENV{HOME}/truncate-health";
+  print qq({"ok":true,"version":"$ENV{TRUNCATED_VERSION}");
+  exit 18;
+}
 alarm 2;
 my ($port) = $ARGV[-1] =~ m{^http://127\.0\.0\.1:(\d+)/api/health$} or die "unexpected URL";
 my $sock = IO::Socket::INET->new(PeerAddr=>"127.0.0.1", PeerPort=>$port, Timeout=>2) or exit 1;
@@ -450,7 +465,20 @@ cat > "$STUB_DIR/aria2c" <<'ARIA'
 [ "$1" = --version ] || exit 1
 echo "aria2 version 1.37.0"
 ARIA
-chmod 755 "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/aria2c"
+# Stops one switch just before current is replaced. Only replace_link calls
+# ln with a plain -s, after the record and failure marker are written.
+cat > "$STUB_DIR/ln" <<'LINK'
+#!/bin/sh
+if [ "$1" = -s ] && [ -f "$HOME/stop-link" ]; then
+  signal=$(cat "$HOME/stop-link")
+  rm "$HOME/stop-link"
+  cp "$HOME/.local/share/sangria/.previous-version" "$HOME/record-at-stop"
+  [ "$signal" != ERROR ] || exit 1
+  kill -s "$signal" "$PPID"
+fi
+exec /usr/bin/ln "$@"
+LINK
+chmod 755 "$STUB_DIR/systemctl" "$STUB_DIR/curl" "$STUB_DIR/aria2c" "$STUB_DIR/ln"
 export PATH="$STUB_DIR:$PATH" SANGRIA_NO_TAILSCALE=1
 trap 'systemctl --user stop sangria.service' EXIT
 
@@ -558,6 +586,21 @@ interrupt_upgrade() {
   signal_installer "$1" "$2"
 }
 
+# Stop an upgrade from A between recording it and replacing current. $1 is a
+# signal or ERROR for a failed command, $2 the expected exit status.
+stopped_switch() {
+  before=$(cat "$HOME/restarts")
+  rm -f "$HOME/record-at-stop"
+  echo "$1" > "$HOME/stop-link"
+  rc=0
+  SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh || rc=$?
+  [ "$rc" -eq "$2" ] || fail "switch stopped by $1 exited $rc, expected $2"
+  [ "$(cat "$HOME/record-at-stop")" = "$OLD" ] || fail "switch stopped before recording $OLD"
+  [ "$(readlink "$CURRENT")" = "$VERSIONS/$OLD" ] || fail "stopped switch changed current"
+  [ "$(cat "$HOME/restarts")" = "$before" ] || fail "stopped switch restarted the service"
+  assert_healthy "$OLD"
+}
+
 # Only A is installed. Its first health check failed, then the user fixed it.
 recovered_first_install() {
   systemctl --user stop sangria.service
@@ -634,6 +677,16 @@ drill_interrupts() {
   assert_rollback_refused
   log "unhealthy release exclusion OK"
 
+  log "step 14b: a failed health request cannot clear a failure marker"
+  interrupt_upgrade KILL 137
+  touch "$HOME/truncate-health"
+  TRUNCATED_VERSION="$VERSION" sh /mnt/install.sh --rollback
+  assert_missing "$HOME/truncate-health"
+  assert_file "$VERSIONS/.failed-$VERSION"
+  assert_version "$OLD" "$OLD"
+  assert_rollback_refused
+  log "truncated health response OK"
+
   log "step 15: failed manual rollback explains how to recover"
   SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
   assert_healthy "$VERSION"
@@ -661,6 +714,25 @@ drill_interrupts() {
   wait_healthy "$VERSION"
   log "interrupted reinstall OK"
 
+  log "step 16a: failed reinstall stays selected and explains rollback"
+  expect_failure env SANGRIA_VERSION="$VERSION" SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
+  cat /tmp/expected-failure.log
+  grep -Fq 'run sh install.sh --rollback' /tmp/expected-failure.log ||
+    fail "missing rollback guidance after failed reinstall"
+  if grep -q 'reverted' /tmp/expected-failure.log; then
+    fail "failed reinstall reverted to another release"
+  fi
+  [ "$(tail -n 1 "$HOME/restarts")" = "$VERSION_DIR" ] || fail "failed reinstall started another release"
+  assert_file "$VERSIONS/.failed-$VERSION"
+  assert_version "$VERSION" "$OLD"
+  sh /mnt/install.sh --rollback
+  assert_version "$OLD" "$OLD"
+  assert_healthy "$OLD"
+  # Leave the release healthy and selected for the next drill.
+  SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
+  assert_version "$VERSION" "$OLD"
+  log "failed reinstall OK"
+
   log "step 17: interrupted rollback leaves its target eligible"
   touch "$HOME/hold-health"
   start_installer "$HOME/interrupt.log" "$HOME/interrupt.log" \
@@ -682,7 +754,28 @@ drill_repairs() {
   log "step 18: auto-revert preserves an older recorded release"
   mkdir "$VERSIONS/0.0.9"
   cp -R "$VERSIONS/$OLD/." "$VERSIONS/0.0.9/"
+  log "step 18a: stopping before current changes restores the older record"
+  stopped_switch TERM 143
+  assert_missing "$PREVIOUS"
+  assert_missing "$VERSIONS/.failed-$VERSION"
   printf '0.0.9\n' > "$PREVIOUS"
+  for stop in "TERM 143" "HUP 129" "ERROR 1"; do
+    # shellcheck disable=SC2086 # signal and expected status
+    stopped_switch $stop
+    assert_version "$OLD" 0.0.9
+    assert_missing "$VERSIONS/.failed-$VERSION"
+  done
+  export SANGRIA_NO_SERVICE=1
+  stopped_switch TERM 143
+  unset SANGRIA_NO_SERVICE
+  assert_version "$OLD" 0.0.9
+  # A marker from an earlier failure must survive.
+  : > "$VERSIONS/.failed-$VERSION"
+  stopped_switch TERM 143
+  assert_version "$OLD" 0.0.9
+  assert_file "$VERSIONS/.failed-$VERSION"
+  log "early interruption OK"
+
   broken_upgrade "$VERSION" "$OLD"
   assert_version "$OLD" 0.0.9
   sh /mnt/install.sh --rollback
@@ -707,8 +800,8 @@ drill_repairs() {
   log "auto-revert to repaired release OK"
 }
 
-# Releases recovered later, path normalization and purge.
-drill_leftovers() {
+# Releases that recovered outside the installer.
+drill_unattended() {
   log "step 21: a release that came up after the installer died is trusted"
   SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
   sh /mnt/install.sh --rollback
@@ -718,7 +811,7 @@ drill_leftovers() {
   signal_installer KILL 137
   wait_healthy "$VERSION"
   assert_file "$VERSIONS/.failed-$VERSION"
-  broken_upgrade 0.3.0 "$VERSION"
+  broken_upgrade "$BROKEN" "$VERSION"
   assert_missing "$VERSIONS/.failed-$VERSION"
   assert_version "$VERSION" "$OLD"
   log "auto-revert to unattended release OK"
@@ -729,17 +822,20 @@ drill_leftovers() {
   rm "$HOME/hold-health"
   assert_file "$VERSIONS/.failed-$OLD"
   repair_service "$OLD"
-  broken_upgrade 0.3.0 "$OLD"
+  broken_upgrade "$BROKEN" "$OLD"
   assert_missing "$VERSIONS/.failed-$OLD"
   assert_version "$OLD" "$VERSION"
   log "auto-revert to repaired rollback OK"
+}
 
+# Path normalization and purge.
+drill_paths() {
   log "step 23: HOME with a trailing slash keeps upgrade and rollback working"
   slash_home env SANGRIA_TARBALL="$TARBALL" sh /mnt/install.sh
   assert_version "$VERSION" "$OLD"
   slash_home sh /mnt/install.sh --rollback
   assert_version "$OLD" "$VERSION"
-  expect_failure slash_home env SANGRIA_VERSION=0.3.0 \
+  expect_failure slash_home env SANGRIA_VERSION="$BROKEN" \
     SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
   grep -Fq "automatically reverted to $OLD (healthy)" /tmp/expected-failure.log ||
     fail "trailing slash in HOME disabled auto-revert"
@@ -751,7 +847,7 @@ drill_leftovers() {
 
   log "step 24: purge removes what a killed installer left behind"
   start_installer "$HOME/interrupt.log" "$HOME/interrupt.log" \
-    env SANGRIA_VERSION=0.3.0 SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
+    env SANGRIA_VERSION="$BROKEN" SANGRIA_TARBALL=/mnt/broken.tar.gz sh /mnt/install.sh
   signal_installer KILL 137
   set -- "$DATA_ROOT"/.switch.*
   [ -d "$1" ] || fail "KILL left no staging directory to purge"
@@ -772,11 +868,14 @@ case "$DRILL" in
   failures) drill_failures ;;
   interrupts) drill_interrupts ;;
   repairs) drill_repairs ;;
-  leftovers) drill_leftovers ;;
+  unattended) drill_unattended ;;
+  paths) drill_paths ;;
   *) fail "unknown drill group: $DRILL" ;;
 esac
 systemctl --user stop sangria.service
 trap - EXIT
+# The paths group already checked this before its purge.
+[ "$DRILL" = paths ] || assert_preserved
 
 log "all AT-13 checks passed ($DRILL)"
 HARNESS
@@ -787,7 +886,9 @@ main() {
   detect_runtime
   detect_target
   TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/sangria-installer-test.XXXXXX")
-  trap cleanup EXIT INT TERM
+  trap cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   TMP_OUT="$TMP_ROOT/out"
   TMP_MOUNT="$TMP_ROOT/mnt"
   mkdir -p "$TMP_OUT" "$TMP_MOUNT/bad"
@@ -829,7 +930,7 @@ main() {
   log "running AT-13 in clean ubuntu:24.04 containers"
   "$RUNTIME" image inspect ubuntu:24.04 >/dev/null 2>&1 ||
     "$RUNTIME" pull ubuntu:24.04
-  for drill in failures interrupts repairs leftovers; do
+  for drill in $DRILLS; do
     "$RUNTIME" run --rm --init \
       --network none \
       -v "$TMP_MOUNT:/mnt:ro" \
@@ -842,7 +943,7 @@ main() {
   failed=""
   # shellcheck disable=SC2086 # split the list into one PID per argument
   set -- $DRILL_PIDS
-  for drill in failures interrupts repairs leftovers; do
+  for drill in $DRILLS; do
     wait "$1" || failed="$failed $drill"
     shift
     log "AT-13 drill group: $drill"

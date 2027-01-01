@@ -267,6 +267,15 @@ check_tools() {
 }
 
 cleanup() {
+  # The switch stopped, by signal or error, before current was replaced.
+  if [ "${SWITCHING:-0}" -eq 1 ] &&
+    [ "$(current_version || true)" != "$VERSION" ]; then
+    trap '' INT TERM HUP PIPE
+    restore_record || true
+    if [ "$HAD_FAILED_MARKER" -eq 0 ]; then
+      rm -f "$DATA_ROOT/versions/.failed-$VERSION" || true
+    fi
+  fi
   if [ -n "${TMP_SWITCH:-}" ] && [ -d "$TMP_SWITCH" ]; then
     rm -rf "$TMP_SWITCH"
   fi
@@ -660,8 +669,10 @@ recorded_version() {
 # True when the daemon answering on the configured port is healthy and is
 # the given release. Another release still running must not vouch for it.
 running_healthy() {
-  RH_BODY=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null |
-    tr -d '[:space:]') || return 1
+  # Check curl itself. A truncated body can still contain both fields.
+  RH_RAW=$(curl -fsS --max-time 2 "http://127.0.0.1:$PORT/api/health" 2>/dev/null) ||
+    return 1
+  RH_BODY=$(printf '%s' "$RH_RAW" | tr -d '[:space:]')
   case "$RH_BODY" in
     *'"ok":true'*) ;;
     *) return 1 ;;
@@ -691,12 +702,16 @@ switch_version() {
     if [ -f "$DATA_ROOT/.previous-version" ] && [ ! -L "$DATA_ROOT/.previous-version" ]; then
       cp "$DATA_ROOT/.previous-version" "$TMP_SWITCH/before"
     fi
-    replace_entry "$TMP_SWITCH/previous" "$DATA_ROOT/.previous-version"
   elif routine_reinstall; then
     REVERT_TO=""
   else
     # A retry after SIGKILL may already point at the unverified version.
     REVERT_TO=$(recorded_version "$VERSION") || REVERT_TO=""
+  fi
+  # From here until current is replaced, cleanup undoes a partial switch.
+  SWITCHING=1
+  if [ -f "$TMP_SWITCH/previous" ]; then
+    replace_entry "$TMP_SWITCH/previous" "$DATA_ROOT/.previous-version"
   fi
   if [ "$NO_SERVICE" -eq 0 ]; then
     trap 'interrupt_switch 130' INT
@@ -706,6 +721,16 @@ switch_version() {
     replace_entry "$TMP_SWITCH/pending" "$DATA_ROOT/versions/.failed-$VERSION"
   fi
   replace_link "$VERSION"
+  SWITCHING=0
+}
+
+# Put back the older choice only if this switch changed the record.
+restore_record() {
+  if [ -f "$TMP_SWITCH/before" ]; then
+    replace_entry "$TMP_SWITCH/before" "$DATA_ROOT/.previous-version"
+  elif [ -n "$PREVIOUS" ] && [ "$PREVIOUS" = "$REVERT_TO" ]; then
+    rm -f "$DATA_ROOT/.previous-version"
+  fi
 }
 
 # Reinstalling the selected release is routine unless an earlier attempt at
@@ -1016,6 +1041,7 @@ interrupt_switch() {
 revert_upgrade() {
   # Do not interrupt recovery a second time while restoring the old service.
   trap '' INT TERM HUP PIPE
+  SWITCHING=0
   if routine_reinstall; then
     warn "Sangria $VERSION $2 after a reinstall and remains selected; check logs"
     warn "To return to an earlier release, run sh install.sh --rollback."
@@ -1027,12 +1053,7 @@ revert_upgrade() {
   fi
   warn "Sangria $VERSION $2; reverting to $REVERT_TO"
   replace_link "$REVERT_TO"
-  # Restore the older choice only if this switch changed the record.
-  if [ -f "$TMP_SWITCH/before" ]; then
-    replace_entry "$TMP_SWITCH/before" "$DATA_ROOT/.previous-version"
-  elif [ "$PREVIOUS" = "$REVERT_TO" ]; then
-    rm -f "$DATA_ROOT/.previous-version"
-  fi
+  restore_record
   if restart_service && wait_for_health; then
     warn "upgrade $2; automatically reverted to $REVERT_TO (healthy)"
   else
@@ -1554,6 +1575,7 @@ main() {
   REVERT_TO=""
   HAD_FAILED_MARKER=0
   RESTARTED=0
+  SWITCHING=0
   ROLLBACK=0
   UNINSTALL=0
   PURGE=0

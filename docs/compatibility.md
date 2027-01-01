@@ -515,9 +515,10 @@ If startup or the 30-second health check fails during an upgrade, the
 installer restores the previous eligible version when available, restarts
 it, rechecks health and exits `1`. SIGHUP, SIGINT and SIGTERM during an
 unverified switch trigger the same recovery with exit `129`, `130` and `143`
-respectively. SIGKILL cannot be trapped. When retrying a marked version
-already selected by `current`, the installer uses the recorded eligible
-version for recovery.
+respectively. If the switch stops before `current` changes, the installer
+restores the earlier record and leaves no new marker. SIGKILL cannot be
+trapped. When retrying a marked version already selected by `current`, the
+installer uses the recorded eligible version for recovery.
 
 Reinstalling the current version when it is not marked never selects an
 older release. If interrupted, it stays selected and unmarked. If it fails
