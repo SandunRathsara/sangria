@@ -93,8 +93,8 @@ check_artifacts() {
   [ -f "$REPO_ROOT/LICENSE" ] ||
     fail "missing LICENSE at $REPO_ROOT/LICENSE"
   for font_license in LICENSE-Inter.txt LICENSE-JetBrains-Mono.txt; do
-    [ -f "$REPO_ROOT/web/dist/licenses/$font_license" ] ||
-      fail "missing font licence at $REPO_ROOT/web/dist/licenses/$font_license"
+    [ -s "$REPO_ROOT/web/dist/licenses/$font_license" ] ||
+      fail "missing or empty font licence at $REPO_ROOT/web/dist/licenses/$font_license"
   done
 }
 

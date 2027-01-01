@@ -274,6 +274,51 @@ test.describe('layout and touch targets with mock daemon', () => {
       expect(clipped, `${route} at ${width}px`).toEqual([]);
     }
 
+    // Long unbreakable hostnames in no_space reasons must wrap inside the row without clipping.
+    const longHost =
+      'media-storage-cluster-node-01.extremely-long-unbroken-tailnet-hostname-segment.example.ts.net';
+    const baseState = await (await fetch(`${mock.url}/api/state`)).json();
+    baseState.server.host_name = longHost;
+    const failedItem = baseState.downloads.find((d: { status: string }) => d.status === 'failed');
+    if (failedItem) {
+      failedItem.error = { code: 'no_space', message: 'Not enough disk space.', aria2_code: 9 };
+    }
+    await page.route('**/api/state', async (route) => {
+      await route.fulfill({ json: baseState });
+    });
+    await page.route('**/api/events', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/event-stream',
+        body: `event: state\ndata: ${JSON.stringify(baseState)}\n\n`,
+      });
+    });
+    for (const [width, route] of [
+      [320, '/?filter=failed'],
+      [768, '/?filter=failed'],
+      [1200, '/downloads/42?filter=failed'],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${baseUrl}${route}`);
+      const reason = page.locator('.download-card__reason', { hasText: longHost }).first();
+      await expect(reason).toBeVisible();
+      const metrics = await reason.evaluate((el) => ({
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+      }));
+      expect(metrics.scrollWidth, `${route} at ${width}px`).toBeLessThanOrEqual(
+        metrics.clientWidth,
+      );
+      expect(metrics.scrollHeight, `${route} at ${width}px`).toBeLessThanOrEqual(
+        metrics.clientHeight + 1,
+      );
+      await expectNoOverflow(page, width, `long hostname ${route} at ${width}px`);
+    }
+    await page.unroute('**/api/state');
+    await page.unroute('**/api/events');
+
     // The status line of every other row stays on one line, with room for the name.
     for (const [width, route] of [
       [768, '/'],

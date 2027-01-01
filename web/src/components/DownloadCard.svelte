@@ -500,6 +500,8 @@
   }
   .download-card__reason {
     grid-area: 3 / 2 / auto / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
   .download-card__actions {
     grid-area: 1 / 3;

@@ -27,11 +27,16 @@ Small: the row link receives clicks on the status line, figures and reason; queu
 
 Nits: duplicate assertion replaced, `STATUS.md` and the plan updated, skeleton count is 8 in the spec, whitespace fixed.
 
-New tests: `web/e2e/mock/layout.spec.ts` (5) and two unit tests. All five E2E tests fail on 9a0ba57.
+New tests: `web/e2e/mock/layout.spec.ts` (5, including long-hostname `no_space` wrapping) and two unit tests. All five E2E tests fail on 9a0ba57.
+
+Round-2 review follow-up (applied directly by dispatcher):
+
+- Added `min-width: 0; overflow-wrap: anywhere;` to `.download-card__reason` in `web/src/components/DownloadCard.svelte` and a long-hostname `no_space` wrapping assertion at 320px, 768px, and 1200px in `web/e2e/mock/layout.spec.ts`.
+- Changed font licence check in `scripts/build-release.sh` from `-f` to `-s` to reject zero-byte licence files.
 
 ## FILES CHANGED
 
- 292 files changed, 2476 insertions(+), 16132 deletions(-). Main areas:
+298 files changed, ~3,160 insertions, ~16,236 deletions. Main areas:
 
 - `web/src/`: tokens, `app.css`, all components and routes, `strings.ts`, bundled fonts
 - `web/public/`, `web/index.html`: flat mark, theme colours
