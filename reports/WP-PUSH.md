@@ -2,11 +2,11 @@
 
 ## STATUS
 
-done
+done (round 2: all Strike 1 findings fixed)
 
 ## COMMIT
 
-32d6c85 (implementation, tests and docs); this report is the next commit.
+ccb04d1 (round 2 fixes). Round 1 was 32d6c85. This report is the next commit.
 
 ## FILES CHANGED
 
@@ -17,26 +17,63 @@ done
 - `daemon/model.blood`, `daemon/main.blood`
 - `daemon/api_locations_tests.blood`
 - `docs/api-contract.md`, `docs/threat-model.md`, `README.md`
+- `web/src/lib/push.ts`, `web/tests/push.test.ts` (authorized in round 2)
 - `reports/WP-PUSH.md`
 
 ## ACCEPTANCE OUTPUT
 
-`./scripts/check.sh daemon` on commit 32d6c85, exit 0 (complete output):
+Round 2, on the tree committed as ccb04d1. Both gates exit 0. They were run at the
+same time rather than joined with `&&`.
+
+`./scripts/check.sh daemon` (complete output):
 
 ```
 ==> [check] daemon
 ok: check
 ok: 0 lint findings
-ok listed=0 picked=141 executed=122 passed=141 failed=0 skipped=0 refused=0 cached=19
+ok listed=0 picked=145 executed=126 passed=145 failed=0 skipped=0 refused=0 cached=19
+warning: Clang 23.1.5 has a known loop-vectorization miscompile at -O2/-O3;
+  upgrade to Clang 23.1.8+ or set BLOOD_CC to another Clang 16+ driver
 ok: built sangria.main -> sangria
 ==> [check] daemon OK
 ```
 
-An earlier run of the same gate also printed a toolchain warning: Clang
-23.1.5 on this machine has a known loop-vectorization miscompile at -O2/-O3,
-and Blood asks for 23.1.8 or later. Use a newer Clang for release builds.
+The Clang warning is about this machine. Use 23.1.8 or later for release builds.
 
-The web gate was not run, because no web file changed.
+`./scripts/check.sh web` (last lines; 171 tests in 11 files passed):
+
+```
+ Test Files  11 passed (11)
+      Tests  171 passed (171)
+vite v6.4.6 building for production...
+✓ 215 modules transformed.
+✓ built in 3.49s
+build-pwa: 3 icons, BUILD_ID=7441f1ddd69d, 10 precache URLs (verified)
+  budget: assets/index-B6HHDKne.css -> 10728 B gzip
+  budget: assets/index-RPlfm_AP.js -> 80438 B gzip
+  budget: index.html -> 3284 B gzip
+  budget: theme.js -> 937 B gzip
+  budget total: 95387 / 307200 B (93.2 KiB)
+==> [check] web OK
+```
+
+### Round 2 summary
+
+- **M1:** `bad_subscription` is 422 again in code, tests and the API contract.
+  All endpoint, key, allowlist and capacity checks are unchanged.
+- **M2:** `enablePushNotifications` unsubscribes a browser subscription it
+  created when the daemon answers 400, 403 or 422. It keeps the subscription
+  on 5xx and network errors, and never removes one that already existed.
+- **Capacity recovery:** the limit still refuses at 50. The recovery steps are
+  in `docs/api-contract.md` §3.5 and `docs/threat-model.md`. A new test loads
+  a full `push.json` and covers refusal, refresh and recovery.
+- **Logging:** a full or closed queue now logs each dropped message. Encryption,
+  signing and request build failures use the same line format. §7 lists every
+  category. New tests check the exact lines, except for `request_build_failed`.
+- **TLS test:** the server waits at most 5 s for a connection. A new test
+  checks that the wait ends when no client connects.
+- **Disabled mode:** the threat model now says the VAPID key is not loaded, but
+  the records in `push.json` still are.
 
 Manual check, not part of the gate: with the same client settings, plain GETs
 completed verified TLS to `fcm.googleapis.com`, `android.googleapis.com`,
@@ -49,9 +86,8 @@ completed verified TLS to `fcm.googleapis.com`, `android.googleapis.com`,
   `allow_http` and `allow_private_ips`. The client makes one hop and returns
   a 3xx as a response. A test confirms the redirect target is not contacted.
 - **The 50 cap refuses instead of evicting.** A new endpoint at the cap gets
-  400. Previously the oldest subscription was dropped.
+  422. Previously the oldest subscription was dropped. Confirmed in round 2.
 - **Existing tests changed** because the required behaviour changed:
-  - `bad_subscription` expectations moved from 422 to 400.
   - `vapid_auth_header_and_origin_extraction` now expects `:8443`, IPv6 and
     userinfo URLs to be refused; it used to accept them.
   - The cap test now expects refusal at 50.
@@ -70,18 +106,17 @@ completed verified TLS to `fcm.googleapis.com`, `android.googleapis.com`,
 
 ## QUESTIONS
 
-1. `fixtures/errors.json:29`, `web/mock/server.mjs` (lines 69, 1538, 1553 and
-   1558) and `web/mock/verify-mock.mjs` (lines 1102 and 1106) still use 422
-   for `bad_subscription`. They are outside this task. Should the
-   orchestrator change them to 400 before the release?
-2. Is refusing at the 50 cap acceptable? Devices that vanish without
-   unsubscribing hold a slot until their push service returns 404 or 410.
+None. Round 2 settled both earlier questions: 422 stays, and the cap refuses.
 
 Seen but not changed:
 
 - Shutdown waits for the push worker, whose retry sleeps can take up to 80 s
   for one message.
-- A full push queue drops messages without a log line.
+- A new browser subscription kept after a 5xx or network error counts as
+  already existing on the next try. If that try gets a 422, it is not removed.
+  This follows the round 2 rules.
+- A 404 `push_disabled` answer is not in the cleanup list, so a subscription
+  created just as push is turned off stays in the browser.
 - If saving `push.json` fails during subscribe, the entry stays in memory.
 - `SECURITY.md:88` still says "unaudited"; the other documents now say "not
   independently audited".
