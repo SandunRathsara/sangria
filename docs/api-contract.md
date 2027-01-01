@@ -330,12 +330,34 @@ Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest are queued |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
-| `aria2.extra_options` | array of strings | `[]` | Extra `key=value` lines appended to the generated aria2 configuration |
+| `aria2.extra_options` | array of strings | `[]` | Validated extra `key=value` lines emitted before Sangria-managed aria2 directives |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+
+`aria2.extra_options` entries are validated strictly. Each entry is trimmed and must be
+`key=value` with a non-empty key made of ASCII letters, digits, and `-`; keys are normalized
+to lowercase. Empty entries, embedded `\n`, `\r`, NUL or other control bytes, missing `=`,
+and invalid keys fail with `bad_config` naming the one-based `aria2.extra_options[N]`
+entry and its escaped key when present. The diagnostic omits the option value.
+Keys must be on the allowlist of safe aria2 options, covering transfer, proxy, TLS, network,
+and BitTorrent tuning (for example `max-tries`, `retry-wait`, `timeout`, `connect-timeout`,
+`max-download-limit`, `max-upload-limit`, `user-agent`, `header`, `referer`, proxy options,
+`check-certificate`, `ca-certificate`, `disable-ipv6`, `async-dns`, `bt-*`, `seed-ratio`,
+`disk-cache`, `piece-length`, `continue`, `follow-torrent`, `listen-port`, and
+`dht-listen-port`). Sangria-managed keys are rejected with a clear reason: `enable-rpc`,
+`rpc-*`, `dir`, `save-session`, `save-session-interval`, `input-file`, `stop-with-process`,
+`console-log-level`, `log-level`, `max-concurrent-downloads`, `max-connection-per-server`,
+`split`, `min-split-size`, `auto-file-renaming`, `allow-overwrite`, `file-allocation`,
+`follow-metalink`, `seed-time`, `enable-dht`, `dht-file-path`, `max-download-result`,
+`summary-interval`, and `show-console-readout`. Hook keys (`on-download-*`, `on-bt-*`) and
+unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`, `help`,
+`version`, `torrent-file`, `metalink-file`, `show-files`, `gid`, `out`, `index-out`,
+`select-file`, `checksum`, `pause`, `dry-run`) are rejected. Any other key fails with
+`unknown or unsupported option '<key>'`. Allowlisted options are written before Sangria's
+security-critical managed directives in `<data>/aria2.conf` so managed values win.
 
 A leading `~/` in path values is expanded to the home directory. Environment overrides for development and tests: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`.
 
@@ -345,9 +367,15 @@ A leading `~/` in path values is expanded to the home directory. Environment ove
 
 ### 9.1 Generated aria2 configuration
 
-Written to `<data>/aria2.conf` (mode 0600) on every engine start; aria2c is started as `aria2c --conf-path=<data>/aria2.conf --stop-with-process=<daemon pid>`.
+Sangria writes `<data>/aria2.conf` (mode 0600) on every engine start and runs
+`aria2c --conf-path=<data>/aria2.conf --stop-with-process=<daemon pid>`.
+The first two lines set defaults that `aria2.extra_options` can override.
+Sangria manages all directives after the extra options.
 
 ```
+continue=true
+follow-torrent=false
+<aria2.extra_options lines>
 enable-rpc=true
 rpc-listen-all=false
 rpc-listen-port=<aria2.rpc_port>
@@ -357,7 +385,6 @@ dir=<default location path>
 save-session=<data>/aria2.session
 save-session-interval=30
 input-file=<data>/aria2.session        # only when the file exists
-continue=true
 max-concurrent-downloads=<aria2.max_concurrent_downloads>
 max-connection-per-server=<aria2.connections_per_download>
 split=<aria2.connections_per_download>
@@ -365,15 +392,14 @@ min-split-size=8M
 auto-file-renaming=true
 allow-overwrite=false
 file-allocation=none
-follow-torrent=false
 follow-metalink=false
 seed-time=<torrent.seed_minutes>
 enable-dht=true
 dht-file-path=<data>/dht.dat
 max-download-result=200
 console-log-level=warn
+show-console-readout=false
 summary-interval=0
-<aria2.extra_options lines>
 ```
 
 ### 9.2 RPC
