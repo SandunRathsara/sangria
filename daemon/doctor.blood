@@ -165,6 +165,13 @@ priv fn doctor_check_aria2_options(cfg: Config) -> DoctorCheck needs { std.sys.P
             detail: "could not run aria2c option check ($msg)",
         },
         .Ok(out) => {
+            if out.timed_out {
+                return DoctorCheck {
+                    name: "aria2_options",
+                    ok: false,
+                    detail: "aria2c option check timed out",
+                }
+            }
             let combined: str = "${out.stdout}\n${out.stderr}"
             let warnings: Vec<str> = aria2_stderr_warning_lines(combined)
             if warnings.is_empty() {
@@ -200,24 +207,16 @@ priv fn doctor_check_aria2_log(cfg: Config) -> DoctorCheck needs { std.sys.Fs } 
             detail: "no aria2 log yet",
         }
     }
-    let read_failed: bool = false
-    let text: str = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => {
-            read_failed = true
-            ""
-        },
-        std.Malformed { .. } => {
-            read_failed = true
-            ""
-        },
-    }
-    if read_failed {
-        return DoctorCheck {
+    let bytes: Vec<u8> = std.sys.Fs.read_os(
+        std.path.OsPath.from_str(path),
+    ) catch {
+        std.sys.IoError { .. } => return DoctorCheck {
             name: "aria2_log",
             ok: false,
             detail: "cannot read $path",
-        }
+        },
     }
+    let text: str = std.text.from_utf8_lossy(bytes.view_of())
     let warnings: Vec<str> = aria2_stderr_warning_lines(text)
     if warnings.is_empty() {
         DoctorCheck {

@@ -109,31 +109,162 @@ priv fn valid_option_key(key: str) -> bool {
     true
 }
 
-priv fn forbidden_option_reason(key: str) -> Option<str> {
+priv fn managed_option_reason(key: str) -> Option<str> {
     if key == "enable-rpc" {
-        return .Some("managed by Sangria")
+        return .Some("RPC options are managed by Sangria")
     }
     if key.starts_with("rpc-") {
         return .Some("RPC options are managed by Sangria")
-    }
-    if key.starts_with("on-download-") || key.starts_with("on-bt-") {
-        return .Some("hook options are not allowed")
     }
     if key == "dir"
         || key == "save-session"
         || key == "save-session-interval"
         || key == "input-file"
         || key == "stop-with-process"
-        || key == "daemon"
-        || key == "conf-path"
         || key == "console-log-level"
         || key == "log-level"
-        || key == "follow-torrent"
-        || key == "continue"
+        || key == "max-concurrent-downloads"
+        || key == "max-connection-per-server"
+        || key == "split"
+        || key == "min-split-size"
+        || key == "auto-file-renaming"
+        || key == "allow-overwrite"
+        || key == "file-allocation"
+        || key == "follow-metalink"
+        || key == "seed-time"
+        || key == "enable-dht"
+        || key == "dht-file-path"
+        || key == "max-download-result"
+        || key == "summary-interval"
+        || key == "show-console-readout"
     {
         return .Some("managed by Sangria")
     }
     .None
+}
+
+priv fn unsafe_option_reason(key: str) -> Option<str> {
+    if key.starts_with("on-download-") || key.starts_with("on-bt-") {
+        return .Some("hook options are not allowed")
+    }
+    if key == "daemon"
+        || key == "conf-path"
+        || key == "log"
+        || key == "quiet"
+        || key == "stderr"
+        || key == "stop"
+        || key == "no-conf"
+        || key == "help"
+        || key == "version"
+        || key == "torrent-file"
+        || key == "metalink-file"
+        || key == "show-files"
+        || key == "gid"
+        || key == "out"
+        || key == "index-out"
+        || key == "select-file"
+        || key == "checksum"
+        || key == "pause"
+        || key == "dry-run"
+    {
+        return .Some("unsafe option")
+    }
+    .None
+}
+
+priv fn allowlisted_option(key: str) -> bool {
+    let allowed: Vec<str> = Vec.new<str>()
+    allowed.push("max-tries")
+    allowed.push("retry-wait")
+    allowed.push("timeout")
+    allowed.push("connect-timeout")
+    allowed.push("dns-timeout")
+    allowed.push("lowest-speed-limit")
+    allowed.push("max-overall-download-limit")
+    allowed.push("max-download-limit")
+    allowed.push("max-overall-upload-limit")
+    allowed.push("max-upload-limit")
+    allowed.push("max-file-not-found")
+    allowed.push("max-resume-failure-tries")
+    allowed.push("remote-time")
+    allowed.push("check-integrity")
+    allowed.push("realtime-chunk-checksum")
+    allowed.push("reuse-uri")
+    allowed.push("http-accept-gzip")
+    allowed.push("http-auth-challenge")
+    allowed.push("enable-http-keep-alive")
+    allowed.push("enable-http-pipelining")
+    allowed.push("content-disposition-default-utf8")
+    allowed.push("conditional-get")
+    allowed.push("use-head")
+    allowed.push("http-no-cache")
+    allowed.push("no-want-digest-header")
+    allowed.push("disk-cache")
+    allowed.push("piece-length")
+    allowed.push("stream-piece-selector")
+    allowed.push("uri-selector")
+    allowed.push("enable-mmap")
+    allowed.push("max-mmap-limit")
+    allowed.push("disable-ipv6")
+    allowed.push("async-dns")
+    allowed.push("async-dns-server")
+    allowed.push("listen-port")
+    allowed.push("dht-listen-port")
+    allowed.push("user-agent")
+    allowed.push("header")
+    allowed.push("referer")
+    allowed.push("all-proxy")
+    allowed.push("http-proxy")
+    allowed.push("https-proxy")
+    allowed.push("ftp-proxy")
+    allowed.push("no-proxy")
+    allowed.push("all-proxy-user")
+    allowed.push("all-proxy-passwd")
+    allowed.push("http-proxy-user")
+    allowed.push("http-proxy-passwd")
+    allowed.push("https-proxy-user")
+    allowed.push("https-proxy-passwd")
+    allowed.push("ftp-proxy-user")
+    allowed.push("ftp-proxy-passwd")
+    allowed.push("http-user")
+    allowed.push("http-passwd")
+    allowed.push("check-certificate")
+    allowed.push("ca-certificate")
+    allowed.push("certificate")
+    allowed.push("private-key")
+    allowed.push("min-tls-version")
+    allowed.push("no-netrc")
+    allowed.push("ftp-pasv")
+    allowed.push("ftp-reuse-connection")
+    allowed.push("ftp-type")
+    allowed.push("bt-max-peers")
+    allowed.push("bt-request-peer-speed-limit")
+    allowed.push("bt-max-open-files")
+    allowed.push("bt-tracker")
+    allowed.push("bt-exclude-tracker")
+    allowed.push("bt-enable-lpd")
+    allowed.push("bt-require-crypto")
+    allowed.push("bt-min-crypto-level")
+    allowed.push("bt-force-encryption")
+    allowed.push("bt-hash-check-seed")
+    allowed.push("bt-save-metadata")
+    allowed.push("bt-load-saved-metadata")
+    allowed.push("bt-remove-unselected-file")
+    allowed.push("bt-stop-timeout")
+    allowed.push("bt-tracker-connect-timeout")
+    allowed.push("bt-tracker-interval")
+    allowed.push("bt-tracker-timeout")
+    allowed.push("bt-seed-unverified")
+    allowed.push("enable-peer-exchange")
+    allowed.push("seed-ratio")
+    allowed.push("follow-torrent")
+    allowed.push("continue")
+    for name in allowed {
+        if name == key {
+            return true
+        }
+    }
+    false
 }
 
 priv fn validate_extra_option(raw: str) -> str fails { SangriaError } {
@@ -162,11 +293,20 @@ priv fn validate_extra_option(raw: str) -> str fails { SangriaError } {
         fail extra_option_error("option has an invalid key '$key_raw'")
     }
     let key: str = std.text.ascii_lower_str(key_raw)
-    match forbidden_option_reason(key) {
+    match managed_option_reason(key) {
         .Some(reason) => {
             fail extra_option_error("option '$key' is not allowed ($reason)")
         },
         .None => (),
+    }
+    match unsafe_option_reason(key) {
+        .Some(reason) => {
+            fail extra_option_error("option '$key' is not allowed ($reason)")
+        },
+        .None => (),
+    }
+    if !allowlisted_option(key) {
+        fail extra_option_error("unknown or unsupported option '$key'")
     }
     "$key=$value_raw"
 }

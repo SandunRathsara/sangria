@@ -95,6 +95,12 @@ priv struct ValueMulticallEnvelope {
     error: Option<RpcErrorBody> = .None,
 }
 
+@derive(std.Json)
+priv struct ValueEnvelope {
+    result: Option<std.json.Value> = .None,
+    error: Option<RpcErrorBody> = .None,
+}
+
 priv fn rpc_unavailable() -> SangriaError {
     sangria_error(
         503u16,
@@ -535,6 +541,69 @@ priv fn find_option_value(map: std.json.Value, key: str) -> Option<str> {
     }
 }
 
+priv fn parse_option_size_numeric(raw: str) -> Option<u64> {
+    let trimmed: str = raw.trim()
+    let n: u64 = trimmed.len()
+    if n == 0u64 {
+        return .None
+    }
+    let last: u8 = trimmed.byte(n - 1u64)
+    let has_suffix: bool = last == 75u8
+        || last == 107u8
+        || last == 77u8
+        || last == 109u8
+        || last == 71u8
+        || last == 103u8
+        || last == 84u8
+        || last == 116u8
+    let digits_len: u64 = if has_suffix { n - 1u64 } else { n }
+    if digits_len == 0u64 || !trimmed.is_char_boundary(digits_len) {
+        return .None
+    }
+    let digits: str = trimmed[0u64..digits_len].trim()
+    if digits.is_empty() {
+        return .None
+    }
+    let value: u64 = try {
+        std.num.parse_u64(digits)?
+    } catch {
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
+    }
+    let factor: u64 = if !has_suffix {
+        1u64
+    } else if last == 75u8 || last == 107u8 {
+        1024u64
+    } else if last == 77u8 || last == 109u8 {
+        1_048_576u64
+    } else if last == 71u8 || last == 103u8 {
+        1_073_741_824u64
+    } else {
+        1_099_511_627_776u64
+    }
+    let scaled: u64 = try {
+        std.u64.checked_mul(value, factor)?
+    } catch {
+        std.Overflow { .. } => return .None,
+    }
+    .Some(scaled)
+}
+
+priv fn option_values_match(expected: str, actual: str) -> bool {
+    let exp: str = expected.trim()
+    let act: str = actual.trim()
+    if exp == act {
+        return true
+    }
+    match (
+        parse_option_size_numeric(exp),
+        parse_option_size_numeric(act),
+    ) {
+        (.Some(ev), .Some(av)) => ev == av,
+        _ => false,
+    }
+}
+
 priv fn verify_option_changes(
     requested: Vec<Aria2Option>,
     actual_map: std.json.Value,
@@ -543,7 +612,7 @@ priv fn verify_option_changes(
         let key_lower: str = std.text.ascii_lower_str(option.key)
         match find_option_value(actual_map, key_lower) {
             .Some(actual) => {
-                if actual != option.value {
+                if !option_values_match(option.value, actual) {
                     return .Err(rpc_option_not_applied(key_lower))
                 }
             },
@@ -551,6 +620,21 @@ priv fn verify_option_changes(
         }
     }
     .Ok(())
+}
+
+priv fn rpc_get_option_map(
+    rpc_port: u16,
+    secret: str,
+    gid: str,
+) -> std.json.Value needs { http.Call } fails { SangriaError } {
+    let params: str = params_two(secret, gid)
+    let body: str = rpc_post(rpc_port, "aria2.getOption", params)?
+    let env: ValueEnvelope = decode_json<ValueEnvelope>(body)?
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+        (.Some(v), .None) => v,
+        (.None, .None) => fail rpc_bad_response(),
+    }
 }
 
 priv fn subcall_result(
@@ -600,7 +684,7 @@ priv fn rpc_call_string(
 pub layer Aria2.Rpc(
     rpc_port: u16,
     secret_box: std.sync.Shared<std.sync.Mutex<str>>,
-): Aria2 needs { http.Call } {
+): Aria2 needs { http.Call, std.sys.Clock } {
     fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError } {
         let secret: str = read_secret(secret_box)
         let params: str = params_add_uri(secret, uris, options)
@@ -720,7 +804,34 @@ pub layer Aria2.Rpc(
             fail rpc_bad_response()
         }
         let option_map: std.json.Value = subcall_result(option_entry, secret)?
-        verify_option_changes(options, option_map)?
+        match verify_option_changes(options, option_map) {
+            .Ok(()) => (),
+            .Err(first_err) => {
+                let settled: bool = false
+                let last_error: SangriaError = first_err
+                loop (attempt: u64 = 0u64) {
+                    if attempt >= 5u64 {
+                        break
+                    }
+                    std.time.sleep(std.time.millis(25i64))
+                    let refreshed: std.json.Value =
+                        rpc_get_option_map(rpc_port, secret, gid)?
+                    match verify_option_changes(options, refreshed) {
+                        .Ok(()) => {
+                            settled = true
+                            break
+                        },
+                        .Err(err) => {
+                            last_error = err
+                        },
+                    }
+                    continue(attempt + 1u64)
+                }
+                if !settled {
+                    fail last_error
+                }
+            },
+        }
     }
 
     fn version() -> str fails { SangriaError } {

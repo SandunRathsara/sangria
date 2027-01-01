@@ -167,7 +167,7 @@ contact = "https://github.com/SandunRathsara/sangria"
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest queue |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
-| `aria2.extra_options` | array of strings | `[]` | Extra `key=value` lines appended to the generated aria2 configuration |
+| `aria2.extra_options` | array of strings | `[]` | Validated allowlisted `key=value` lines written before Sangria-managed directives; managed/unsafe options are rejected |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept; oldest are dropped first |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |

@@ -87,7 +87,7 @@ test "parses_all_supported_keys_and_expands_tilde" {
         lines.push("rpc_port = 7680")
         lines.push("max_concurrent_downloads = 5")
         lines.push("connections_per_download = 4")
-        lines.push("extra_options = [\"foo=bar\", \"baz=1\"]")
+        lines.push("extra_options = [\"max-tries=5\", \"retry-wait=10\"]")
         lines.push("[downloads]")
         lines.push("default_dir = \"~/Media\"")
         lines.push("history_limit = 500")
@@ -108,8 +108,8 @@ test "parses_all_supported_keys_and_expands_tilde" {
         assert cfg.aria2_max_concurrent_downloads == 5u64
         assert cfg.aria2_connections_per_download == 4u64
         assert cfg.aria2_extra_options.len() == 2u64
-        assert has_str(cfg.aria2_extra_options, "foo=bar")
-        assert has_str(cfg.aria2_extra_options, "baz=1")
+        assert has_str(cfg.aria2_extra_options, "max-tries=5")
+        assert has_str(cfg.aria2_extra_options, "retry-wait=10")
         assert cfg.downloads_default_dir == "/home/sam/Media"
         assert cfg.downloads_history_limit == 500u64
         assert cfg.torrent_seed_minutes == 15u64
@@ -230,13 +230,34 @@ test "rejects_out_of_range_and_wrong_type_values" {
 }
 
 test "valid_extra_options_are_normalized_and_allowed" {
-    let text: str =
-        "[aria2]\nextra_options = [\"max-tries=5\", \"retry-wait=10\", \" Max-Tries = 7 \"]\n"
+    let lines: Vec<str> = Vec.new<str>()
+    lines.push("[aria2]")
+    let opts: str = "extra_options = ["
+    lines.push(opts)
+    lines.push("  \"max-tries=5\", \"retry-wait=10\", \" Max-Tries = 7 \",")
+    lines.push("  \"timeout=30\", \"connect-timeout=10\", \"lowest-speed-limit=10K\",")
+    lines.push("  \"max-download-limit=1M\", \"user-agent=Sangria/1.0\",")
+    lines.push("  \"header=Accept: */*\", \"referer=https://example.test/\",")
+    lines.push("  \"all-proxy=http://proxy.example.test:8080\",")
+    lines.push("  \"check-certificate=true\", \"disable-ipv6=true\",")
+    lines.push("  \"async-dns=true\", \"bt-max-peers=50\",")
+    lines.push("  \"bt-tracker=https://tracker.example.test/announce\",")
+    lines.push("  \"enable-peer-exchange=true\", \"seed-ratio=1.0\",")
+    lines.push("  \"disk-cache=16M\", \"piece-length=1M\",")
+    lines.push("  \"stream-piece-selector=in-order\", \"uri-selector=adaptive\",")
+    lines.push("  \"continue=true\", \"follow-torrent=true\",")
+    lines.push("  \"remote-time=true\", \"listen-port=6881\",")
+    lines.push("  \"dht-listen-port=6881\"]")
+    let text: str = std.text.join(lines, "\n")
     let cfg: Config = parse_config_toml(text, "/home/sam")?
-    assert cfg.aria2_extra_options.len() == 3u64
+    assert cfg.aria2_extra_options.len() == 27u64
     assert has_str(cfg.aria2_extra_options, "max-tries=5")
     assert has_str(cfg.aria2_extra_options, "retry-wait=10")
     assert has_str(cfg.aria2_extra_options, "max-tries=7")
+    assert has_str(cfg.aria2_extra_options, "max-download-limit=1M")
+    assert has_str(cfg.aria2_extra_options, "disk-cache=16M")
+    assert has_str(cfg.aria2_extra_options, "continue=true")
+    assert has_str(cfg.aria2_extra_options, "follow-torrent=true")
 }
 
 test "extra_options_reject_injection_empty_malformed_and_bad_keys" {
@@ -329,10 +350,39 @@ test "extra_options_reject_managed_rpc_and_hook_keys_case_insensitively" {
         "conf-path=/tmp/conf",
         "console-log-level=debug",
         "log-level=debug",
-        "follow-torrent=true",
-        "continue=false",
+        "max-concurrent-downloads=5",
+        "max-connection-per-server=4",
+        "split=4",
+        "min-split-size=1M",
+        "auto-file-renaming=false",
+        "allow-overwrite=true",
+        "file-allocation=prealloc",
+        "follow-metalink=true",
+        "seed-time=10",
+        "enable-dht=false",
+        "dht-file-path=/tmp/dht.dat",
+        "max-download-result=10",
+        "summary-interval=5",
+        "show-console-readout=true",
         "on-download-complete=/bin/evil",
         "on-bt-download-complete=/bin/evil",
+        "log=/tmp/x",
+        "quiet=true",
+        "stderr=true",
+        "stop=1",
+        "no-conf=true",
+        "help=true",
+        "version=true",
+        "torrent-file=/tmp/a.torrent",
+        "metalink-file=/tmp/a.metalink",
+        "show-files=true",
+        "gid=abc",
+        "out=evil.bin",
+        "index-out=1=evil.bin",
+        "select-file=1",
+        "checksum=sha-1=abc",
+        "pause=true",
+        "dry-run=true",
     ]
     for option in blocked {
         let text: str = "[aria2]\nextra_options = [\"$option\"]\n"
@@ -340,6 +390,38 @@ test "extra_options_reject_managed_rpc_and_hook_keys_case_insensitively" {
         assert msg.contains("aria2.extra_options")
         assert msg.contains("not allowed")
     }
+}
+
+test "extra_options_reject_misspelled_and_unlisted_keys" {
+    let bogus_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"bogus=1\"]\n",
+        "/home/sam",
+    )
+    assert bogus_msg.contains("aria2.extra_options")
+    assert bogus_msg.contains("unknown or unsupported option 'bogus'")
+
+    let typo_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-tryes=5\"]\n",
+        "/home/sam",
+    )
+    assert typo_msg.contains("aria2.extra_options")
+    assert typo_msg.contains("unknown or unsupported option 'max-tryes'")
+
+    let file_alloc_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"file-allocation=prealloc\"]\n",
+        "/home/sam",
+    )
+    assert file_alloc_msg.contains("aria2.extra_options")
+    assert file_alloc_msg.contains("file-allocation")
+    assert file_alloc_msg.contains("managed by Sangria")
+
+    let stop_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"stop=1\"]\n",
+        "/home/sam",
+    )
+    assert stop_msg.contains("aria2.extra_options")
+    assert stop_msg.contains("stop")
+    assert stop_msg.contains("unsafe option")
 }
 
 test "env_overrides_and_xdg_paths" {

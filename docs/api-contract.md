@@ -341,11 +341,22 @@ Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete
 `key=value` with a non-empty key made of ASCII letters, digits, and `-`; keys are normalized
 to lowercase. Empty entries, embedded `\n`, `\r`, NUL or other control bytes, missing `=`,
 and invalid keys fail with `bad_config` naming `aria2.extra_options` and the offending option.
-Keys managed by Sangria (`enable-rpc`, `rpc-*`, `dir`, `save-session`,
-`save-session-interval`, `input-file`, `stop-with-process`, `daemon`, `conf-path`,
-`console-log-level`, `log-level`, `follow-torrent`, `continue`) and hook keys
-(`on-download-*`, `on-bt-*`) are rejected. Validated options are written before
-Sangria's managed directives in `<data>/aria2.conf` so managed values always win.
+Keys must be on the allowlist of safe aria2 options, covering transfer, proxy, TLS, network,
+and BitTorrent tuning (for example `max-tries`, `retry-wait`, `timeout`, `connect-timeout`,
+`max-download-limit`, `max-upload-limit`, `user-agent`, `header`, `referer`, proxy options,
+`check-certificate`, `ca-certificate`, `disable-ipv6`, `async-dns`, `bt-*`, `seed-ratio`,
+`disk-cache`, `piece-length`, `continue`, `follow-torrent`, `listen-port`, and
+`dht-listen-port`). Sangria-managed keys are rejected with a clear reason: `enable-rpc`,
+`rpc-*`, `dir`, `save-session`, `save-session-interval`, `input-file`, `stop-with-process`,
+`console-log-level`, `log-level`, `max-concurrent-downloads`, `max-connection-per-server`,
+`split`, `min-split-size`, `auto-file-renaming`, `allow-overwrite`, `file-allocation`,
+`follow-metalink`, `seed-time`, `enable-dht`, `dht-file-path`, `max-download-result`,
+`summary-interval`, and `show-console-readout`. Hook keys (`on-download-*`, `on-bt-*`) and
+unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`, `help`,
+`version`, `torrent-file`, `metalink-file`, `show-files`, `gid`, `out`, `index-out`,
+`select-file`, `checksum`, `pause`, `dry-run`) are rejected. Any other key fails with
+`unknown or unsupported option '<key>'`. Allowlisted options are written before Sangria's
+security-critical managed directives in `<data>/aria2.conf` so managed values win.
 
 A leading `~/` in path values is expanded to the home directory. Environment overrides for development and tests: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`.
 

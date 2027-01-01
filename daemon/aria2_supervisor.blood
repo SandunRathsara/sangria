@@ -96,7 +96,7 @@ priv fn live_spawn_locked(
     std.sys.arg(mut cmd, "--stop-with-process=$parent_pid")
     let opts: std.sys.SpawnOptions = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null,
-        stdout: std.sys.Stream.Null,
+        stdout: std.sys.Stream.File { path: log_path.clone(), append: true },
         stderr: std.sys.Stream.File { path: log_path.clone(), append: true },
         own_group: true,
         reset_sigpipe: false,
@@ -270,8 +270,10 @@ pub fn render_aria2_config(
     has_session: bool,
 ) -> str {
     let out: str = ""
-    // Defense in depth: validated user options come first so Sangria's
-    // managed directives below always win on duplicate keys.
+    out.push("continue=true\n")
+    out.push("follow-torrent=false\n")
+    // Defense in depth: validated user options come before Sangria's
+    // security-critical managed directives below so those always win.
     for line in cfg.aria2_extra_options {
         let trimmed: str = line.trim()
         if !trimmed.is_empty() {
@@ -291,7 +293,6 @@ pub fn render_aria2_config(
     if has_session {
         out.push("input-file=$session_path\n")
     }
-    out.push("continue=true\n")
     out.push("max-concurrent-downloads=${cfg.aria2_max_concurrent_downloads}\n")
     out.push("max-connection-per-server=${cfg.aria2_connections_per_download}\n")
     out.push("split=${cfg.aria2_connections_per_download}\n")
@@ -299,7 +300,6 @@ pub fn render_aria2_config(
     out.push("auto-file-renaming=true\n")
     out.push("allow-overwrite=false\n")
     out.push("file-allocation=none\n")
-    out.push("follow-torrent=false\n")
     out.push("follow-metalink=false\n")
     out.push("seed-time=${cfg.torrent_seed_minutes}\n")
     out.push("enable-dht=true\n")
@@ -307,6 +307,7 @@ pub fn render_aria2_config(
     out.push("dht-file-path=$dht_path\n")
     out.push("max-download-result=200\n")
     out.push("console-log-level=warn\n")
+    out.push("show-console-readout=false\n")
     out.push("summary-interval=0\n")
     out
 }
@@ -327,12 +328,10 @@ priv fn sanitize_stderr_line(line: str) -> str {
 
 priv fn is_aria2_warning_line(line: str) -> bool {
     let lower: str = std.text.ascii_lower_str(line)
-    lower.contains("warn")
-        || lower.contains("error")
-        || lower.contains("unknown option")
+    lower.contains("unknown option")
         || lower.contains("unrecognized option")
-        || lower.contains("exception:")
-        || lower.contains("errorcode")
+        || lower.contains("parse error in")
+        || lower.contains("problem while processing the option")
 }
 
 pub fn aria2_stderr_warning_lines(text: str) -> Vec<str> {
@@ -346,13 +345,18 @@ pub fn aria2_stderr_warning_lines(text: str) -> Vec<str> {
     out
 }
 
-pub fn aria2_new_stderr_warnings(text: str, skip_lines: u64) -> (Vec<str>, u64) {
+pub fn aria2_new_stderr_warnings(
+    text: str,
+    skip_lines: u64,
+    flush_partial: bool,
+) -> (Vec<str>, u64) {
     let out: Vec<str> = Vec.new<str>()
     let lines: Vec<str> = text.split("\n")
-    let total: u64 = lines.len()
-    let start: u64 = if skip_lines > total { 0u64 } else { skip_lines }
+    let parts: u64 = lines.len()
+    let complete: u64 = if parts == 0u64 { 0u64 } else { parts - 1u64 }
+    let start: u64 = if skip_lines > complete { 0u64 } else { skip_lines }
     loop (i: u64 = start) {
-        if i >= total {
+        if i >= complete {
             break
         }
         let line: str = match lines.get_view(i) {
@@ -365,7 +369,23 @@ pub fn aria2_new_stderr_warnings(text: str, skip_lines: u64) -> (Vec<str>, u64) 
         }
         continue(i + 1u64)
     }
-    (out, total)
+    let next_seen: u64 = complete
+    if flush_partial && parts > complete {
+        let tail: str = match lines.get_view(complete) {
+            .Some(v) => v.to_owned(),
+            .None => "",
+        }
+        if !tail.is_empty() {
+            if complete >= start {
+                let cleaned: str = sanitize_stderr_line(tail).trim()
+                if !cleaned.is_empty() && is_aria2_warning_line(cleaned) {
+                    out.push(cleaned)
+                }
+            }
+            next_seen = parts
+        }
+    }
+    (out, next_seen)
 }
 
 priv fn parse_version_number(raw: str) -> Option<u64> {
@@ -578,6 +598,7 @@ priv fn emit_aria2_warning(line: str) needs { std.sys.Stdio } {
 priv fn scan_aria2_stderr(
     cfg: Config,
     seen_lines: u64,
+    flush_partial: bool,
 ) -> (Vec<str>, u64) needs { std.sys.Fs, std.sys.Stdio } {
     let path: str = aria2_log_path(cfg.data_dir)
     let exists: bool = std.sys.Fs.exists(path) catch {
@@ -586,17 +607,16 @@ priv fn scan_aria2_stderr(
     if !exists {
         return (Vec.new<str>(), seen_lines)
     }
-    let text: str = std.sys.Fs.read_text(path) catch {
+    let bytes: Vec<u8> = std.sys.Fs.read_os(
+        std.path.OsPath.from_str(path),
+    ) catch {
         std.sys.IoError { .. } => {
             std.sys.Stdio.eprintln("sangria: cannot read aria2 log $path")
-            ""
-        },
-        std.Malformed { .. } => {
-            std.sys.Stdio.eprintln("sangria: aria2 log is not valid UTF-8")
-            ""
+            return (Vec.new<str>(), seen_lines)
         },
     }
-    aria2_new_stderr_warnings(text, seen_lines)
+    let text: str = std.text.from_utf8_lossy(bytes.view_of())
+    aria2_new_stderr_warnings(text, seen_lines, flush_partial)
 }
 
 priv fn try_start_engine(
@@ -742,8 +762,12 @@ pub layer Supervisor.Process(
                 if st.stopped {
                     return st.info.clone()
                 }
+                let log_proc_exited: bool = match st.handle {
+                    .Some(handle) => !proc_is_alive(handle),
+                    .None => false,
+                }
                 let warnings_and_seen: (Vec<str>, u64) =
-                    scan_aria2_stderr(cfg, st.stderr_lines_seen)
+                    scan_aria2_stderr(cfg, st.stderr_lines_seen, log_proc_exited)
                 let warnings: Vec<str> = warnings_and_seen.0
                 st.stderr_lines_seen = warnings_and_seen.1
                 for warning in warnings {
