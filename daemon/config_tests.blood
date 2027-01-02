@@ -55,9 +55,11 @@ test "defaults_when_file_missing" {
         assert cfg.aria2_rpc_port == 7265u16
         assert cfg.aria2_max_concurrent_downloads == 3u64
         assert cfg.aria2_connections_per_download == 8u64
+        assert cfg.aria2_max_overall_download_limit_bps == 0u64
         assert cfg.aria2_extra_options.len() == 0u64
         assert cfg.downloads_default_dir == "/home/sam/Downloads"
         assert cfg.downloads_history_limit == 2000u64
+        assert cfg.downloads_stall_timeout_seconds == 60u64
         assert cfg.torrent_seed_minutes == 0u64
         assert cfg.push_enabled
         assert cfg.push_contact == "https://github.com/SandunRathsara/sangria"
@@ -595,6 +597,153 @@ test "unknown config opt-in warns only about names and keeps known settings" {
         assert load_config(false)?.server_port == 8081u16
         assert std.sys.Stdio.Capture.stderr_text()? == warnings
     }
+}
+
+test "aria2 max overall download limit parses strings and integers" {
+    let zero: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"0\"\n",
+        "/home/sam",
+    )?
+    assert zero.aria2_max_overall_download_limit_bps == 0u64
+    let half_mib: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"512K\"\n",
+        "/home/sam",
+    )?
+    assert half_mib.aria2_max_overall_download_limit_bps == 524_288u64
+    let lower_k: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"512k\"\n",
+        "/home/sam",
+    )?
+    assert lower_k.aria2_max_overall_download_limit_bps == 524_288u64
+    let two_mib: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"2M\"\n",
+        "/home/sam",
+    )?
+    assert two_mib.aria2_max_overall_download_limit_bps == 2_097_152u64
+    let lower_m: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"2m\"\n",
+        "/home/sam",
+    )?
+    assert lower_m.aria2_max_overall_download_limit_bps == 2_097_152u64
+    let plain: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = \"1048576\"\n",
+        "/home/sam",
+    )?
+    assert plain.aria2_max_overall_download_limit_bps == 1_048_576u64
+    let int_zero: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = 0\n",
+        "/home/sam",
+    )?
+    assert int_zero.aria2_max_overall_download_limit_bps == 0u64
+    let int_value: Config = parse_config_toml(
+        "[aria2]\nmax_overall_download_limit = 1048576\n",
+        "/home/sam",
+    )?
+    assert int_value.aria2_max_overall_download_limit_bps == 1_048_576u64
+    let defaulted: Config = parse_config_toml("", "/home/sam")?
+    assert defaulted.aria2_max_overall_download_limit_bps == 0u64
+}
+
+test "aria2 max overall download limit rejects negative invalid and overflow" {
+    let bad_strings: Vec<str> = [
+        "",
+        "K",
+        "M",
+        "abc",
+        "-1",
+        "+1",
+        "1G",
+        "1T",
+        "1.5M",
+        "1KB",
+        "512 K",
+        "18446744073709551616",
+        "18446744073709551615K",
+        "999999999999999999999999M",
+    ]
+    for value in bad_strings {
+        let msg: str = config_error_message(
+            "[aria2]\nmax_overall_download_limit = \"$value\"\n",
+            "/home/sam",
+        )
+        assert msg.contains("aria2.max_overall_download_limit")
+    }
+    let negative: str = config_error_message(
+        "[aria2]\nmax_overall_download_limit = -1\n",
+        "/home/sam",
+    )
+    assert negative.contains("aria2.max_overall_download_limit")
+    let boolean: str = config_error_message(
+        "[aria2]\nmax_overall_download_limit = true\n",
+        "/home/sam",
+    )
+    assert boolean.contains("aria2.max_overall_download_limit")
+    let float_value: str = config_error_message(
+        "[aria2]\nmax_overall_download_limit = 1.5\n",
+        "/home/sam",
+    )
+    assert float_value.contains("aria2.max_overall_download_limit")
+}
+
+test "downloads stall timeout parses zero and rejects invalid" {
+    let zero: Config = parse_config_toml(
+        "[downloads]\nstall_timeout_seconds = 0\n",
+        "/home/sam",
+    )?
+    assert zero.downloads_stall_timeout_seconds == 0u64
+    let custom: Config = parse_config_toml(
+        "[downloads]\nstall_timeout_seconds = 120\n",
+        "/home/sam",
+    )?
+    assert custom.downloads_stall_timeout_seconds == 120u64
+    let defaulted: Config = parse_config_toml("", "/home/sam")?
+    assert defaulted.downloads_stall_timeout_seconds == 60u64
+
+    let negative: str = config_error_message(
+        "[downloads]\nstall_timeout_seconds = -1\n",
+        "/home/sam",
+    )
+    assert negative.contains("downloads.stall_timeout_seconds")
+    let quoted: str = config_error_message(
+        "[downloads]\nstall_timeout_seconds = \"60\"\n",
+        "/home/sam",
+    )
+    assert quoted.contains("downloads.stall_timeout_seconds")
+    let boolean: str = config_error_message(
+        "[downloads]\nstall_timeout_seconds = true\n",
+        "/home/sam",
+    )
+    assert boolean.contains("downloads.stall_timeout_seconds")
+}
+
+test "extra options reject rate and torrent metadata managed keys" {
+    let blocked: Vec<str> = [
+        "max-overall-download-limit=1M",
+        "MAX-OVERALL-DOWNLOAD-LIMIT=1M",
+        "bt-save-metadata=false",
+        "BT-SAVE-METADATA=false",
+        "rpc-save-upload-metadata=false",
+        "bt-remove-unselected-file=true",
+    ]
+    for option in blocked {
+        let msg: str = config_error_message(
+            "[aria2]\nextra_options = [\"$option\"]\n",
+            "/home/sam",
+        )
+        assert msg.contains("aria2.extra_options[1]")
+        assert msg.contains("not allowed")
+    }
+    let rate_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"max-overall-download-limit=1M\"]\n",
+        "/home/sam",
+    )
+    assert rate_msg.contains("aria2.max_overall_download_limit")
+    assert rate_msg.contains("config.toml")
+    let bt_msg: str = config_error_message(
+        "[aria2]\nextra_options = [\"bt-save-metadata=true\"]\n",
+        "/home/sam",
+    )
+    assert bt_msg.contains("managed by Sangria")
 }
 
 test "unknown config opt-in preserves syntax type range and option validation" {

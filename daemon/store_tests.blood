@@ -515,3 +515,116 @@ test "missing required nested fields are not treated as additive changes" {
         }
     }
 }
+
+test "settings roundtrip overwrite and missing default" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        provide { Store.Files("/data", 100u64) } {
+            let initial: SettingsFile = Store.load_settings()?
+            assert initial.schema == 1u64
+            assert initial.max_overall_download_limit_bps.is_none()
+
+            let saved: SettingsFile = SettingsFile {
+                schema: 1u64,
+                max_overall_download_limit_bps: .Some(2_097_152u64),
+            }
+            Store.save_settings(saved)?
+            let loaded: SettingsFile = Store.load_settings()?
+            assert loaded == saved
+            assert std.sys.Fs.exists("/data/settings.json")?
+            assert count_tmp_entries("/data")? == 0u64
+
+            let unlimited: SettingsFile = SettingsFile {
+                schema: 1u64,
+                max_overall_download_limit_bps: .Some(0u64),
+            }
+            Store.save_settings(unlimited)?
+            let loaded_zero: SettingsFile = Store.load_settings()?
+            assert loaded_zero == unlimited
+
+            let cleared: SettingsFile = SettingsFile {
+                schema: 99u64,
+                max_overall_download_limit_bps: .None,
+            }
+            Store.save_settings(cleared)?
+            let loaded_cleared: SettingsFile = Store.load_settings()?
+            assert loaded_cleared.schema == 1u64
+            assert loaded_cleared.max_overall_download_limit_bps.is_none()
+            assert count_tmp_entries("/data")? == 0u64
+        }
+    }
+}
+
+test "settings tolerates additive unknown fields" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text(
+            "/data/settings.json",
+            "{\"schema\":1,\"max_overall_download_limit_bps\":524288,\"future\":{\"a\":true}}",
+        )?
+        provide { Store.Files("/data", 100u64) } {
+            let loaded: SettingsFile = Store.load_settings()?
+            assert loaded.max_overall_download_limit_bps == .Some(524_288u64)
+            assert count_dir_prefix("/data", "settings.json.corrupt.")? == 0u64
+        }
+    }
+}
+
+test "corrupt and higher schema settings are quarantined" {
+    let bad_contents: Vec<str> = [
+        "{not valid json",
+        "{\"schema\":2,\"max_overall_download_limit_bps\":null}",
+        "{\"schema\":1}",
+    ]
+    for content in bad_contents {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+            std.sys.Fs.make_dir_all("/data")?
+            std.sys.write_text("/data/settings.json", content)?
+            provide { Store.Files("/data", 100u64) } {
+                let loaded: SettingsFile = Store.load_settings()?
+                assert loaded.schema == 1u64
+                assert loaded.max_overall_download_limit_bps.is_none()
+                assert !std.sys.Fs.exists("/data/settings.json")?
+                assert count_dir_prefix("/data", "settings.json.corrupt.")? == 1u64
+            }
+        }
+    }
+}
+
+test "torrent save load overwrite and idempotent delete" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        provide { Store.Files("/data", 100u64) } {
+            let missing: Option<Vec<u8>> = Store.load_torrent(7u64)?
+            assert missing.is_none()
+            Store.delete_torrent(7u64)?
+
+            let first: Vec<u8> = std.bytes.of_str("d4:infod4:name4:testee")
+            Store.save_torrent(7u64, first)?
+            let loaded_first: Option<Vec<u8>> = Store.load_torrent(7u64)?
+            assert loaded_first.is_some()
+            let got_first: Vec<u8> = loaded_first ?? Vec.new<u8>()
+            assert got_first == first
+            assert std.sys.Fs.exists("/data/torrents/7.torrent")?
+            assert count_tmp_entries("/data/torrents")? == 0u64
+
+            let second: Vec<u8> = [0u8, 1u8, 2u8, 255u8]
+            Store.save_torrent(7u64, second)?
+            let loaded_second: Option<Vec<u8>> = Store.load_torrent(7u64)?
+            let got_second: Vec<u8> = loaded_second ?? Vec.new<u8>()
+            assert got_second == second
+
+            let other: Vec<u8> = std.bytes.of_str("other torrent")
+            Store.save_torrent(8u64, other)?
+            let loaded_other: Option<Vec<u8>> = Store.load_torrent(8u64)?
+            let got_other: Vec<u8> = loaded_other ?? Vec.new<u8>()
+            assert got_other == other
+            assert count_tmp_entries("/data/torrents")? == 0u64
+
+            Store.delete_torrent(7u64)?
+            assert Store.load_torrent(7u64)?.is_none()
+            assert !std.sys.Fs.exists("/data/torrents/7.torrent")?
+            Store.delete_torrent(7u64)?
+            let still_there: Option<Vec<u8>> = Store.load_torrent(8u64)?
+            assert still_there.is_some()
+        }
+    }
+}

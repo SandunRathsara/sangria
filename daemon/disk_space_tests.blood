@@ -1,0 +1,165 @@
+namespace sangria
+
+priv fn df_linux_sample() -> str {
+    "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sda1        100000000  40000000  60000000      41% /\n"
+}
+
+priv fn df_macos_sample() -> str {
+    "Filesystem   1024-blocks      Used     Avail Capacity  Mounted on\n/dev/disk3s1s1  971350180  12345678  123456789    11%    /\n"
+}
+
+priv fn df_wrapped_sample() -> str {
+    "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/mapper/very-long-volume-name\n                 50000000  10000000  40000000      20% /mnt/data\n"
+}
+
+priv fn df_mount_space_sample() -> str {
+    "Filesystem     1024-blocks      Used Available Capacity Mounted on\n/dev/sdb1         20000000   5000000  15000000      25% /mnt/My  Media\n"
+}
+
+priv layer DiskSpaceFakeProcess(stdout: str, code: u8): std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        assert cmd.program == "df"
+        assert cmd.args.len() == 2u64
+        assert cmd.args.get_cloned(0u64) == .Some("-Pk")
+        assert cmd.args.get_cloned(1u64) == .Some("/downloads")
+        let _inner: std.sys.Output = std.sys.Process.run_status(cmd)?
+        std.sys.Output {
+            status: std.sys.Exit.Code { code: code },
+            stdout: stdout.clone(),
+            stderr: "",
+        }
+    }
+    ..
+}
+
+priv layer DiskSpaceFailing: DiskSpace {
+    fn stat_dir(_dir: str) -> DiskSpaceInfo fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "df exploded")
+    }
+}
+
+test "parse Linux df -Pk output" {
+    let info: DiskSpaceInfo = parse_df_pk_output(df_linux_sample())?
+    assert info.mount_point == "/"
+    assert info.total_bytes == 100_000_000u64 * 1024u64
+    assert info.available_bytes == 60_000_000u64 * 1024u64
+}
+
+test "parse macOS df -Pk output" {
+    let info: DiskSpaceInfo = parse_df_pk_output(df_macos_sample())?
+    assert info.mount_point == "/"
+    assert info.total_bytes == std.u64.saturating_mul(971_350_180u64, 1024u64)
+    assert info.available_bytes == std.u64.saturating_mul(123_456_789u64, 1024u64)
+}
+
+test "parse wrapped filesystem name row" {
+    let info: DiskSpaceInfo = parse_df_pk_output(df_wrapped_sample())?
+    assert info.mount_point == "/mnt/data"
+    assert info.total_bytes == 50_000_000u64 * 1024u64
+    assert info.available_bytes == 40_000_000u64 * 1024u64
+}
+
+test "parse mount point containing spaces" {
+    let info: DiskSpaceInfo = parse_df_pk_output(df_mount_space_sample())?
+    assert info.mount_point == "/mnt/My  Media"
+    assert info.total_bytes == 20_000_000u64 * 1024u64
+    assert info.available_bytes == 15_000_000u64 * 1024u64
+}
+
+test "parse df rejects empty malformed and overflow output" {
+    let empty: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output("")
+    assert empty.is_err()
+    let garbage: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output("not df output\n")
+    assert garbage.is_err()
+    let header_only: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem     1024-blocks      Used Available Capacity Mounted on\n",
+    )
+    assert header_only.is_err()
+    let short_row: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 20 /\n",
+    )
+    assert short_row.is_err()
+    let non_numeric: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 abc 20 30 40% /\n",
+    )
+    assert non_numeric.is_err()
+    let negative: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 20 -30 40% /\n",
+    )
+    assert negative.is_err()
+    let bad_capacity: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 20 30 40 /\n",
+    )
+    assert bad_capacity.is_err()
+    let overflow: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 18446744073709551616 20 30 40% /\n",
+    )
+    assert overflow.is_err()
+    let pending_only: Result<DiskSpaceInfo, SangriaError> = parse_df_pk_output(
+        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/long-name\n",
+    )
+    assert pending_only.is_err()
+}
+
+test "DiskSpace.Live invokes df without a shell and parses result" {
+    provide {
+        std.sys.Process.Test,
+        DiskSpaceFakeProcess(df_wrapped_sample(), 0u8),
+        DiskSpace.Live,
+    } {
+        let info: DiskSpaceInfo = DiskSpace.stat_dir("/downloads")?
+        assert info.mount_point == "/mnt/data"
+        assert info.total_bytes == 50_000_000u64 * 1024u64
+        assert info.available_bytes == 40_000_000u64 * 1024u64
+    }
+}
+
+test "DiskSpace.Live fails on non-zero exit or malformed output" {
+    provide { std.sys.Process.Test, DiskSpace.Live } {
+        let res: Result<DiskSpaceInfo, SangriaError> = try DiskSpace.stat_dir("/downloads")
+        assert res.is_err()
+    }
+    provide {
+        std.sys.Process.Test,
+        DiskSpaceFakeProcess(df_linux_sample(), 1u8),
+        DiskSpace.Live,
+    } {
+        let res: Result<DiskSpaceInfo, SangriaError> = try DiskSpace.stat_dir("/downloads")
+        assert res.is_err()
+    }
+    provide {
+        std.sys.Process.Test,
+        DiskSpaceFakeProcess("garbage", 0u8),
+        DiskSpace.Live,
+    } {
+        let res: Result<DiskSpaceInfo, SangriaError> = try DiskSpace.stat_dir("/downloads")
+        assert res.is_err()
+    }
+}
+
+test "doctor disk_space check reports free space and failure" {
+    let cfg: Config = default_config()
+    cfg.downloads_default_dir = "/downloads"
+    let fixed: DiskSpaceInfo = DiskSpaceInfo {
+        mount_point: "/mnt/data",
+        available_bytes: 700u64 * 1024u64 * 1024u64,
+        total_bytes: 2u64 * 1024u64 * 1024u64 * 1024u64,
+    }
+    provide { DiskSpace.Fixed(fixed) } {
+        let check: DoctorCheck = doctor_check_disk_space(cfg)
+        assert check.ok
+        assert check.name == "disk_space"
+        assert check.detail == "700.0 MiB free on /mnt/data (/downloads)"
+        assert doctor_format_line(check)
+            == "OK disk_space: 700.0 MiB free on /mnt/data (/downloads)"
+    }
+    let failing_cfg: Config = default_config()
+    failing_cfg.downloads_default_dir = "/downloads"
+    provide { DiskSpaceFailing } {
+        let check: DoctorCheck = doctor_check_disk_space(failing_cfg)
+        assert !check.ok
+        assert check.name == "disk_space"
+        assert check.detail.contains("df exploded")
+        assert doctor_format_line(check).starts_with("FAIL disk_space:")
+    }
+}

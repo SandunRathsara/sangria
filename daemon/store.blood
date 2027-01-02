@@ -8,6 +8,8 @@ priv const DOWNLOADS_FILE: str = "downloads.json"
 priv const LOCATIONS_FILE: str = "locations.json"
 priv const PUSH_FILE: str = "push.json"
 priv const VAPID_FILE: str = "vapid.json"
+priv const SETTINGS_FILE: str = "settings.json"
+priv const TORRENTS_DIR: str = "torrents"
 
 @derive(Copy, std.Eq)
 priv struct FinishedEntry {
@@ -93,6 +95,10 @@ priv fn default_push() -> PushFile {
     PushFile { schema: SCHEMA_VERSION, subscriptions: Vec.new<StoredPushSubscription>() }
 }
 
+priv fn default_settings() -> SettingsFile {
+    SettingsFile { schema: SCHEMA_VERSION, max_overall_download_limit_bps: .None }
+}
+
 priv fn schema_valid(schema: u64) -> bool {
     schema >= 1u64 && schema <= SCHEMA_VERSION
 }
@@ -116,6 +122,8 @@ priv fn state_fields_valid(raw: str, filename: str) -> bool fails { std.json.Bad
         let _ = root.field("locations")?
     } else if filename == PUSH_FILE {
         let _ = root.field("subscriptions")?
+    } else if filename == SETTINGS_FILE {
+        let _ = root.field("max_overall_download_limit_bps")?
     }
     true
 }
@@ -132,24 +140,28 @@ priv fn remove_temp(path: str) needs { std.sys.Fs } {
     }
 }
 
-priv fn ensure_data_dir(data_dir: str) -> Result<(), SangriaError> needs { std.sys.Fs } {
-    let exists_res: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(data_dir);
+priv fn ensure_dir_mode(path: str, mode: u32) -> Result<(), SangriaError> needs { std.sys.Fs } {
+    let exists_res: Result<bool, std.sys.IoError> = try std.sys.Fs.exists(path);
     match exists_res {
         .Ok(true) => return .Ok(()),
         .Ok(false) => (),
-        .Err(err) => return .Err(store_error("cannot access data directory: $err")),
+        .Err(err) => return .Err(store_error("cannot access directory $path: $err")),
     }
-    let created: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(data_dir, 0o700u32);
+    let created: Result<(), std.sys.IoError> = try std.sys.Fs.create_dir_mode(path, mode);
     match created {
         .Ok(()) => .Ok(()),
         .Err(_) => {
-            let made: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(data_dir);
+            let made: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(path);
             match made {
                 .Ok(()) => .Ok(()),
-                .Err(err) => .Err(store_error("cannot create data directory: $err")),
+                .Err(err) => .Err(store_error("cannot create directory $path: $err")),
             }
         },
     }
+}
+
+priv fn ensure_data_dir(data_dir: str) -> Result<(), SangriaError> needs { std.sys.Fs } {
+    ensure_dir_mode(data_dir, 0o700u32)
 }
 
 priv fn write_atomic_state(
@@ -458,16 +470,94 @@ pub layer Store.Files(
     }
 
     fn load_settings() -> SettingsFile fails { SangriaError } {
-        SettingsFile {}
+        let path: str = std.path.join(data_dir, SETTINGS_FILE)
+        let present: bool = std.sys.Fs.exists(path) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !present {
+            return default_settings()
+        }
+        let loaded: Option<SettingsFile> = try {
+            let raw: str = std.sys.Fs.read_text(path)?
+            let decoded: SettingsFile = std.json.decode<SettingsFile>(raw)?
+            if schema_valid(decoded.schema) && state_fields_valid(raw, SETTINGS_FILE)? {
+                .Some(decoded)
+            } else {
+                .None
+            }
+        } catch {
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+            std.json.Bad { .. } => .None,
+        }
+        match loaded {
+            .Some(v) => {
+                let file: SettingsFile = SettingsFile {
+                    schema: SCHEMA_VERSION,
+                    max_overall_download_limit_bps: v.max_overall_download_limit_bps,
+                }
+                file
+            },
+            .None => {
+                quarantine_corrupt(path, SETTINGS_FILE)
+                default_settings()
+            },
+        }
     }
 
-    fn save_settings(_file: SettingsFile) fails { SangriaError } {}
-
-    fn save_torrent(_id: u64, _bytes: Vec<u8>) fails { SangriaError } {}
-
-    fn load_torrent(_id: u64) -> Option<Vec<u8>> fails { SangriaError } {
-        .None
+    fn save_settings(file: SettingsFile) fails { SangriaError } {
+        let copy: SettingsFile = SettingsFile {
+            schema: SCHEMA_VERSION,
+            max_overall_download_limit_bps: file.max_overall_download_limit_bps,
+        }
+        let encoded: str = std.json.encode(copy)
+        save_serialized(seq, data_dir, SETTINGS_FILE, encoded)?
     }
 
-    fn delete_torrent(_id: u64) fails { SangriaError } {}
+    fn save_torrent(id: u64, bytes: Vec<u8>) fails { SangriaError } {
+        let filename: str = "$id.torrent"
+        let torrents_dir: str = std.path.join(data_dir, TORRENTS_DIR)
+        let res: Result<(), SangriaError> = std.sync.Mutex.with<u64, Result<(), SangriaError>>(
+            seq,
+            |mut counter: u64| -> Result<(), SangriaError> {
+                let next: u64 = std.u64.saturating_add(counter, 1u64)
+                counter = next
+                ensure_data_dir(data_dir)?
+                ensure_dir_mode(torrents_dir, 0o700u32)?
+                let target: str = std.path.join(torrents_dir, filename)
+                let tmp: str = "$target.tmp.$next"
+                write_atomic_state(target, tmp, bytes.view_of())
+            },
+        )
+        res?
+    }
+
+    fn load_torrent(id: u64) -> Option<Vec<u8>> fails { SangriaError } {
+        let torrents_dir: str = std.path.join(data_dir, TORRENTS_DIR)
+        let path: str = std.path.join(torrents_dir, "$id.torrent")
+        let present: bool = std.sys.Fs.exists(path) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !present {
+            return .None
+        }
+        let contents: Vec<u8> = std.sys.Fs.read(path) catch {
+            std.sys.IoError { .. } => fail store_error("cannot read torrent file $path"),
+        }
+        .Some(contents)
+    }
+
+    fn delete_torrent(id: u64) fails { SangriaError } {
+        let torrents_dir: str = std.path.join(data_dir, TORRENTS_DIR)
+        let path: str = std.path.join(torrents_dir, "$id.torrent")
+        let present: bool = std.sys.Fs.exists(path) catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !present {
+            return
+        }
+        std.sys.Fs.remove(path) catch {
+            std.sys.IoError { .. } => fail store_error("cannot delete torrent file $path"),
+        }
+    }
 }

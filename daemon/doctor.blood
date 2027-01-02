@@ -308,6 +308,22 @@ priv fn doctor_check_dir(name: str, dir: str) -> DoctorCheck needs { std.sys.Fs 
     }
 }
 
+priv fn doctor_check_disk_space(cfg: Config) -> DoctorCheck needs { DiskSpace } {
+    let res: Result<DiskSpaceInfo, SangriaError> = try DiskSpace.stat_dir(cfg.downloads_default_dir)
+    match res {
+        .Ok(info) => DoctorCheck {
+            name: "disk_space",
+            ok: true,
+            detail: "${push_format_bytes(info.available_bytes)} free on ${info.mount_point} (${cfg.downloads_default_dir})",
+        },
+        .Err(err) => DoctorCheck {
+            name: "disk_space",
+            ok: false,
+            detail: "cannot determine free space on ${cfg.downloads_default_dir}: ${err.message}",
+        },
+    }
+}
+
 priv fn doctor_probe_sangria_health(port: u16) -> bool
     needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
@@ -458,6 +474,10 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
     checks.push(doctor_check_aria2_log(cfg))
     checks.push(doctor_check_dir("data_dir", cfg.data_dir))
     checks.push(doctor_check_dir("default_dir", cfg.downloads_default_dir))
+    let disk_check: DoctorCheck = provide { DiskSpace.Live } {
+        doctor_check_disk_space(cfg)
+    }
+    checks.push(disk_check)
     checks.push(doctor_check_port(cfg.server_port))
     checks.push(doctor_check_tailscale())
     checks.push(doctor_check_tailscale_serve(cfg.server_port))
