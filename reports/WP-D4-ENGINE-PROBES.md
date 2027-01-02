@@ -6,7 +6,55 @@ done
 
 ## COMMIT
 
-`44084c9ec0aee6ecaef79c0231788978cc58fbc8` (this report follows in its own commit)
+- Strike 1 fixes: `05817567013fd3dc8d1e6ad7511b2d71918f4179`
+- Original work: `44084c9ec0aee6ecaef79c0231788978cc58fbc8`
+
+Each report update follows in its own commit.
+
+## STRIKE 1 SUMMARY
+
+All findings are fixed. Each one has a regression test, and undoing the fix makes
+that test fail (21 such reversals were tried).
+
+- **B1, M1** Retry checks the saved torrent and its info-hash before it touches
+  the old job. It adds a new job only after aria2 confirms the old one is gone
+  (5 s limit, else `503` and nothing changes). If the new job then cannot be
+  created, the download becomes `failed` with `interrupted`, is saved, and sends
+  one event and one push. Recovery uses the same info-hash check.
+- **B2, N2** The file selection is applied before every unpause: start, metadata
+  arrival, Resume, Resume all and recovery. If aria2 refuses it, the job stays
+  paused, the download shows `paused`, and Resume tries again. The handoff calls
+  now run before the engine state is locked; a test layer locks that state during
+  them.
+- **B3** Any non-null `select_files` on `http` or `ftp` gives `422 bad_request`
+  and keeps the preview.
+- **B4** Settings without the key give `422 missing_parameter`. Invalid values
+  give `422 bad_request`. Only an explicit `null` resets the limit.
+- **B5, N1** One pass over the whole file rejects duplicate keys in every
+  dictionary. Byte reads use `Vec.get_cloned`.
+- **B6** Recovery clears speed and ETA of a download it gives up and sends its
+  event and push exactly once.
+- **M2** Cancel, expiry and a start in another folder also remove the real job
+  aria2 made from a magnet. The metadata job is kept until the real one is stored.
+- **M3** Only active and queued downloads reserve space.
+- **M4** Positions after a move are read back from aria2.
+- **M5** A failed limit change also puts the old limit back in aria2.
+- **M6** The `.torrent` is saved before the preview is taken. If that fails,
+  nothing starts. If aria2 refuses the job, the saved file is deleted.
+
+Existing expectations changed: the two you named (M3, B4), one space test that
+used a paused download, and recovery test data whose info-hash did not match its
+torrent.
+
+Behaviour to know about:
+
+- Resume all continues past a download it cannot resume, then returns that error.
+  Before, it stopped at the first one.
+- If aria2 creates a job but its answer is lost, the daemon does not know that
+  job. It is removed at the next recovery, but a Retry before then can start a
+  second one. Choosing the GID ourselves would close this gap.
+- Two simultaneous retries of one download: the later one removes its own job and
+  returns `409 bad_status`. This path has no test.
 
 ## FILES CHANGED
 
@@ -38,7 +86,7 @@ exited 0. The daemon part:
 ==> [check] daemon
 ok: check
 ok: 0 lint findings
-ok listed=0 picked=230 executed=192 passed=230 failed=0 skipped=0 refused=0 cached=38
+ok listed=0 picked=249 executed=210 passed=249 failed=0 skipped=0 refused=0 cached=39
 ok: built sangria.main -> sangria
 ==> [check] daemon OK
 ```
@@ -48,8 +96,8 @@ Last 30 lines:
 ```text
  Test Files  11 passed (11)
       Tests  186 passed (186)
-   Start at  09:17:39
-   Duration  7.23s (transform 5.09s, setup 0ms, collect 16.73s, tests 11.82s, environment 11.38s, prepare 1.87s)
+   Start at  09:48:05
+   Duration  7.61s (transform 5.32s, setup 0ms, collect 18.67s, tests 11.28s, environment 11.11s, prepare 2.52s)
 
 
 > sangria-web@0.3.0 build
@@ -65,7 +113,7 @@ dist/assets/jetbrains-mono-latin-wght-normal-xHmpkLLx.woff2   39.54 kB
 dist/assets/inter-latin-wght-normal-CKz6SPC4.woff2            49.24 kB
 dist/assets/index-F6ZLnk2P.css                                63.16 kB │ gzip: 10.25 kB
 dist/assets/index-B0E7mJab.js                                257.46 kB │ gzip: 81.06 kB
-✓ built in 1.83s
+✓ built in 2.21s
 build-pwa: 3 icons, BUILD_ID=721de8e09f80, 12 precache URLs (verified)
   budget: assets/index-B0E7mJab.js -> 80979 B gzip
   budget: assets/index-F6ZLnk2P.css -> 10190 B gzip
@@ -79,11 +127,18 @@ verify-mock: all checks passed
 ```
 
 Also run once, not part of the gate: the built daemon against real aria2c 1.37.0
-on private ports and folders. All 27 checks passed. They cover upload, selection
+on private ports and folders, repeated after Strike 1. All 32 checks passed. They
+cover upload, selection
 in another folder, `piece length` 0 refused, `insufficient_space` with the probe
 kept, stall and retry, queue moves over a paused item, the speed limit after
-killing aria2 and after restarting the daemon, and deletion. Magnet downloads
-were tested with `Aria2.Fake` only.
+killing aria2 and after restarting the daemon, deletion, the settings errors, and
+a refused retry that leaves the running job alone.
+
+Magnets were also run against real aria2c with a local tracker and seeder in an
+isolated network: a ready preview, start before the metadata arrived, pause and
+resume while preparing, and start in another folder. All 7 checks passed; each
+download fetched only the selected file. Refused selections, lost answers and
+cancelled magnets were tested with the fake only.
 
 ## DEVIATIONS FROM THE BRIEF
 
@@ -106,8 +161,6 @@ were tested with `Aria2.Fake` only.
 
 Behaviour to know about:
 
-- `PATCH /api/settings` with `{}` resets the limit like `null`. The model in
-  `model.blood` cannot tell the two apart.
 - `queue_position` is `null` from start or resume until the next tick.
 - Deleting with files never deletes unselected files. aria2 may leave fragments
   of them where a piece spans two files.
