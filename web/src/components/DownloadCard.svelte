@@ -343,6 +343,7 @@
   data-status={download.status}
   data-selected={selected ? 'true' : undefined}
   data-stalled={download.stalled === true ? 'true' : undefined}
+  data-has-note={view.stalledNoPeers ? 'true' : undefined}
   data-menu-open={queueMenuOpen ? 'true' : undefined}
 >
   <span class="glyph" role="img" aria-label={kindLabel}>
@@ -739,9 +740,13 @@
       margin: 0;
       width: calc(3 * var(--size-control-sm));
     }
+    .download-card[data-has-note='true'] {
+      padding-top: var(--space-2);
+      padding-bottom: var(--space-2);
+    }
     .download-card__note {
       grid-area: 2 / 2 / auto / -1;
-      padding: var(--space-2) 0 var(--space-3);
+      padding: var(--space-2) 0 0;
     }
 
     /* A failed row has a line of its own for the reason, which may wrap */

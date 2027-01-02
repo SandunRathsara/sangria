@@ -100,7 +100,7 @@
             href="/settings"
             onclick={(event) => handleInternalClick(event, '/settings')}
           >
-            {capText}
+            <span class="header-cap__text">{capText}</span>
           </a>
         {/if}
       </div>
@@ -200,13 +200,16 @@
   .header-meta {
     display: flex;
     align-items: center;
+    flex: 0 1 auto;
     gap: var(--space-2);
     min-width: 0;
+    overflow: hidden;
   }
   .header-stats {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
+    flex: none;
     color: var(--color-text-2);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
@@ -215,7 +218,10 @@
   .header-cap {
     display: inline-flex;
     align-items: center;
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     min-height: var(--size-control-sm);
     padding: 0 var(--space-2);
     border: 1px solid var(--color-border);
@@ -229,6 +235,12 @@
     transition:
       background-color var(--duration-fast) var(--ease-out),
       color var(--duration-fast) var(--ease-out);
+  }
+  .header-cap__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   @media (hover: hover) {
     .header-cap:hover {
@@ -252,6 +264,10 @@
     }
     .app-header--capped .app-header__inner {
       gap: var(--space-1);
+      padding-left: var(--space-3);
+    }
+    .app-header--capped .header-meta {
+      gap: var(--space-1);
     }
     .app-header--capped .app-header__wordmark {
       position: absolute;
@@ -272,6 +288,9 @@
       border-radius: calc(var(--radius-md) + 6px);
       background-clip: padding-box;
       margin: 0 calc(-1 * var(--space-1));
+    }
+    .app-header--capped .app-header__inner :global(.app-header__add) {
+      margin-left: 0;
     }
   }
   @media (min-width: 640px) {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Button from '../components/Button.svelte';
   import Field from '../components/Field.svelte';
   import Icon from '../components/Icon.svelte';
@@ -125,11 +125,25 @@
 
   async function saveSpeedLimit(bps: number | null): Promise<void> {
     if (speedBusy || connectionStore.isStale) return;
+    const resetFocused =
+      bps === null &&
+      typeof document !== 'undefined' &&
+      Boolean(document.activeElement?.closest('.settings-bandwidth__reset'));
     speedBusy = true;
     try {
       const updated = await api.updateSettings({ max_overall_download_limit_bps: bps });
       serverStore.replace(updated);
       toastsStore.push({ tone: 'info', title: t('settings.bandwidthSaved') });
+      if (resetFocused && typeof document !== 'undefined') {
+        await tick();
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+          const target =
+            document.querySelector<HTMLElement>('.speed-preset[aria-pressed="true"]') ??
+            document.querySelector<HTMLElement>('#settings-bandwidth-custom');
+          target?.focus();
+        }
+      }
     } catch {
       toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
     } finally {

@@ -430,11 +430,51 @@ test.describe('downloads list with mock daemon', () => {
       'aria-disabled',
       'true',
     );
-    await menu.getByRole('menuitem', { name: 'Move to top' }).click();
+    await menu.getByRole('menuitem', { name: 'Move up' }).click();
+    await expect(names).toHaveText([
+      'queued-second.iso',
+      'queued-archive.tar.xz',
+      'queued-third.iso',
+    ]);
+    const stateAfterUp = (await (await fetch(`${mock.url}/api/state`)).json()) as {
+      downloads: Array<{ name: string; status: string; queue_position: number | null }>;
+    };
+    const serverAfterUp = stateAfterUp.downloads
+      .filter((d) => d.status === 'queued')
+      .sort((a, b) => (a.queue_position ?? 0) - (b.queue_position ?? 0))
+      .map((d) => d.name);
+    expect(serverAfterUp).toEqual([
+      'queued-second.iso',
+      'queued-archive.tar.xz',
+      'queued-third.iso',
+    ]);
+
+    menu = await openMenu('queued-second.iso');
+    await menu.getByRole('menuitem', { name: 'Move down' }).click();
     await expect(names).toHaveText([
       'queued-archive.tar.xz',
       'queued-second.iso',
       'queued-third.iso',
+    ]);
+    const stateAfterDown = (await (await fetch(`${mock.url}/api/state`)).json()) as {
+      downloads: Array<{ name: string; status: string; queue_position: number | null }>;
+    };
+    const serverAfterDown = stateAfterDown.downloads
+      .filter((d) => d.status === 'queued')
+      .sort((a, b) => (a.queue_position ?? 0) - (b.queue_position ?? 0))
+      .map((d) => d.name);
+    expect(serverAfterDown).toEqual([
+      'queued-archive.tar.xz',
+      'queued-second.iso',
+      'queued-third.iso',
+    ]);
+
+    menu = await openMenu('queued-third.iso');
+    await menu.getByRole('menuitem', { name: 'Move to top' }).click();
+    await expect(names).toHaveText([
+      'queued-third.iso',
+      'queued-archive.tar.xz',
+      'queued-second.iso',
     ]);
 
     await tab(page, 'Active').click();

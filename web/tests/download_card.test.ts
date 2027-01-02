@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { tick } from 'svelte';
 import {
   act,
   cleanup,
@@ -599,6 +600,162 @@ describe('DownloadCard', () => {
     });
   });
 
+  it('does not apply queue reorder twice when SSE updates arrive before the response', async () => {
+    connectionStore.markConnected();
+    serverStore.replace(makeServerInfo());
+    const initial = [
+      makeDownload({
+        id: 60,
+        name: 'first.iso',
+        status: 'queued',
+        queue_position: 0,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+      makeDownload({
+        id: 61,
+        name: 'second.iso',
+        status: 'queued',
+        queue_position: 1,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+      makeDownload({
+        id: 62,
+        name: 'third.iso',
+        status: 'queued',
+        queue_position: 2,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+    ];
+    downloadsStore.replaceAll(initial);
+
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      if (input === '/api/downloads/62/queue' && init?.method === 'POST') {
+        // Simulate SSE events arriving before HTTP response resolves (3rd -> 2nd).
+        downloadsStore.upsert({ ...initial[0], queue_position: 0 });
+        downloadsStore.upsert({ ...initial[2], queue_position: 1 });
+        downloadsStore.upsert({ ...initial[1], queue_position: 2 });
+        return makeResponse(200, { ...initial[2], queue_position: 1 });
+      }
+      if (input === '/api/downloads/60/queue' && init?.method === 'POST') {
+        // Simulate SSE events arriving before HTTP response resolves (1st -> 2nd).
+        downloadsStore.upsert({ ...initial[2], queue_position: 0 });
+        downloadsStore.upsert({ ...initial[0], queue_position: 1 });
+        downloadsStore.upsert({ ...initial[1], queue_position: 2 });
+        return makeResponse(200, { ...initial[0], queue_position: 1 });
+      }
+      return makeResponse(404, { error: { code: 'not_found', message: 'unexpected' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const view = render(Downloads, {
+      props: {
+        filter: 'all',
+        onFilterChange: vi.fn(),
+        onOpenDetail: vi.fn(),
+        onAddClick: vi.fn(),
+      },
+    });
+
+    const thirdCard = cardByName(view.container, 'third.iso');
+    await fireEvent.click(
+      within(thirdCard).getByRole('button', { name: `${t('common.more')}: third.iso` }),
+    );
+    let menu = await screen.findByRole('menu', { name: t('common.more') });
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: t('action.moveUp') }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await tick();
+    expect(
+      [...view.container.querySelectorAll('.download-card__name')].map((el) => el.textContent),
+    ).toEqual(['first.iso', 'third.iso', 'second.iso']);
+
+    const firstCard = cardByName(view.container, 'first.iso');
+    await fireEvent.click(
+      within(firstCard).getByRole('button', { name: `${t('common.more')}: first.iso` }),
+    );
+    menu = await screen.findByRole('menu', { name: t('common.more') });
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: t('action.moveDown') }));
+
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await tick();
+    expect(
+      [...view.container.querySelectorAll('.download-card__name')].map((el) => el.textContent),
+    ).toEqual(['third.iso', 'first.iso', 'second.iso']);
+  });
+
+  it('does not steal focus if the user moves focus while reorder is in flight', async () => {
+    connectionStore.markConnected();
+    serverStore.replace(makeServerInfo());
+    const queued = [
+      makeDownload({
+        id: 70,
+        name: 'alpha.iso',
+        status: 'queued',
+        queue_position: 0,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+      makeDownload({
+        id: 71,
+        name: 'beta.iso',
+        status: 'queued',
+        queue_position: 1,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+    ];
+    downloadsStore.replaceAll(queued);
+
+    let resolveReorder!: (response: Response) => void;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveReorder = resolve;
+        }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const view = render(Downloads, {
+      props: {
+        filter: 'all',
+        onFilterChange: vi.fn(),
+        onOpenDetail: vi.fn(),
+        onAddClick: vi.fn(),
+      },
+    });
+
+    const betaCard = cardByName(view.container, 'beta.iso');
+    await fireEvent.click(
+      within(betaCard).getByRole('button', { name: `${t('common.more')}: beta.iso` }),
+    );
+    const menu = await screen.findByRole('menu', { name: t('common.more') });
+    await fireEvent.click(within(menu).getByRole('menuitem', { name: t('action.moveUp') }));
+
+    const search = screen.getByRole('searchbox', { name: t('search.label') });
+    search.focus();
+    expect(document.activeElement).toBe(search);
+
+    resolveReorder(makeResponse(200, { ...queued[1], queue_position: 0 }));
+    await waitFor(() =>
+      expect(downloadsStore.items.find((item) => item.id === 71)?.queue_position).toBe(0),
+    );
+    await tick();
+    expect(document.activeElement).toBe(search);
+  });
+
   it('keeps full queue bounds while a search filters the queued rows', async () => {
     connectionStore.markConnected();
     serverStore.replace(makeServerInfo());
@@ -1087,7 +1244,9 @@ describe('motion and CSP source constraints', () => {
     expect(card).toContain('width: calc(3 * var(--size-control-sm))');
     expect(card).not.toContain("data-status='queued'] > .download-card__actions");
     expect(card).not.toContain("data-stalled='true'] > .download-card__actions");
-    expect(card).toContain('padding: var(--space-2) 0 var(--space-3)');
+    expect(card).toContain(".download-card[data-has-note='true']");
+    expect(card).toContain('padding-top: var(--space-2)');
+    expect(card).toContain('padding-bottom: var(--space-2)');
   });
 
   it('keeps the bar flat: no gradient, shadow or glow', () => {

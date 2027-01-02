@@ -701,14 +701,43 @@ describe('Settings', () => {
         default_download_limit_bps: 1048576,
       });
     });
-    render(Settings);
+    const { container } = render(Settings);
     const label = t('settings.bandwidthReset', { speed: formatSpeed(1048576) });
-    await fireEvent.click(screen.getByRole('button', { name: label }));
+    const resetButton = screen.getByRole('button', { name: label });
+    resetButton.focus();
+    await fireEvent.click(resetButton);
     await waitFor(() =>
       expect(updateSettings).toHaveBeenCalledWith({ max_overall_download_limit_bps: null }),
     );
     await waitFor(() => expect(screen.queryByRole('button', { name: label })).toBeNull());
     expect(serverStore.max_overall_download_limit_bps).toBe(1048576);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(container.querySelector('[data-bps="1048576"]')),
+    );
+
+    await resetView();
+    const customDefault = Math.round(3.5 * 1048576);
+    serverStore.replace(
+      makeServerInfo({
+        max_overall_download_limit_bps: 2 * 1048576,
+        default_download_limit_bps: customDefault,
+      }),
+    );
+    updateSettings.mockImplementation(async () =>
+      makeServerInfo({
+        max_overall_download_limit_bps: customDefault,
+        default_download_limit_bps: customDefault,
+      }),
+    );
+    render(Settings);
+    const customLabel = t('settings.bandwidthReset', { speed: formatSpeed(customDefault) });
+    const customReset = screen.getByRole('button', { name: customLabel });
+    customReset.focus();
+    await fireEvent.click(customReset);
+    await waitFor(() => expect(screen.queryByRole('button', { name: customLabel })).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByLabelText(t('settings.bandwidthCustom'))),
+    );
   });
 
   it('speed_limits_reset_hidden_without_config_default_or_when_equal', async () => {

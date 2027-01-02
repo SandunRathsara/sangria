@@ -368,15 +368,14 @@
       const updated = await reorderQueue(id, action);
       const current = sortQueued(downloadsStore.items.filter((item) => item.status === 'queued'));
       const fromIndex = current.findIndex((item) => item.id === id);
-      if (fromIndex < 0) {
+      if (
+        fromIndex < 0 ||
+        updated.queue_position === null ||
+        updated.queue_position === undefined
+      ) {
         downloadsStore.upsert(updated);
       } else {
-        let targetIndex = fromIndex;
-        if (action === 'top') targetIndex = 0;
-        else if (action === 'up') targetIndex = Math.max(0, fromIndex - 1);
-        else if (action === 'down') {
-          targetIndex = Math.min(current.length - 1, fromIndex + 1);
-        }
+        const targetIndex = Math.max(0, Math.min(current.length - 1, updated.queue_position));
         const reordered = [...current];
         const [moved] = reordered.splice(fromIndex, 1);
         if (moved) reordered.splice(targetIndex, 0, moved);
@@ -391,10 +390,18 @@
       await tick();
       if (typeof document !== 'undefined') {
         const row = document.querySelector<HTMLElement>(`.download-card[data-download-id="${id}"]`);
-        const target =
-          row?.querySelector<HTMLElement>('.download-card__queue-menu button') ??
-          row?.querySelector<HTMLElement>('a.download-card__link');
-        target?.focus();
+        const active = document.activeElement;
+        const canRestoreFocus =
+          active === null ||
+          active === document.body ||
+          active === document.documentElement ||
+          Boolean(row?.contains(active));
+        if (canRestoreFocus) {
+          const target =
+            row?.querySelector<HTMLElement>('.download-card__queue-menu button') ??
+            row?.querySelector<HTMLElement>('a.download-card__link');
+          target?.focus();
+        }
       }
     } catch (error) {
       reportActionError(error);

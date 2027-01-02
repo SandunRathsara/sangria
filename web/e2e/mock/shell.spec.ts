@@ -287,6 +287,8 @@ test.describe('app shell with mock daemon', () => {
   }) => {
     const cases = [
       { width: 320, height: 700, mobile: true, cap: 524288 },
+      { width: 320, height: 700, mobile: true, cap: 26214400 },
+      { width: 320, height: 700, mobile: true, cap: 104857600 },
       { width: 360, height: 800, mobile: false, cap: 10485760 },
       { width: 390, height: 844, mobile: true, cap: 10485760 },
     ];
@@ -310,6 +312,8 @@ test.describe('app shell with mock daemon', () => {
       const cap = page.locator('.header-cap');
       await expect(cap).toBeVisible();
       await expect(cap).toContainText(/Cap /);
+      const add = page.locator('.app-header__add');
+      await expect(add).toBeVisible();
       const settings = page.getByRole('link', { name: 'Settings' });
       await expect(settings).toBeVisible();
       const metrics = await page.evaluate(() => ({
@@ -326,10 +330,14 @@ test.describe('app shell with mock daemon', () => {
         item.width,
       );
       if (item.mobile) expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
+      const addBox = await add.boundingBox();
+      expect(addBox).not.toBeNull();
       const capBox = await cap.boundingBox();
       expect(capBox).not.toBeNull();
       expect(capBox!.x, `${item.width}px`).toBeGreaterThanOrEqual(0);
-      expect(capBox!.x + capBox!.width, `${item.width}px`).toBeLessThanOrEqual(item.width);
+      expect(capBox!.x + capBox!.width, `${item.width}px ${item.cap}`).toBeLessThanOrEqual(
+        addBox!.x + 0.5,
+      );
       if (item.mobile)
         expect(capBox!.height, `${item.width}px cap target`).toBeGreaterThanOrEqual(44);
       expect(errors, `${item.width}px`).toEqual([]);
