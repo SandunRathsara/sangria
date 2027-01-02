@@ -3,13 +3,18 @@
 </script>
 
 <script lang="ts">
-  import type { RejectedLink } from '../lib/api/types';
+  import { ApiError, createTorrentProbe } from '../lib/api/client';
+  import type { Probe, RejectedLink } from '../lib/api/types';
   import { readClipboardRaw } from '../lib/clipboard';
   import { parseLinkBatch } from '../lib/links';
   import { t } from '../lib/strings';
+  import { probesStore } from '../lib/stores/probes.svelte';
+  import { toastsStore } from '../lib/stores/toasts.svelte';
   import Button from './Button.svelte';
   import Icon from './Icon.svelte';
   import InvalidLineList from './InvalidLineList.svelte';
+
+  const MAX_TORRENT_BYTES = 4 * 1024 * 1024;
 
   interface Props {
     value: string;
@@ -22,6 +27,7 @@
     onClearBadge?: () => void;
     onPasteClick?: () => Promise<void> | void;
     onSubmit?: () => void;
+    onTorrentProbes?: (probes: Probe[]) => void;
   }
 
   let {
@@ -35,6 +41,7 @@
     onClearBadge,
     onPasteClick,
     onSubmit,
+    onTorrentProbes,
   }: Props = $props();
 
   const instanceId = ++linkInputId;
@@ -50,6 +57,11 @@
   }
 
   let textareaEl = $state<HTMLTextAreaElement | undefined>();
+  let fileInputEl = $state<HTMLInputElement | undefined>();
+  let uploading = $state(false);
+  let torrentErrors = $state<string[]>([]);
+  let dragActive = $state(false);
+  let dragDepth = 0;
   let validation = $state<ValidationState>({
     valid: 0,
     rejected: [],
@@ -159,9 +171,126 @@
       onSubmit?.();
     }
   }
+
+  async function readFileBytes(file: File): Promise<Uint8Array> {
+    if (typeof file.arrayBuffer === 'function') {
+      const buffer = await file.arrayBuffer();
+      return new Uint8Array(buffer);
+    }
+    return await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (reader.result instanceof ArrayBuffer) resolve(new Uint8Array(reader.result));
+        else reject(new Error('Could not read file'));
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('Could not read file'));
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  async function readFileBase64(file: File): Promise<string> {
+    const bytes = await readFileBytes(file);
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      const chunk = bytes.subarray(offset, Math.min(bytes.length, offset + chunkSize));
+      binary += String.fromCharCode(...chunk);
+    }
+    return btoa(binary);
+  }
+
+  async function processTorrentFiles(files: File[]): Promise<void> {
+    if (disabled || uploading || files.length === 0) return;
+    uploading = true;
+    torrentErrors = [];
+    const probes: Probe[] = [];
+    const errors: string[] = [];
+    try {
+      for (const file of files) {
+        if (file.size > MAX_TORRENT_BYTES) {
+          errors.push(t('add.torrentTooLarge', { name: file.name }));
+          continue;
+        }
+        try {
+          const torrent_base64 = await readFileBase64(file);
+          const probe = await createTorrentProbe({ filename: file.name, torrent_base64 });
+          probesStore.upsert(probe);
+          probes.push(probe);
+        } catch (error) {
+          if (error instanceof ApiError && error.code === 'bad_torrent') {
+            errors.push(t('add.torrentInvalid', { name: file.name }));
+          } else if (error instanceof ApiError && error.code === 'body_too_large') {
+            errors.push(t('add.torrentTooLarge', { name: file.name }));
+          } else {
+            toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+          }
+        }
+      }
+    } finally {
+      uploading = false;
+      torrentErrors = errors;
+    }
+    if (probes.length > 0) onTorrentProbes?.(probes);
+  }
+
+  async function handleFileInput(
+    event: Event & { currentTarget: HTMLInputElement },
+  ): Promise<void> {
+    const input = event.currentTarget;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    await processTorrentFiles(files);
+  }
+
+  function hasDraggedFiles(event: DragEvent): boolean {
+    const transfer = event.dataTransfer;
+    if (!transfer) return false;
+    if ((transfer.files?.length ?? 0) > 0) return true;
+    const types = transfer.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  function handleDragEnter(event: DragEvent): void {
+    if (disabled || uploading || !hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepth += 1;
+    dragActive = true;
+  }
+
+  function handleDragOver(event: DragEvent): void {
+    if (disabled || uploading || !hasDraggedFiles(event)) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    dragActive = true;
+  }
+
+  function handleDragLeave(event: DragEvent): void {
+    if (!hasDraggedFiles(event)) return;
+    if (dragDepth > 0) dragDepth -= 1;
+    if (dragDepth === 0) dragActive = false;
+  }
+
+  async function handleDrop(event: DragEvent): Promise<void> {
+    if (!hasDraggedFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    dragActive = false;
+    if (disabled || uploading) return;
+    const files = Array.from(event.dataTransfer?.files ?? []);
+    await processTorrentFiles(files);
+  }
 </script>
 
-<div class="link-input">
+<div
+  class="link-input"
+  role="group"
+  data-dragging={dragActive ? 'true' : undefined}
+  ondragenter={handleDragEnter}
+  ondragover={handleDragOver}
+  ondragleave={handleDragLeave}
+  ondrop={(event) => void handleDrop(event)}
+>
   <div class="link-input__top">
     <label class="field__label" for={inputId}>{t('add.linkLabel')}</label>
     <div class="link-input__top-actions">
@@ -198,6 +327,36 @@
     onkeydown={handleKeydown}
   ></textarea>
   <p class="field__hint" id={hintId}>{t('add.linkHint')}</p>
+  <div class="link-input__drop" data-dragging={dragActive ? 'true' : undefined}>
+    <input
+      bind:this={fileInputEl}
+      class="visually-hidden"
+      type="file"
+      accept=".torrent,application/x-bittorrent"
+      multiple
+      tabindex="-1"
+      aria-hidden="true"
+      disabled={disabled || uploading}
+      onchange={handleFileInput}
+    />
+    <Button
+      variant="secondary"
+      icon="plus"
+      disabled={disabled || uploading}
+      busy={uploading}
+      onclick={() => fileInputEl?.click()}
+    >
+      {t('add.uploadTorrent')}
+    </Button>
+    <span class="link-input__drop-hint">{t('add.dropHint')}</span>
+  </div>
+  {#if torrentErrors.length > 0}
+    <ul class="link-input__torrent-errors" role="alert">
+      {#each torrentErrors as message, index (index)}
+        <li class="field__error"><Icon name="error" />{message}</li>
+      {/each}
+    </ul>
+  {/if}
   {#if hasTooMany}
     <p class="field__error" id={errorId} role="alert">
       <Icon name="error" />
@@ -276,6 +435,33 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     color: var(--color-text-2);
+  }
+  .link-input__drop {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding: var(--space-2);
+    border: 1px dashed var(--color-border);
+    border-radius: var(--radius-md);
+    transition:
+      background-color var(--duration-fast) var(--ease-out),
+      border-color var(--duration-fast) var(--ease-out);
+  }
+  .link-input[data-dragging='true'] .link-input__drop {
+    background: var(--color-surface-2);
+    border-color: var(--color-text-2);
+  }
+  .link-input__drop-hint {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-text-2);
+  }
+  .link-input__torrent-errors {
+    display: grid;
+    gap: var(--space-1);
+    margin-top: var(--space-2);
   }
   .field__error {
     display: flex;

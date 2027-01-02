@@ -17,6 +17,8 @@ interface StartDownloadBody {
   location_id: number | null;
   dir: string | null;
   name: string | null;
+  select_files?: number[] | null;
+  ignore_space_check?: boolean;
 }
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -509,5 +511,76 @@ test.describe('previews and location chips with mock daemon', () => {
     await expect(page.locator('.download-card').filter({ hasText: 'one.zip' })).toBeVisible();
     await expect(page.locator('.download-card').filter({ hasText: 'two.zip' })).toBeVisible();
     expect(errors).toEqual([]);
+  });
+  test('insufficient_space_preflight_and_start_anyway', async ({ page }) => {
+    const errors = collectErrors(page);
+    await silenceClipboard(page);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const downloadRequests: StartDownloadBody[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/downloads')) {
+        downloadRequests.push(request.postDataJSON() as StartDownloadBody);
+      }
+    });
+
+    await page.goto(`${baseUrl}/?add=1`);
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Links').fill('https://nospace.test/big.iso');
+    await dialog.getByRole('button', { name: 'Show preview' }).click();
+
+    const card = dialog.locator('.preview-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).not.toHaveAttribute('aria-busy', 'true', { timeout: 4000 });
+    await expect(card).toContainText('big.iso');
+    await card.getByRole('button', { name: 'Start download' }).click();
+
+    const notice = card.locator('.notice[data-tone="danger"]');
+    await expect(notice).toContainText(/Needs 5\.0.GiB, but only 1\.0.GiB is free on this drive\./);
+    await expect(notice.getByRole('button', { name: 'Pick another location' })).toBeVisible();
+    const startAnyway = notice.getByRole('button', { name: 'Start anyway' });
+    await expect(startAnyway).toBeVisible();
+    await expect(dialog).toBeVisible();
+    await expect(card).toBeVisible();
+
+    await notice.getByRole('button', { name: 'Pick another location' }).click();
+    await expect(card.getByRole('radio', { name: 'Downloads' })).toBeFocused();
+    await expect(card).toBeVisible();
+
+    await startAnyway.click();
+    await expect(page.locator('.dialog-layer')).toHaveCount(0);
+    await expect.poll(() => downloadRequests.length).toBe(2);
+    expect(downloadRequests[0]?.ignore_space_check).toBeUndefined();
+    expect(downloadRequests[1]?.ignore_space_check).toBe(true);
+    await expect(page.locator('.download-card').filter({ hasText: 'big.iso' })).toBeVisible();
+    expect(errors.filter((message) => !message.includes('status of 422'))).toEqual([]);
+  });
+
+  test('batch_start_all_keeps_only_insufficient_space_preview_open', async ({ page }) => {
+    const errors = collectErrors(page);
+    await silenceClipboard(page);
+    await page.setViewportSize({ width: 900, height: 1000 });
+
+    await page.goto(`${baseUrl}/?add=1`);
+    const dialog = page.getByRole('dialog');
+    await dialog
+      .getByLabel('Links')
+      .fill('https://example.com/ok.zip\nhttps://nospace.test/big.iso');
+    await dialog.getByRole('button', { name: 'Show preview' }).click();
+    await expect(dialog.locator('.preview-card')).toHaveCount(2);
+    const nospaceCard = dialog.locator('.preview-card').filter({ hasText: 'big.iso' });
+    await expect(nospaceCard).not.toHaveAttribute('aria-busy', 'true', { timeout: 4000 });
+    const okCard = dialog.locator('.preview-card').filter({ hasText: 'ok.zip' });
+    await expect(okCard).toHaveAttribute('data-state', 'ready', { timeout: 4000 });
+
+    await dialog.getByRole('button', { name: 'Start all' }).click();
+    await expect(dialog.locator('.preview-card')).toHaveCount(1);
+    await expect(nospaceCard).toBeVisible();
+    await expect(page.locator('.download-card').filter({ hasText: 'ok.zip' })).toBeVisible();
+    const notice = nospaceCard.locator('.notice[data-tone="danger"]');
+    await expect(notice).toContainText(/Needs 5\.0.GiB, but only 1\.0.GiB is free on this drive\./);
+    await notice.getByRole('button', { name: 'Start anyway' }).click();
+    await expect(page.locator('.dialog-layer')).toHaveCount(0);
+    await expect(page.locator('.download-card').filter({ hasText: 'big.iso' })).toBeVisible();
+    expect(errors.filter((message) => !message.includes('status of 422'))).toEqual([]);
   });
 });

@@ -12,22 +12,32 @@ import {
   within,
 } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AddDialog from '../src/components/AddDialog.svelte';
 import Button from '../src/components/Button.svelte';
 import Checkbox from '../src/components/Checkbox.svelte';
 import ConfirmDialog from '../src/components/ConfirmDialog.svelte';
 import Dialog from '../src/components/Dialog.svelte';
 import EmptyState from '../src/components/EmptyState.svelte';
 import Field from '../src/components/Field.svelte';
+import FileList from '../src/components/FileList.svelte';
 import Icon from '../src/components/Icon.svelte';
 import IconButton from '../src/components/IconButton.svelte';
 import Input from '../src/components/Input.svelte';
+import LinkInput from '../src/components/LinkInput.svelte';
 import Menu, { type MenuItem } from '../src/components/Menu.svelte';
 import Notice from '../src/components/Notice.svelte';
+import PreviewCard from '../src/components/PreviewCard.svelte';
 import Segmented from '../src/components/Segmented.svelte';
 import Switch from '../src/components/Switch.svelte';
 import Toast from '../src/components/Toast.svelte';
 import ToastRegion from '../src/components/ToastRegion.svelte';
+import type { Download, DownloadFile, Location, Probe, ProbeFile } from '../src/lib/api/types';
+import { formatBytes } from '../src/lib/format';
 import { t } from '../src/lib/strings';
+import { downloadsStore } from '../src/lib/stores/downloads.svelte';
+import { locationsStore } from '../src/lib/stores/locations.svelte';
+import { probesStore } from '../src/lib/stores/probes.svelte';
+import { toastsStore } from '../src/lib/stores/toasts.svelte';
 import DevComponents from '../src/routes/DevComponents.svelte';
 
 // Vitest resolves `svelte` to the server build under Node conditions. Use the
@@ -517,6 +527,581 @@ describe('DevComponents gallery', () => {
     expect(document.querySelector('.toast-region')).toBeTruthy();
     await fireEvent.click(screen.getByRole('button', { name: 'Open dialog' }));
     expect(await screen.findByRole('dialog', { name: t('add.title') })).toBeTruthy();
+  });
+});
+
+const MiB = 1024 * 1024;
+const GiB = 1024 * 1024 * 1024;
+
+const PREVIEW_LOCATIONS: Location[] = [
+  {
+    id: 1,
+    name: 'Downloads',
+    path: '/home/sam/Downloads',
+    icon: 'download',
+    is_default: true,
+    position: 0,
+    available: true,
+  },
+  {
+    id: 2,
+    name: 'Movies',
+    path: '/mnt/media/Movies',
+    icon: 'film',
+    is_default: false,
+    position: 1,
+    available: true,
+  },
+];
+
+function jsonResponse(status: number, body: unknown): Response {
+  const text = JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: '',
+    text: async () => text,
+  } as unknown as Response;
+}
+
+function makePreviewFiles(count: number): ProbeFile[] {
+  return Array.from({ length: count }, (_, index) => ({
+    index: index + 1,
+    path: `Bundle/file-${String(index + 1).padStart(4, '0')}.bin`,
+    total_bytes: MiB,
+  }));
+}
+
+function makePreviewProbe(overrides: Partial<Probe> = {}): Probe {
+  const files = overrides.files ?? makePreviewFiles(3);
+  const total = files.reduce((sum, file) => sum + file.total_bytes, 0);
+  return {
+    id: 70,
+    status: 'ready',
+    kind: 'torrent',
+    source: 'bundle.torrent',
+    host: null,
+    name: 'Bundle',
+    total_bytes: total,
+    file_count: files.length,
+    files,
+    peers: null,
+    started_at_ms: 1_700_000_000_000,
+    error: null,
+    duplicate_of: null,
+    ...overrides,
+  };
+}
+
+function makeDownload(overrides: Partial<Download> = {}): Download {
+  return {
+    id: 91,
+    kind: 'http',
+    source: 'https://nospace.test/big.iso',
+    name: 'big.iso',
+    dir: '/home/sam/Downloads',
+    path: '/home/sam/Downloads/big.iso',
+    location_id: 1,
+    location_name: 'Downloads',
+    status: 'downloading',
+    total_bytes: 500 * MiB,
+    completed_bytes: 0,
+    speed_bps: 0,
+    eta_seconds: null,
+    connections: 0,
+    seeders: null,
+    file_count: 1,
+    error: null,
+    added_at_ms: 1_700_000_000_000,
+    started_at_ms: 1_700_000_001_000,
+    finished_at_ms: null,
+    ...overrides,
+  };
+}
+
+interface PreviewOverrides {
+  batchMode?: boolean;
+  selection?: { kind: 'location'; locationId: number } | { kind: 'dir'; dir: string } | null;
+  starting?: boolean;
+  startError?: {
+    code: string;
+    message: string;
+    neededBytes?: number;
+    availableBytes?: number;
+  } | null;
+}
+
+function renderPreview(probe: Probe, overrides: PreviewOverrides = {}) {
+  const onStart = vi.fn();
+  const onSelectLocation = vi.fn();
+  const onOpenOther = vi.fn();
+  const onRetry = vi.fn();
+  const onCancel = vi.fn();
+  const onSelectionChange = vi.fn();
+  const utils = render(PreviewCard, {
+    props: {
+      probe,
+      batchMode: overrides.batchMode ?? false,
+      locations: PREVIEW_LOCATIONS,
+      selection: overrides.selection ?? { kind: 'location', locationId: 1 },
+      starting: overrides.starting ?? false,
+      startError: overrides.startError ?? null,
+      onSelectLocation,
+      onOpenOther,
+      onStart,
+      onSelectionChange,
+      onRetry,
+      onCancel,
+    },
+  });
+  return {
+    ...utils,
+    onStart,
+    onSelectLocation,
+    onOpenOther,
+    onRetry,
+    onCancel,
+    onSelectionChange,
+  };
+}
+
+function setInputFiles(input: HTMLInputElement, files: File[]): void {
+  Object.defineProperty(input, 'files', { value: files, configurable: true });
+}
+
+describe('FileList skipped files', () => {
+  it('renders skipped rows dimmed with a Skipped badge and no progress bar', () => {
+    const files: DownloadFile[] = [
+      {
+        index: 1,
+        path: 'Bundle/skip.bin',
+        total_bytes: 2 * MiB,
+        completed_bytes: 2 * MiB,
+        selected: false,
+      },
+      {
+        index: 2,
+        path: 'Bundle/keep.bin',
+        total_bytes: 2 * MiB,
+        completed_bytes: 2 * MiB,
+        selected: true,
+      },
+      {
+        index: 3,
+        path: 'Bundle/plain.bin',
+        total_bytes: 2 * MiB,
+        completed_bytes: MiB,
+      },
+    ];
+    const { container } = render(FileList, {
+      props: { files, downloadStatus: 'downloading' },
+    });
+    const items = container.querySelectorAll('.file-list__item');
+    expect(items).toHaveLength(3);
+    expect(items[0]?.getAttribute('data-skipped')).toBe('true');
+    expect(items[0]?.textContent).toContain(t('detail.fileSkipped'));
+    expect(items[0]?.querySelector('.progress')).toBeNull();
+    expect(items[0]?.querySelector('.file-list__percent')).toBeNull();
+    expect(items[0]?.querySelector('.badge')).toBeTruthy();
+    expect(items[1]?.getAttribute('data-skipped')).toBeNull();
+    expect(items[1]?.querySelector('.progress')?.getAttribute('data-state')).toBe('completed');
+    expect(items[1]?.textContent).toContain(t('detail.fileDone'));
+    expect(items[1]?.textContent).not.toContain(t('detail.fileSkipped'));
+    expect(items[2]?.getAttribute('data-skipped')).toBeNull();
+    expect(items[2]?.querySelector('.progress')?.getAttribute('data-state')).toBe('downloading');
+    expect(items[2]?.textContent).not.toContain(t('detail.fileSkipped'));
+  });
+});
+
+describe('PreviewCard selective files and space recovery', () => {
+  beforeEach(() => {
+    probesStore.reset();
+    locationsStore.reset();
+    downloadsStore.reset();
+    toastsStore.clear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(['torrent', 'magnet'] as const)(
+    'renders selectable checkboxes and selection controls for ready %s probes',
+    async (kind) => {
+      const probe = makePreviewProbe({
+        kind,
+        host: kind === 'magnet' ? null : null,
+        peers: kind === 'magnet' ? 14 : null,
+      });
+      const { onStart, onSelectionChange } = renderPreview(probe);
+      expect(screen.getByText(t(`kind.${kind}`))).toBeTruthy();
+      const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+      expect(boxes).toHaveLength(3);
+      expect(boxes.every((box) => box.checked)).toBe(true);
+      expect(screen.getByRole('article').textContent).toContain(
+        t('preview.selectedCount', {
+          selected: 3,
+          total: 3,
+          size: formatBytes(3 * MiB),
+        }),
+      );
+      expect(screen.getByText(t('preview.pieceBoundaryNote'))).toBeTruthy();
+
+      await fireEvent.click(screen.getByRole('button', { name: t('preview.selectNone') }));
+      expect(boxes.every((box) => !box.checked)).toBe(true);
+      expect(screen.getByText(t('preview.selectAtLeastOne'))).toBeTruthy();
+      const start = screen.getByRole('button', { name: t('add.start') }) as HTMLButtonElement;
+      expect(start.disabled).toBe(true);
+      expect(onSelectionChange).toHaveBeenLastCalledWith([]);
+
+      await fireEvent.click(screen.getByRole('button', { name: t('preview.selectAll') }));
+      expect(boxes.every((box) => box.checked)).toBe(true);
+      expect(screen.queryByText(t('preview.selectAtLeastOne'))).toBeNull();
+      expect(start.disabled).toBe(false);
+      expect(onSelectionChange).toHaveBeenLastCalledWith(null);
+
+      await fireEvent.click(start);
+      expect(onStart).toHaveBeenLastCalledWith(null, null, false);
+    },
+  );
+
+  it('passes only selected 1-based file indexes and supports shift-click ranges', async () => {
+    const probe = makePreviewProbe();
+    const first = renderPreview(probe);
+    const boxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    await fireEvent.click(boxes[1]);
+    expect(boxes.map((box) => box.checked)).toEqual([true, false, true]);
+    await fireEvent.click(screen.getByRole('button', { name: t('add.start') }));
+    expect(first.onStart).toHaveBeenLastCalledWith(null, [1, 3], false);
+    first.unmount();
+
+    const second = renderPreview(makePreviewProbe({ id: 71 }));
+    const rangeBoxes = screen.getAllByRole('checkbox') as HTMLInputElement[];
+    await fireEvent.click(screen.getByRole('button', { name: t('preview.selectNone') }));
+    await fireEvent.click(rangeBoxes[0]);
+    await fireEvent.click(rangeBoxes[2], { shiftKey: true });
+    expect(rangeBoxes.map((box) => box.checked)).toEqual([true, true, true]);
+    await fireEvent.click(screen.getByRole('button', { name: t('preview.selectAll') }));
+    await fireEvent.click(rangeBoxes[1]);
+    await fireEvent.click(rangeBoxes[0], { shiftKey: true });
+    expect(rangeBoxes.map((box) => box.checked)).toEqual([false, false, true]);
+    expect(second.onSelectionChange).toHaveBeenLastCalledWith([3]);
+  });
+
+  it('shows the filter input only above eight files and filters visible rows', async () => {
+    const eight = renderPreview(makePreviewProbe({ files: makePreviewFiles(8), file_count: 8 }));
+    expect(screen.queryByLabelText(t('preview.filterFiles'))).toBeNull();
+    eight.unmount();
+
+    renderPreview(makePreviewProbe({ id: 72, files: makePreviewFiles(9), file_count: 9 }));
+    const filter = screen.getByLabelText(t('preview.filterFiles')) as HTMLInputElement;
+    expect(filter.getAttribute('placeholder')).toBe(t('preview.filterFiles'));
+    expect(screen.getAllByRole('checkbox')).toHaveLength(9);
+    await fireEvent.input(filter, { target: { value: 'file-0009' } });
+    const boxes = screen.getAllByRole('checkbox');
+    expect(boxes).toHaveLength(1);
+    expect(screen.getByRole('checkbox', { name: /file-0009\.bin/ })).toBeTruthy();
+  });
+
+  it('renders the too-many-files note and omits select_files above 1000 files', async () => {
+    const probe = makePreviewProbe({
+      files: makePreviewFiles(10),
+      file_count: 1500,
+      total_bytes: 1500 * MiB,
+    });
+    const { onStart } = renderPreview(probe);
+    expect(screen.getByText(t('preview.tooManyFilesNote', { count: 1500 }))).toBeTruthy();
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    await fireEvent.click(screen.getByRole('button', { name: t('add.start') }));
+    expect(onStart).toHaveBeenLastCalledWith(null, null, false);
+  });
+
+  it('handles insufficient_space with Pick another location and Start anyway', async () => {
+    const message = t('startError.insufficient_space', {
+      needed: formatBytes(5 * GiB),
+      available: formatBytes(GiB),
+    });
+    const { onStart } = renderPreview(makePreviewProbe(), {
+      startError: {
+        code: 'insufficient_space',
+        message,
+        neededBytes: 5 * GiB,
+        availableBytes: GiB,
+      },
+    });
+    expect(screen.getByRole('article').textContent).toContain(message);
+    const boxes = screen.getAllByRole('checkbox');
+    await fireEvent.click(boxes[1]);
+    const startAnyway = screen.getByRole('button', { name: t('preview.startAnyway') });
+    await fireEvent.click(startAnyway);
+    expect(onStart).toHaveBeenLastCalledWith(null, [1, 3], true);
+
+    await fireEvent.click(screen.getByRole('button', { name: t('startError.pickAnother') }));
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Downloads' }));
+  });
+
+  it('expands compact batch location chips from Pick another location', async () => {
+    renderPreview(makePreviewProbe(), {
+      batchMode: true,
+      startError: {
+        code: 'insufficient_space',
+        message: t('startError.insufficient_space', {
+          needed: formatBytes(5 * GiB),
+          available: formatBytes(GiB),
+        }),
+      },
+    });
+    expect(screen.queryByRole('radio', { name: 'Movies' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: t('startError.pickAnother') }));
+    await waitFor(() => {
+      expect(screen.getByRole('radio', { name: 'Movies' })).toBeTruthy();
+    });
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Downloads' }));
+  });
+});
+
+describe('AddDialog and LinkInput torrent upload', () => {
+  beforeEach(() => {
+    probesStore.reset();
+    locationsStore.reset();
+    downloadsStore.reset();
+    toastsStore.clear();
+    locationsStore.replaceAll(PREVIEW_LOCATIONS);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    probesStore.reset();
+    locationsStore.reset();
+    downloadsStore.reset();
+    toastsStore.clear();
+  });
+
+  it('uploads a .torrent file via the picker, calls createTorrentProbe and upserts the probe', async () => {
+    const probe = makePreviewProbe({ id: 77 });
+    const fetchMock = vi.fn(async () => jsonResponse(200, probe));
+    vi.stubGlobal('fetch', fetchMock);
+    const onTorrentProbes = vi.fn();
+    const { container } = render(LinkInput, {
+      props: { value: '', onValueChange: vi.fn(), onTorrentProbes },
+    });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.accept).toBe('.torrent,application/x-bittorrent');
+    expect(input.multiple).toBe(true);
+    expect(screen.getByRole('button', { name: t('add.uploadTorrent') })).toBeTruthy();
+    expect(container.textContent).toContain(t('add.dropHint'));
+
+    const bytes = new Uint8Array([100, 52, 58, 105, 110, 102, 111, 101]);
+    const file = new File([bytes], 'bundle.torrent', { type: 'application/x-bittorrent' });
+    setInputFiles(input, [file]);
+    await fireEvent.change(input);
+
+    await waitFor(() => expect(onTorrentProbes).toHaveBeenCalledWith([probe]));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const calls = fetchMock.mock.calls as unknown as Array<[string, RequestInit]>;
+    expect(calls[0]?.[0]).toBe('/api/probes/torrent');
+    const init = calls[0]?.[1];
+    if (!init) throw new Error('missing request init');
+    expect(init.method).toBe('POST');
+    const body = JSON.parse(String(init.body)) as {
+      filename: string;
+      torrent_base64: string;
+    };
+    expect(body.filename).toBe('bundle.torrent');
+    expect(body.torrent_base64).toBe(btoa(String.fromCharCode(...bytes)));
+    expect(probesStore.get(77)?.kind).toBe('torrent');
+  });
+
+  it('supports drag-and-drop of .torrent files with a drop-target state', async () => {
+    const probe = makePreviewProbe({ id: 78 });
+    const fetchMock = vi.fn(async () => jsonResponse(200, probe));
+    vi.stubGlobal('fetch', fetchMock);
+    const onTorrentProbes = vi.fn();
+    const { container } = render(LinkInput, {
+      props: { value: '', onValueChange: vi.fn(), onTorrentProbes },
+    });
+    const root = container.querySelector('.link-input') as HTMLElement;
+    const file = new File([new Uint8Array([100, 52, 58, 101, 101])], 'drop.torrent');
+    const transfer = { files: [file], types: ['Files'], dropEffect: 'none' };
+
+    const enter = new Event('dragenter', { bubbles: true, cancelable: true });
+    Object.defineProperty(enter, 'dataTransfer', { value: transfer });
+    await fireEvent(root, enter);
+    expect(root.getAttribute('data-dragging')).toBe('true');
+
+    const drop = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', { value: transfer });
+    await fireEvent(root, drop);
+    await waitFor(() => expect(onTorrentProbes).toHaveBeenCalledWith([probe]));
+    expect(root.getAttribute('data-dragging')).toBeNull();
+    expect(probesStore.get(78)).toBeTruthy();
+  });
+
+  it('rejects files over 4 MiB client-side without calling the API', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { container } = render(LinkInput, {
+      props: { value: '', onValueChange: vi.fn() },
+    });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([new Uint8Array(4 * MiB + 1)], 'huge.torrent');
+    setInputFiles(input, [file]);
+    await fireEvent.change(input);
+    await waitFor(() => {
+      expect(screen.getByText(t('add.torrentTooLarge', { name: 'huge.torrent' }))).toBeTruthy();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('shows add.torrentInvalid when the API rejects bad_torrent', async () => {
+    const fetchMock = vi.fn(async () =>
+      jsonResponse(422, {
+        error: { code: 'bad_torrent', message: 'The torrent file is not valid.' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const onTorrentProbes = vi.fn();
+    const { container } = render(LinkInput, {
+      props: { value: '', onValueChange: vi.fn(), onTorrentProbes },
+    });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([1, 2, 3])], 'broken.torrent');
+    setInputFiles(input, [file]);
+    await fireEvent.change(input);
+    await waitFor(() => {
+      expect(screen.getByText(t('add.torrentInvalid', { name: 'broken.torrent' }))).toBeTruthy();
+    });
+    expect(onTorrentProbes).not.toHaveBeenCalled();
+    expect(probesStore.items).toHaveLength(0);
+  });
+
+  it('transitions AddDialog into multi-file preview after torrent upload', async () => {
+    const probe = makePreviewProbe({ id: 79 });
+    const fetchMock = vi.fn(async () => jsonResponse(200, probe));
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn();
+    render(AddDialog, {
+      props: { open: true, initialText: '', skipClipboard: true, onClose },
+    });
+    const dialog = await screen.findByRole('dialog', { name: t('add.title') });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([100, 52, 58, 101, 101])], 'bundle.torrent');
+    setInputFiles(input, [file]);
+    await fireEvent.change(input);
+    await waitFor(() => {
+      expect(screen.getByRole('article', { name: 'Bundle' })).toBeTruthy();
+    });
+    expect(screen.getByText(t('kind.torrent'))).toBeTruthy();
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+  });
+
+  it('keeps preview open on insufficient_space and resubmits with ignore_space_check', async () => {
+    const probe = makePreviewProbe({
+      id: 90,
+      kind: 'http',
+      source: 'https://nospace.test/big.iso',
+      host: 'nospace.test',
+      name: 'big.iso',
+      total_bytes: 500 * MiB,
+      file_count: 1,
+      files: [],
+    });
+    const downloadRequests: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url === '/api/probes' && method === 'POST') {
+        return jsonResponse(200, { probes: [probe], rejected: [] });
+      }
+      if (url === '/api/downloads' && method === 'POST') {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        downloadRequests.push(body);
+        if (body.ignore_space_check !== true) {
+          return jsonResponse(422, {
+            error: {
+              code: 'insufficient_space',
+              message: 'Not enough free disk space in the target folder.',
+              needed_bytes: 5 * GiB,
+              available_bytes: GiB,
+            },
+          });
+        }
+        return jsonResponse(201, makeDownload({ id: 91 }));
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'Not found.' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const onClose = vi.fn();
+    render(AddDialog, {
+      props: {
+        open: true,
+        initialText: 'https://nospace.test/big.iso',
+        skipClipboard: true,
+        onClose,
+      },
+    });
+    const dialog = await screen.findByRole('dialog', { name: t('add.title') });
+    await fireEvent.click(screen.getByRole('button', { name: t('add.submit') }));
+    const card = await screen.findByRole('article', { name: 'big.iso' });
+    await fireEvent.click(within(card).getByRole('button', { name: t('add.start') }));
+    const expectedMessage = t('startError.insufficient_space', {
+      needed: formatBytes(5 * GiB),
+      available: formatBytes(GiB),
+    });
+    await waitFor(() => {
+      expect(card.textContent).toContain(expectedMessage);
+    });
+    expect(within(card).getByRole('button', { name: t('startError.pickAnother') })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: t('preview.startAnyway') })).toBeTruthy();
+    expect(dialog).toBeTruthy();
+
+    await fireEvent.click(within(card).getByRole('button', { name: t('preview.startAnyway') }));
+    await waitFor(() => expect(downloadRequests).toHaveLength(2));
+    expect(downloadRequests[1]?.ignore_space_check).toBe(true);
+    expect(downloadRequests[1]?.select_files).toBeUndefined();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+  });
+
+  it('renders insufficient_space gracefully when byte details are missing', async () => {
+    const probe = makePreviewProbe({
+      id: 92,
+      kind: 'http',
+      source: 'https://nospace.test/missing-bytes.iso',
+      host: 'nospace.test',
+      name: 'missing-bytes.iso',
+      file_count: 1,
+      files: [],
+    });
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url === '/api/probes' && method === 'POST') {
+        return jsonResponse(200, { probes: [probe], rejected: [] });
+      }
+      if (url === '/api/downloads' && method === 'POST') {
+        return jsonResponse(422, {
+          error: { code: 'insufficient_space', message: 'Not enough free disk space.' },
+        });
+      }
+      return jsonResponse(404, { error: { code: 'not_found', message: 'Not found.' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(AddDialog, {
+      props: {
+        open: true,
+        initialText: probe.source,
+        skipClipboard: true,
+        onClose: vi.fn(),
+      },
+    });
+    await screen.findByRole('dialog', { name: t('add.title') });
+    await fireEvent.click(screen.getByRole('button', { name: t('add.submit') }));
+    const card = await screen.findByRole('article', { name: 'missing-bytes.iso' });
+    await fireEvent.click(within(card).getByRole('button', { name: t('add.start') }));
+    const expected = t('startError.insufficient_space', {
+      needed: t('common.unknown'),
+      available: t('common.unknown'),
+    });
+    await waitFor(() => expect(card.textContent).toContain(expected));
+    expect(within(card).getByRole('button', { name: t('preview.startAnyway') })).toBeTruthy();
   });
 });
 

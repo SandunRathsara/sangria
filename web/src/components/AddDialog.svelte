@@ -12,8 +12,9 @@
     retryProbe,
     startDownload,
   } from '../lib/api/client';
-  import type { RejectedLink } from '../lib/api/types';
+  import type { Probe, RejectedLink, StartDownloadRequest } from '../lib/api/types';
   import { readClipboardLinks, readClipboardRaw, type ClipboardReadResult } from '../lib/clipboard';
+  import { formatBytes } from '../lib/format';
   import { parseLinkBatch } from '../lib/links';
   import { t } from '../lib/strings';
   import { downloadsStore } from '../lib/stores/downloads.svelte';
@@ -27,7 +28,7 @@
   import InvalidLineList from './InvalidLineList.svelte';
   import LinkInput from './LinkInput.svelte';
   import LocationChips, { type LocationSelection } from './LocationChips.svelte';
-  import PreviewCard from './PreviewCard.svelte';
+  import PreviewCard, { type StartFailure } from './PreviewCard.svelte';
 
   interface Props {
     open: boolean;
@@ -66,7 +67,8 @@
   let sharedSelection = $state<LocationSelection | null>(null);
   let overrides = $state<Record<number, LocationSelection>>({});
   let oneOffDir = $state<string | null>(null);
-  let startErrors = $state<Record<number, string>>({});
+  let startErrors = $state<Record<number, StartFailure>>({});
+  let fileSelections = $state<Record<number, number[] | null>>({});
   let nameOverrides = $state<Record<number, string>>({});
   let startingIds = $state<number[]>([]);
   let startingAll = $state(false);
@@ -109,6 +111,7 @@
     overrides = {};
     oneOffDir = null;
     startErrors = {};
+    fileSelections = {};
     nameOverrides = {};
     startingIds = [];
     startingAll = false;
@@ -133,15 +136,40 @@
     return location?.path ?? '';
   }
 
-  function mapStartError(error: unknown, selection: LocationSelection): string {
+  function mapStartError(error: unknown, selection: LocationSelection): StartFailure {
     const code = error instanceof ApiError ? error.code : '';
-    if (code === 'dir_unavailable') {
-      return t('startError.dir_unavailable', { path: selectionPath(selection) });
+    if (code === 'insufficient_space' && error instanceof ApiError) {
+      const needed =
+        typeof error.needed_bytes === 'number'
+          ? formatBytes(error.needed_bytes)
+          : t('common.unknown');
+      const available =
+        typeof error.available_bytes === 'number'
+          ? formatBytes(error.available_bytes)
+          : t('common.unknown');
+      return {
+        code,
+        message: t('startError.insufficient_space', { needed, available }),
+        neededBytes: error.needed_bytes,
+        availableBytes: error.available_bytes,
+      };
     }
-    if (code === 'probe_not_found') return t('startError.probe_not_found');
-    if (code === 'location_not_found') return t('startError.location_not_found');
-    if (code === 'engine_unavailable') return t('startError.engine_unavailable');
-    return t('startError.unknown');
+    if (code === 'dir_unavailable') {
+      return {
+        code,
+        message: t('startError.dir_unavailable', { path: selectionPath(selection) }),
+      };
+    }
+    if (code === 'probe_not_found') {
+      return { code, message: t('startError.probe_not_found') };
+    }
+    if (code === 'location_not_found') {
+      return { code, message: t('startError.location_not_found') };
+    }
+    if (code === 'engine_unavailable') {
+      return { code, message: t('startError.engine_unavailable') };
+    }
+    return { code: code || 'unknown', message: t('startError.unknown') };
   }
 
   async function loadClipboard(token: number): Promise<void> {
@@ -252,6 +280,7 @@
     probesStore.remove(id);
     overrides = withoutKey(overrides, id);
     startErrors = withoutKey(startErrors, id);
+    fileSelections = withoutKey(fileSelections, id);
     nameOverrides = withoutKey(nameOverrides, id);
     try {
       await deleteProbe(id);
@@ -274,6 +303,23 @@
   async function handlePasteClick(): Promise<void> {
     const raw = await readClipboardRaw();
     if (raw !== null) handleValueChange(raw);
+  }
+
+  function handleTorrentProbes(probes: Probe[]): void {
+    if (step !== 'links' || probes.length === 0) return;
+    for (const probe of probes) probesStore.upsert(probe);
+    resetPreviewState();
+    probeIds = probes.map((probe) => probe.id);
+    batchRejected = [];
+    serverRejected = [];
+    serverTooMany = false;
+    batchLayout = probes.length >= 2;
+    sharedSelection = defaultSelection();
+    step = 'preview';
+  }
+
+  function handlePreviewSelection(probeId: number, selectFiles: number[] | null): void {
+    fileSelections = { ...fileSelections, [probeId]: selectFiles };
   }
 
   async function handleSubmit(): Promise<void> {
@@ -395,25 +441,37 @@
     folderTarget = null;
   }
 
-  async function performStart(probeId: number, overrideName: string | null): Promise<boolean> {
+  async function performStart(
+    probeId: number,
+    overrideName: string | null,
+    selectFiles: number[] | null = null,
+    ignoreSpaceCheck = false,
+  ): Promise<boolean> {
     if (startingIds.includes(probeId)) return false;
+    if (selectFiles !== null && selectFiles.length === 0) return false;
     const probe = probesStore.items.find((item) => item.id === probeId);
     if (!probe) return false;
     const selection = effectiveSelection(probeId);
     if (!selection) {
-      startErrors = { ...startErrors, [probeId]: t('startError.unknown') };
+      startErrors = {
+        ...startErrors,
+        [probeId]: { code: 'unknown', message: t('startError.unknown') },
+      };
       return false;
     }
     startErrors = withoutKey(startErrors, probeId);
     startingIds = [...startingIds, probeId];
     let started = false;
     try {
-      const download = await startDownload({
+      const request: StartDownloadRequest = {
         probe_id: probeId,
         location_id: selection.kind === 'location' ? selection.locationId : null,
         dir: selection.kind === 'dir' ? selection.dir : null,
-        name: probe.kind === 'magnet' ? null : overrideName,
-      });
+        name: probe.kind === 'magnet' || probe.kind === 'torrent' ? null : overrideName,
+      };
+      if (selectFiles !== null) request.select_files = selectFiles;
+      if (ignoreSpaceCheck) request.ignore_space_check = true;
+      const download = await startDownload(request);
       // A live event for this new download is newer than the response.
       if (!downloadsStore.items.some((item) => item.id === download.id)) {
         downloadsStore.upsert(download);
@@ -422,6 +480,7 @@
       probesStore.remove(probeId);
       overrides = withoutKey(overrides, probeId);
       startErrors = withoutKey(startErrors, probeId);
+      fileSelections = withoutKey(fileSelections, probeId);
       nameOverrides = withoutKey(nameOverrides, probeId);
       started = true;
     } catch (error) {
@@ -432,9 +491,14 @@
     return started;
   }
 
-  async function handleStart(probeId: number, overrideName: string | null): Promise<void> {
+  async function handleStart(
+    probeId: number,
+    overrideName: string | null,
+    selectFiles: number[] | null = null,
+    ignoreSpaceCheck = false,
+  ): Promise<void> {
     if (startingAll || startingIds.includes(probeId)) return;
-    const started = await performStart(probeId, overrideName);
+    const started = await performStart(probeId, overrideName, selectFiles, ignoreSpaceCheck);
     if (started && probeIds.length === 0) await handleClose();
   }
 
@@ -448,7 +512,9 @@
         if (!probeIds.includes(id)) continue;
         const probe = probesStore.items.find((item) => item.id === id);
         if (!probe || probe.status !== 'ready') continue;
-        await performStart(id, nameOverrides[id] ?? null);
+        const selected = fileSelections[id] ?? null;
+        if (Array.isArray(selected) && selected.length === 0) continue;
+        await performStart(id, nameOverrides[id] ?? null, selected);
       }
     } finally {
       startingAll = false;
@@ -552,6 +618,7 @@
       onClearBadge={() => (badge = null)}
       onPasteClick={handlePasteClick}
       onSubmit={() => void handleSubmit()}
+      onTorrentProbes={handleTorrentProbes}
     />
   {:else if folderOpen}
     <FolderBrowser
@@ -595,7 +662,9 @@
                 {nowMs}
                 onSelectLocation={(next) => handlePreviewSelect(probe.id, next)}
                 onOpenOther={() => openOther(probe.id)}
-                onStart={(overrideName) => void handleStart(probe.id, overrideName)}
+                onSelectionChange={(selectFiles) => handlePreviewSelection(probe.id, selectFiles)}
+                onStart={(overrideName, selectFiles, ignoreSpaceCheck) =>
+                  void handleStart(probe.id, overrideName, selectFiles, ignoreSpaceCheck)}
                 onNameChange={(overrideName) => handleNameChange(probe.id, overrideName)}
                 onRetry={() => void handleRetry(probe.id)}
                 onCancel={() => void handleCancelProbe(probe.id)}
