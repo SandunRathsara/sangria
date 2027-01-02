@@ -534,7 +534,7 @@ Popup under its button, right-aligned, at least 192 wide; opens upwards if there
 BulkActionsMenu items: Pause all (disabled if nothing is queued, preparing or downloading), Resume all (disabled if nothing is paused), separator, Clear finished (disabled if nothing is finished; opens a confirmation).
 
 ### 3.30 Toast, ToastRegion
-Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`. Position: bottom, full width on narrow; bottom right, 384 wide, from 640px.
+Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`. Position: top below the header (clearing `--safe-top`), full width on narrow; top right below the header, 384 wide, from 640px, so stacked notifications never cover bottom-sheet modals or dialog action footers.
 - Newest at the bottom, at most 3; a fourth removes the oldest. Visible 5 s, `danger` 10 s; the timer stops while hovered or focused and while the page is hidden.
 - Several downloads finishing within 1 s: one toast each, up to the limit.
 - No completion toast for the download whose detail view is open.

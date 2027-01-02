@@ -448,6 +448,26 @@ describe('Toast and ToastRegion', () => {
     const empty = render(ToastRegion, { props: { toasts: [] } });
     expect(empty.container.querySelector('.toast-region')).toBeTruthy();
   });
+
+  it('stacks multiple toasts in column order before region children', () => {
+    const { container } = render(ToastRegion, {
+      props: {
+        toasts: [
+          { id: 't-1', tone: 'info', title: 'First removed', ondismiss: vi.fn() },
+          { id: 't-2', tone: 'info', title: 'Second removed', ondismiss: vi.fn() },
+          { id: 't-3', tone: 'danger', title: 'Action failed', ondismiss: vi.fn() },
+        ],
+        children: labelSnippet('<div class="update-prompt">Update ready</div>'),
+      },
+    });
+    const region = container.querySelector('.toast-region');
+    expect(region).toBeTruthy();
+    const titles = Array.from(region!.querySelectorAll('.toast__title')).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(titles).toEqual(['First removed', 'Second removed', 'Action failed']);
+    expect(region!.lastElementChild?.classList.contains('update-prompt')).toBe(true);
+  });
 });
 
 describe('Field, Input and EmptyState', () => {

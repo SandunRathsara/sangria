@@ -40,19 +40,20 @@
   .toast-region {
     position: fixed;
     z-index: var(--z-toast);
+    top: calc(var(--size-header) + var(--safe-top) + var(--space-3));
     left: calc(var(--space-4) + var(--safe-left));
     right: calc(var(--space-4) + var(--safe-right));
-    bottom: calc(var(--space-4) + var(--safe-bottom));
-    display: grid;
+    display: flex;
+    flex-direction: column;
     gap: var(--space-2);
     pointer-events: none;
   }
   @media (min-width: 640px) {
     .toast-region {
+      top: calc(var(--size-header) + var(--safe-top) + var(--space-4));
       left: auto;
       right: calc(var(--space-6) + var(--safe-right));
-      bottom: calc(var(--space-6) + var(--safe-bottom));
-      width: 24rem;
+      width: min(24rem, calc(100% - 2 * var(--space-6) - var(--safe-left) - var(--safe-right)));
     }
   }
 </style>

@@ -366,4 +366,148 @@ test.describe('layout and touch targets with mock daemon', () => {
       .click();
     await expect(page.getByRole('alertdialog')).toBeVisible();
   });
+
+  test('mobile_stacked_toasts_do_not_overlap_bottom_sheet_modal_actions', async ({ browser }) => {
+    const page = await phonePage(browser, 390, 844);
+    await page.goto(`${baseUrl}/`);
+    await expect(page.locator('.download-card').first()).toBeVisible();
+
+    // Remove three downloads in quick succession so the maximum stack of 3 toasts is visible.
+    for (const [name, confirmLabel] of [
+      ['queued-archive.tar.xz', 'Remove and delete files'],
+      ['checksums.txt', 'Remove'],
+      ['missing-file.iso', 'Remove and delete files'],
+    ] as const) {
+      await page.getByRole('button', { name: `Remove ${name}` }).tap();
+      const confirm = page.getByRole('alertdialog');
+      await expect(confirm).toBeVisible();
+      await confirm.getByRole('button', { name: confirmLabel, exact: true }).tap();
+      await expect(confirm).toBeHidden();
+    }
+
+    // Open a bottom-sheet remove dialog for a paused download while all 3 toasts are stacked.
+    await page
+      .locator('.download-card[data-status="paused"]')
+      .first()
+      .getByRole('button', { name: /^Remove / })
+      .tap();
+    const dialog = page.getByRole('alertdialog');
+    await expect(dialog).toBeVisible();
+
+    const toasts = page.locator('.toast-region .toast');
+    await expect(toasts).toHaveCount(3);
+
+    const geometry = await page.evaluate(() => {
+      const header = document.querySelector('.app-header')!.getBoundingClientRect();
+      const toastBoxes = Array.from(document.querySelectorAll('.toast-region .toast')).map((el) =>
+        el.getBoundingClientRect(),
+      );
+      const footerButtons = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="alertdialog"] .dialog__footer button'),
+      ).map((button) => {
+        const box = button.getBoundingClientRect();
+        const cx = box.left + box.width / 2;
+        const cy = box.top + box.height / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        return {
+          label: button.textContent?.trim() ?? '',
+          box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+          tappable: Boolean(hit && button.contains(hit)),
+          hitClass: hit?.className ?? '',
+        };
+      });
+      return {
+        headerBottom: header.bottom,
+        toasts: toastBoxes.map((box) => ({
+          left: box.left,
+          top: box.top,
+          right: box.right,
+          bottom: box.bottom,
+        })),
+        footerButtons,
+      };
+    });
+
+    expect(geometry.toasts.length).toBe(3);
+    expect(geometry.footerButtons.length).toBe(2);
+
+    for (const toast of geometry.toasts) {
+      expect(toast.top).toBeGreaterThanOrEqual(geometry.headerBottom);
+      for (const button of geometry.footerButtons) {
+        const overlaps =
+          toast.left < button.box.right &&
+          toast.right > button.box.left &&
+          toast.top < button.box.bottom &&
+          toast.bottom > button.box.top;
+        expect(overlaps, `toast should not overlap "${button.label}"`).toBe(false);
+      }
+    }
+
+    for (const button of geometry.footerButtons) {
+      expect(button.tappable, `"${button.label}" blocked by ${button.hitClass}`).toBe(true);
+    }
+
+    // Verify the user can actually tap Cancel without hitting a toast.
+    await dialog.getByRole('button', { name: 'Cancel' }).tap();
+    await expect(dialog).toBeHidden();
+    await page.context().close();
+  });
+
+  test('desktop_stacked_toasts_do_not_overlap_dialog_footer_actions', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${baseUrl}/`);
+    await expect(page.locator('.download-card').first()).toBeVisible();
+
+    for (const [name, confirmLabel] of [
+      ['queued-archive.tar.xz', 'Remove and delete files'],
+      ['checksums.txt', 'Remove'],
+      ['missing-file.iso', 'Remove and delete files'],
+    ] as const) {
+      await page.getByRole('button', { name: `Remove ${name}` }).click();
+      const confirm = page.getByRole('alertdialog');
+      await expect(confirm).toBeVisible();
+      await confirm.getByRole('button', { name: confirmLabel, exact: true }).click();
+      await expect(confirm).toBeHidden();
+    }
+
+    await page.getByRole('button', { name: 'Add download' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('.toast-region .toast')).toHaveCount(3);
+
+    const geometry = await page.evaluate(() => {
+      const header = document.querySelector('.app-header')!.getBoundingClientRect();
+      const toasts = Array.from(document.querySelectorAll('.toast-region .toast')).map((el) => {
+        const box = el.getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+      });
+      const footerButtons = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"] .dialog__footer button'),
+      ).map((button) => {
+        const box = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return {
+          label: button.textContent?.trim() ?? '',
+          box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
+          tappable: Boolean(hit && button.contains(hit)),
+        };
+      });
+      return { headerBottom: header.bottom, toasts, footerButtons };
+    });
+
+    for (const toast of geometry.toasts) {
+      expect(toast.top).toBeGreaterThanOrEqual(geometry.headerBottom);
+      for (const button of geometry.footerButtons) {
+        const overlaps =
+          toast.left < button.box.right &&
+          toast.right > button.box.left &&
+          toast.top < button.box.bottom &&
+          toast.bottom > button.box.top;
+        expect(overlaps, `desktop toast should not overlap "${button.label}"`).toBe(false);
+      }
+    }
+    for (const button of geometry.footerButtons) {
+      expect(button.tappable, `"${button.label}" should not be blocked`).toBe(true);
+    }
+  });
 });
