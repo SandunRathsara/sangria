@@ -1100,7 +1100,7 @@ test "rpc_add_torrent_request_params_and_gid_parsing" {
             bad_torrent.push(
                 "\"message\":\"Bencode decoding failed for token:$secret\"}}",
             )
-            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, bad_torrent)
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, bad_torrent)
             let bad_outcome: Result<str, SangriaError> = try {
                 Aria2.add_torrent("not-a-torrent", [])?
             }
@@ -1110,6 +1110,63 @@ test "rpc_add_torrent_request_params_and_gid_parsing" {
                     assert err.status == 422u16
                     assert err.code == "bad_torrent"
                     assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let missing_info: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            missing_info.push(
+                "\"message\":\"Missing info in torrent metainfo.\"}}",
+            )
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, missing_info)
+            let missing_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match missing_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 422u16
+                    assert err.code == "bad_torrent"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let bad_option: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            bad_option.push(
+                "\"message\":\"Unknown option token:$secret\"}}",
+            )
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, bad_option)
+            let option_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match option_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                400u16,
+                "plain error token:$secret",
+            )
+            let malformed_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match malformed_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                    assert !err.message.contains("plain error")
                 },
             }
 

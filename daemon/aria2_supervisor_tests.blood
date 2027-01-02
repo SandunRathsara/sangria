@@ -303,6 +303,7 @@ priv fn expected_aria2_conf(
     out.push("rpc-listen-port=$port\n")
     out.push("rpc-secret=$secret\n")
     out.push("rpc-allow-origin-all=false\n")
+    out.push("rpc-max-request-size=8M\n")
     out.push("dir=/downloads\n")
     out.push("save-session=/data/aria2.session\n")
     out.push("save-session-interval=30\n")
@@ -431,6 +432,7 @@ test "renders_v040_managed_directives_after_extra_options" {
         "bt-save-metadata=false",
         "rpc-save-upload-metadata=false",
         "bt-remove-unselected-file=true",
+        "rpc-max-request-size=1M",
     ]
     let secret: str = "v040-secret"
     let out: str = render_aria2_config(cfg, "/downloads", secret, false)
@@ -438,6 +440,8 @@ test "renders_v040_managed_directives_after_extra_options" {
     assert has_line(out, "bt-save-metadata=true")
     assert has_line(out, "rpc-save-upload-metadata=true")
     assert has_line(out, "bt-remove-unselected-file=false")
+    assert has_line(out, "rpc-max-request-size=8M")
+    assert out.contains("rpc-max-request-size=1M\n")
     let extra_pos: u64 = match try out.find("max-tries=5") {
         .Ok(i) => i,
         .Err(_) => 0u64,

@@ -302,6 +302,7 @@ pub fn render_aria2_config_with_limit(
     out.push("rpc-listen-port=${cfg.aria2_rpc_port}\n")
     out.push("rpc-secret=$secret\n")
     out.push("rpc-allow-origin-all=false\n")
+    out.push("rpc-max-request-size=8M\n")
     out.push("dir=$default_dir\n")
     let session_path: str = std.path.join(cfg.data_dir, "aria2.session")
     out.push("save-session=$session_path\n")

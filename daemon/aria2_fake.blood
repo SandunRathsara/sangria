@@ -739,6 +739,8 @@ priv fn fake_change_option_locked(
         ))
     }
     let dir_opt: Option<str> = fake_option_value(options, "dir")
+    let select_opt: Option<str> =
+        fake_option_value(options, "select-file")
     let found: bool = false
     for job in mut st.jobs {
         if job.gid == gid {
@@ -750,6 +752,16 @@ priv fn fake_change_option_locked(
     }
     if !found {
         return .Err(fake_not_found_error(gid))
+    }
+    match select_opt {
+        .Some(spec) => {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    fake_apply_select_file(mut job.files, spec)
+                }
+            }
+        },
+        .None => (),
     }
     .Ok(())
 }

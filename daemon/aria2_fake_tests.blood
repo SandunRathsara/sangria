@@ -592,6 +592,82 @@ test "add_torrent_applies_select_file_selection_state" {
         for entry in job2.files {
             assert entry.selected == true
         }
+
+        Aria2.pause(gid2)?
+        Aria2.change_option(
+            gid2,
+            [Aria2Option { key: "select-file", value: "2,4" }],
+        )?
+        let .Some(job3) = fake_aria2_get_job(state, gid2) else {
+            assert false
+            return
+        }
+        assert job3.status == "paused"
+        assert job3.files.get(0u64)?.selected == false
+        assert job3.files.get(1u64)?.selected == true
+        assert job3.files.get(2u64)?.selected == false
+        assert job3.files.get(3u64)?.selected == true
+        assert job3.files.get(4u64)?.selected == false
+    }
+}
+
+test "select_file_handles_malformed_and_out_of_range_values_without_trap" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let fixture: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+        let i: u64 = 1u64
+        while i <= 5u64 {
+            fixture.push(Aria2FileEntry {
+                index: i,
+                path: "/downloads/file.bin",
+                length: 10u64,
+                completed_length: 0u64,
+                selected: true,
+            })
+            i = i + 1u64
+        }
+        fake_aria2_set_torrent_fixture(state, "Files", fixture, .None)
+        let gid1: str = Aria2.add_torrent(
+            "dGVzdA==",
+            [
+                Aria2Option { key: "dir", value: "/downloads" },
+                Aria2Option {
+                    key: "select-file",
+                    value: "not-a-number,0,99,5-3,2-,18446744073709551616",
+                },
+            ],
+        )?
+        let .Some(job1) = fake_aria2_get_job(state, gid1) else {
+            assert false
+            return
+        }
+        assert job1.files.len() == 5u64
+        for entry in job1.files {
+            assert entry.selected == false
+        }
+
+        let gid2: str = Aria2.add_torrent(
+            "dGVzdA==",
+            [
+                Aria2Option { key: "dir", value: "/downloads" },
+                Aria2Option {
+                    key: "select-file",
+                    value: "1-3,bad,99,1-999999999999999999999",
+                },
+            ],
+        )?
+        let .Some(job2) = fake_aria2_get_job(state, gid2) else {
+            assert false
+            return
+        }
+        assert job2.files.get(0u64)?.selected == true
+        assert job2.files.get(1u64)?.selected == true
+        assert job2.files.get(2u64)?.selected == true
+        assert job2.files.get(3u64)?.selected == false
+        assert job2.files.get(4u64)?.selected == false
     }
 }
 
@@ -717,6 +793,43 @@ test "change_position_reorders_waiting_queue_and_rejects_active_gid" {
         assert all4.waiting.get(0u64)?.gid == gid4
         assert all4.waiting.get(1u64)?.gid == gid3
         assert all4.waiting.get(2u64)?.gid == gid2
+
+        let beyond: u64 = Aria2.change_position(gid4, 99i64, "POS_SET")?
+        assert beyond == 2u64
+        let all5: Aria2AllJobs = Aria2.tell_all()?
+        assert all5.waiting.get(0u64)?.gid == gid3
+        assert all5.waiting.get(1u64)?.gid == gid2
+        assert all5.waiting.get(2u64)?.gid == gid4
+
+        let end_beyond: u64 = Aria2.change_position(gid3, 99i64, "POS_END")?
+        assert end_beyond == 2u64
+        let all6: Aria2AllJobs = Aria2.tell_all()?
+        assert all6.waiting.get(0u64)?.gid == gid2
+        assert all6.waiting.get(1u64)?.gid == gid4
+        assert all6.waiting.get(2u64)?.gid == gid3
+
+        let cur_beyond: u64 = Aria2.change_position(gid2, 99i64, "POS_CUR")?
+        assert cur_beyond == 2u64
+        let all7: Aria2AllJobs = Aria2.tell_all()?
+        assert all7.waiting.get(0u64)?.gid == gid4
+        assert all7.waiting.get(1u64)?.gid == gid3
+        assert all7.waiting.get(2u64)?.gid == gid2
+
+        let invalid_how: Result<u64, SangriaError> = try {
+            Aria2.change_position(gid2, 0i64, "POS_BOGUS")?
+        }
+        match invalid_how {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 503u16
+                assert err.code == "engine_unavailable"
+                assert err.message.contains("invalid position mode")
+            },
+        }
+        let all8: Aria2AllJobs = Aria2.tell_all()?
+        assert all8.waiting.get(0u64)?.gid == gid4
+        assert all8.waiting.get(1u64)?.gid == gid3
+        assert all8.waiting.get(2u64)?.gid == gid2
 
         let active_outcome: Result<u64, SangriaError> = try {
             Aria2.change_position(gid1, 0i64, "POS_SET")?

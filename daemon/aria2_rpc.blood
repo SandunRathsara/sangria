@@ -355,11 +355,11 @@ priv fn params_multicall(secret: str) -> str {
     out
 }
 
-priv fn rpc_post(
+priv fn rpc_post_raw(
     rpc_port: u16,
     method: str,
     params_json: str,
-) -> str needs { http.Call } fails { SangriaError } {
+) -> (u16, str) needs { http.Call } fails { SangriaError } {
     let url: str = "http://127.0.0.1:$rpc_port/jsonrpc"
     let body: str = rpc_request_json(method, params_json)
     let base: http.ClientRequest = http.ClientRequest.post(url)
@@ -382,17 +382,37 @@ priv fn rpc_post(
         http.ClientError.Request { .. } => fail rpc_unavailable(),
         http.ClientError.Response { .. } => fail rpc_unavailable(),
     }
-    if resp.status != 200u16 {
+    let status: u16 = resp.status
+    if status != 200u16 && status != 400u16 {
         fail sangria_error(
             503u16,
             "engine_unavailable",
-            "Download engine returned HTTP status ${resp.status}.",
+            "Download engine returned HTTP status $status.",
         )
     }
-    resp.text() catch {
+    let text: str = resp.text() catch {
         http.ClientError.Request { .. } => fail rpc_unavailable(),
         http.ClientError.Response { .. } => fail rpc_bad_response(),
     }
+    (status, text)
+}
+
+priv fn rpc_post(
+    rpc_port: u16,
+    method: str,
+    params_json: str,
+) -> str needs { http.Call } fails { SangriaError } {
+    let raw: (u16, str) = rpc_post_raw(rpc_port, method, params_json)?
+    let status: u16 = raw.0
+    let text: str = raw.1
+    if status != 200u16 {
+        fail sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine returned HTTP status $status.",
+        )
+    }
+    text
 }
 
 priv fn decode_json<T: std.Json>(body: str) -> T fails { SangriaError } {
@@ -753,6 +773,7 @@ priv fn rpc_add_torrent_error(
         || lower.contains("failed to parse")
         || lower.contains("torrent file")
         || lower.contains("invalid torrent")
+        || lower.contains("torrent metainfo")
     {
         return sangria_error(
             422u16,
@@ -991,11 +1012,19 @@ pub layer Aria2.Rpc(
     fn add_torrent(torrent_b64: str, options: Vec<Aria2Option>) -> str fails { SangriaError } {
         let secret: str = read_secret(secret_box)
         let params: str = params_add_torrent(secret, torrent_b64, options)
-        let body: str = rpc_post(rpc_port, "aria2.addTorrent", params)?
+        let raw: (u16, str) =
+            rpc_post_raw(rpc_port, "aria2.addTorrent", params)?
+        let status: u16 = raw.0
+        let body: str = raw.1
         let env: StringEnvelope = decode_json<StringEnvelope>(body)?
         let gid: str = match (env.result, env.error) {
             (_, .Some(e)) => fail rpc_add_torrent_error(e.code, e.message, secret),
-            (.Some(value), .None) => value,
+            (.Some(value), .None) => {
+                if status != 200u16 {
+                    fail rpc_bad_response()
+                }
+                value
+            },
             (.None, .None) => fail rpc_bad_response(),
         }
         if gid.is_empty() {
