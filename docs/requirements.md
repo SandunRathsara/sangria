@@ -134,7 +134,7 @@ Priority: **M** = must (v1 is not done without it), **S** = should (build it unl
 | DMN-4 | M | `aria2c` must be started so that it exits when the daemon dies (`--stop-with-process`), and on a clean shutdown the daemon must ask aria2 to save its session and shut down before exiting. |
 | DMN-5 | M | Unfinished downloads must survive a daemon restart, a host reboot and an aria2 crash: they resume from where they stopped (aria2 session file plus `--continue`). |
 | DMN-6 | M | The daemon must read `config.toml` at start. Every key is optional and has a default (see api-contract.md §8). An unreadable or invalid file must stop the daemon with a message naming the key and line. |
-| DMN-7 | M | `sangria version` prints the version. `sangria doctor` checks and reports, one line each with OK/FAIL: aria2c found and its version, data directory writable, default download directory writable, daemon port free or served by Sangria, Tailscale installed and logged in, serve entry present and its URL. Exit status is non-zero if any check fails. |
+| DMN-7 | M | `sangria version` prints the version. `sangria doctor` checks and reports, one line each with OK/FAIL: aria2c found and its version, data directory writable, default download directory writable, default download directory disk space (`df -Pk`), daemon port free or served by Sangria, Tailscale installed and logged in, serve entry present and its URL. Exit status is non-zero if any check fails. |
 | DMN-8 | M | The daemon must serve the web app's static files and the API from the same port, with single-page-app fallback (unknown non-API paths return `index.html`). |
 | DMN-9 | S | Idle resource use should stay below 60 MB resident memory and 1 % of one CPU core for the daemon itself (excluding aria2c). |
 

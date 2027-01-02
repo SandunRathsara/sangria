@@ -39,6 +39,7 @@ const SCENARIOS = new Set([
   'engine_unavailable',
   'push_disabled',
   'many_history',
+  'queued_many',
 ]);
 
 const ERROR_DEFS = {
@@ -1195,6 +1196,30 @@ export function createMockServer(options = {}) {
     if (chosen === 'push_disabled') {
       pushEnabled = false;
       pushPublicKey = null;
+    }
+    if (chosen === 'queued_many') {
+      const baseQueued = downloads.get(40);
+      if (baseQueued) {
+        for (const extra of [
+          { id: 46, name: 'queued-second.iso', addedAt: baseQueued.added_at_ms - 1000 },
+          { id: 47, name: 'queued-third.iso', addedAt: baseQueued.added_at_ms - 2000 },
+        ]) {
+          const item = normalizeLiveFields({
+            ...cloneJson(baseQueued),
+            id: extra.id,
+            name: extra.name,
+            source: `https://releases.example.org/${extra.name}`,
+            path: `/home/sam/Downloads/${extra.name}`,
+            added_at_ms: extra.addedAt,
+          });
+          downloads.set(extra.id, item);
+          downloadExtras.set(extra.id, {
+            average_speed_bps: 0,
+            files: makeFilesForSingle(item),
+          });
+        }
+        refreshQueuePositions();
+      }
     }
   }
 

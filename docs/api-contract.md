@@ -491,6 +491,7 @@ rpc-listen-all=false
 rpc-listen-port=<aria2.rpc_port>
 rpc-secret=<64 random hex characters, new at every start>
 rpc-allow-origin-all=false
+rpc-max-request-size=8M
 dir=<default location path>
 save-session=<data>/aria2.session
 save-session-interval=30
