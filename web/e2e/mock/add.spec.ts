@@ -117,6 +117,11 @@ async function mockProbeIds(): Promise<number[]> {
   return state.probes.map((probe) => probe.id);
 }
 
+function bencodedTorrent(name: string): Buffer {
+  const info = `d4:name${Buffer.byteLength(name)}:${name}e`;
+  return Buffer.from(`d4:info${info}e`, 'utf8');
+}
+
 test.describe.configure({ mode: 'serial' });
 
 test.describe('add dialog with mock daemon', () => {
@@ -389,6 +394,89 @@ test.describe('add dialog with mock daemon', () => {
     await add.click();
     await expect(page.getByRole('dialog')).toBeVisible();
 
+    expect(errors).toEqual([]);
+  });
+  test('torrent_upload_selective_files_and_start', async ({ page }) => {
+    const errors = collectErrors(page);
+    await installClipboard(page, { mode: 'value', text: '' });
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const downloadRequests: Array<{
+      probe_id: number;
+      location_id: number | null;
+      select_files?: number[] | null;
+    }> = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/downloads')) {
+        downloadRequests.push(
+          request.postDataJSON() as {
+            probe_id: number;
+            location_id: number | null;
+            select_files?: number[] | null;
+          },
+        );
+      }
+    });
+
+    await page.goto(`${baseUrl}/?add=1`);
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole('button', { name: 'Choose .torrent files' })).toBeVisible();
+    await expect(dialog).toContainText('Paste links or drop .torrent files here');
+    const fileInput = dialog.locator('input[type="file"]');
+    await expect(fileInput).toHaveAttribute('accept', '.torrent,application/x-bittorrent');
+    await fileInput.setInputFiles({
+      name: 'bundle.torrent',
+      mimeType: 'application/x-bittorrent',
+      buffer: bencodedTorrent('Bundle'),
+    });
+
+    const card = dialog.locator('.preview-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('Bundle');
+    await expect(card).toContainText('Torrent');
+    await expect(card).toContainText('3 files');
+    const checkboxes = card.getByRole('checkbox');
+    await expect(checkboxes).toHaveCount(3);
+    for (let index = 0; index < 3; index += 1) {
+      await expect(checkboxes.nth(index)).toBeChecked();
+    }
+    await expect(card).toContainText(/3 of 3 selected/);
+
+    await card.getByRole('button', { name: 'Select none' }).click();
+    for (let index = 0; index < 3; index += 1) {
+      await expect(checkboxes.nth(index)).not.toBeChecked();
+    }
+    await expect(card).toContainText('Select at least one file to start.');
+    await expect(card.getByRole('button', { name: 'Start download' })).toBeDisabled();
+
+    await checkboxes.nth(0).click();
+    await expect(checkboxes.nth(0)).toBeChecked();
+    await expect(checkboxes.nth(1)).not.toBeChecked();
+    await expect(checkboxes.nth(2)).not.toBeChecked();
+    await expect(card).toContainText(/1 of 3 selected/);
+    await expect(card.getByRole('button', { name: 'Start download' })).toBeEnabled();
+
+    await card.getByRole('button', { name: 'Select all' }).click();
+    for (let index = 0; index < 3; index += 1) {
+      await expect(checkboxes.nth(index)).toBeChecked();
+    }
+    await checkboxes.nth(1).click();
+    await expect(checkboxes.nth(0)).toBeChecked();
+    await expect(checkboxes.nth(1)).not.toBeChecked();
+    await expect(checkboxes.nth(2)).toBeChecked();
+    await expect(card).toContainText(/2 of 3 selected/);
+
+    const requestPromise = page.waitForRequest(
+      (request) => request.method() === 'POST' && request.url().endsWith('/api/downloads'),
+    );
+    await card.getByRole('button', { name: 'Start download' }).click();
+    const request = await requestPromise;
+    const body = request.postDataJSON() as { probe_id: number; select_files?: number[] };
+    expect(body.probe_id).toBeGreaterThan(0);
+    expect(body.select_files).toEqual([1, 3]);
+    await expect(page.locator('.dialog-layer')).toHaveCount(0);
+    await expect(page.locator('.download-card').filter({ hasText: 'Bundle' })).toBeVisible();
+    expect(downloadRequests).toHaveLength(1);
     expect(errors).toEqual([]);
   });
 });

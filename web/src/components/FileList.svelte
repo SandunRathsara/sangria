@@ -18,6 +18,7 @@
     base: string;
     sizeText: string;
     finished: boolean;
+    skipped: boolean;
     percentText: string;
     barState: BarState | null;
     barValue: number;
@@ -67,11 +68,13 @@
       const slash = relative.lastIndexOf('/');
       const dir = slash >= 0 ? relative.slice(0, slash + 1) : '';
       const base = slash >= 0 ? relative.slice(slash + 1) : relative;
+      const skipped = file.selected === false;
       const finished =
-        (file.total_bytes > 0 && file.completed_bytes >= file.total_bytes) ||
-        downloadStatus === 'completed';
+        !skipped &&
+        ((file.total_bytes > 0 && file.completed_bytes >= file.total_bytes) ||
+          downloadStatus === 'completed');
       let barState: BarState | null;
-      if (downloadStatus === 'queued') {
+      if (skipped || downloadStatus === 'queued') {
         barState = null;
       } else if (finished) {
         barState = 'completed';
@@ -108,6 +111,7 @@
         base,
         sizeText: formatBytes(file.total_bytes),
         finished,
+        skipped,
         percentText: wholePercent,
         barState,
         barValue: finished ? 100 : rawPercent,
@@ -160,7 +164,10 @@
 
 <ul class="file-list" bind:this={listEl} onscroll={handleListScroll}>
   {#each visibleRows as row (row.key)}
-    <li class="file-list__item">
+    <li
+      class={row.skipped ? 'file-list__item file-list__item--skipped' : 'file-list__item'}
+      data-skipped={row.skipped ? 'true' : undefined}
+    >
       <div class="file-list__line">
         <span class="file-list__path">
           {#if row.dir}<span>{row.dir}</span>{/if}{row.base}
@@ -168,18 +175,22 @@
         <span class="file-list__size">{row.sizeText}</span>
       </div>
       <div class="file-list__progress">
-        {#if row.barState !== null}
-          <ProgressBar
-            state={row.barState}
-            value={row.barValue}
-            size="sm"
-            label={t('progress.label', { name: row.base })}
-            valueText={row.valueText}
-          />
+        {#if row.skipped}
+          <span class="badge file-list__skipped">{t('detail.fileSkipped')}</span>
+        {:else}
+          {#if row.barState !== null}
+            <ProgressBar
+              state={row.barState}
+              value={row.barValue}
+              size="sm"
+              label={t('progress.label', { name: row.base })}
+              valueText={row.valueText}
+            />
+          {/if}
+          <span class="file-list__percent"
+            >{row.finished ? t('detail.fileDone') : row.percentText}</span
+          >
         {/if}
-        <span class="file-list__percent"
-          >{row.finished ? t('detail.fileDone') : row.percentText}</span
-        >
       </div>
     </li>
   {/each}
@@ -228,6 +239,13 @@
   }
   .file-list__percent {
     grid-column: 2;
+  }
+  .file-list__item--skipped {
+    color: var(--color-text-2);
+  }
+  .file-list__skipped {
+    grid-column: 1 / -1;
+    justify-self: end;
   }
   .file-list__sentinel {
     height: 1px;
