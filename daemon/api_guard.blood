@@ -6,6 +6,7 @@ namespace sangria
 // when the header is present, blocking cross-origin reads of API data.
 
 pub const MAX_REQUEST_BODY_BYTES: u64 = 262_144u64
+pub const MAX_TORRENT_UPLOAD_BODY_BYTES: u64 = 6_291_456u64
 
 pub const SANGRIA_CSP: str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
 
@@ -35,6 +36,51 @@ pub fn sangria_error_response(err: SangriaError) -> http.Response {
             },
         ),
         _ => api_error_response(err.status, err.code, err.message),
+    }
+}
+
+priv fn guard_path_without_query(path: str) -> str {
+    let end: u64 = match try path.find("?") {
+        .Ok(idx) => idx,
+        .Err(_) => path.len(),
+    }
+    if end <= path.len() && path.is_char_boundary(end) {
+        path[0u64..end].clone()
+    } else {
+        path.clone()
+    }
+}
+
+/// Returns the maximum accepted request body size for `method` and `path`.
+/// Only `POST /api/probes/torrent` may exceed the standard 256 KiB cap.
+pub fn request_body_limit_for(method: http.Method, path: str) -> u64 {
+    let normalized_path: str = guard_path_without_query(path)
+    if method is http.Method.Post && normalized_path == "/api/probes/torrent" {
+        MAX_TORRENT_UPLOAD_BODY_BYTES
+    } else {
+        MAX_REQUEST_BODY_BYTES
+    }
+}
+
+/// Returns a 413 `body_too_large` response when the buffered request body exceeds
+/// the route's limit (for example a chunked request without a `Content-Length`).
+pub fn check_request_body_size(req: http.Request) -> Option<http.Response> {
+    let path: str = std.text.from_utf8_slice(req.path()) catch {
+        std.Malformed { .. } => "/",
+    }
+    let limit: u64 = request_body_limit_for(req.method(), path)
+    if req.body_bytes().len > limit {
+        .Some(guard_body_too_large_response(limit))
+    } else {
+        .None
+    }
+}
+
+priv fn guard_body_too_large_response(limit: u64) -> http.Response {
+    if limit == MAX_TORRENT_UPLOAD_BODY_BYTES {
+        api_error_response(413u16, "body_too_large", "Request body exceeds 6 MiB.")
+    } else {
+        api_error_response(413u16, "body_too_large", "Request body exceeds 256 KiB.")
     }
 }
 
@@ -441,6 +487,10 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
         },
     }
 
+    let path: str = std.text.from_utf8_slice(req.path()) catch {
+        std.Malformed { .. } => "/",
+    }
+
     // SEC-10: reject malformed or oversized declared request bodies.
     if req.header("content-length") is .Some(raw_len) {
         let trimmed_len: str = raw_len.trim()
@@ -464,9 +514,10 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
                 )
             },
         }
-        if parsed_len > MAX_REQUEST_BODY_BYTES {
+        let body_limit: u64 = request_body_limit_for(req.method(), path)
+        if parsed_len > body_limit {
             return http.ExchangeHeadVerdict.Reply(
-                api_error_response(413u16, "body_too_large", "Request body exceeds 256 KiB."),
+                guard_body_too_large_response(body_limit),
             )
         }
     }
@@ -491,9 +542,6 @@ pub fn check_request_guard(req: http.Request, extra_allowed_hosts: Vec<str>) -> 
     // SEC-3: whenever Origin is present on a state-changing request, or on a
     // GET/HEAD request to /api or /api/*, its host must equal the Host host.
     // Non-API static GET/HEAD requests ignore Origin so navigation still works.
-    let path: str = std.text.from_utf8_slice(req.path()) catch {
-        std.Malformed { .. } => "/",
-    }
     let api_request: bool = path == "/api" || path.starts_with("/api/")
     if state_changing || api_request {
         if guard_origin_invalid(req, request_host) {
@@ -522,5 +570,5 @@ pub fn apply_security_headers(mut head: http.ResponseHead) needs { std.sys.Stdio
 }
 
 pub fn server_http_config() -> http.Config {
-    http.Config { max_body: MAX_REQUEST_BODY_BYTES }
+    http.Config { max_body: MAX_TORRENT_UPLOAD_BODY_BYTES }
 }
