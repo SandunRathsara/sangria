@@ -1,6 +1,33 @@
 # Sangria — Implementation Status
 
-## Hand-over (final acceptance complete — ready for owner §11 steps)
+## v0.4.0 Implementation Status
+
+- **Wave 0** defined the API, shared models, service interfaces and UI
+  strings for #9–#13.
+- **Wave 1** added aria2 RPC support, configuration and private storage,
+  upload limits, disk checks, the web client and mock responses.
+- **Wave 2** connected the engine and UI for selective torrent downloads
+  (#9), the global speed cap (#10), queue priority (#11), disk-space
+  warnings (#12), and stalled retries and recovery hints (#13).
+- **Wave 3** added local real-aria2 tests for all five features, including
+  SIGTERM restarts, file permissions, cleanup and `sangria doctor`. The
+  README and [screenshots](design/screens/) cover the new controls.
+
+### Automated checks on Linux with aria2 1.37.0
+
+- The daemon passed all 254 tests, check, lint and build.
+- The web app passed all 229 Vitest tests, type checks, lint and build.
+  The compressed bundle used 187.8 KiB of the 300 KiB budget.
+- ShellCheck passed for the installer and all shell scripts. All five
+  AT-13 installer groups passed in Ubuntu 24.04 containers with Podman.
+- Real Playwright passed 13 tests and left no orphan aria2 processes.
+  The optional live magnet test stayed off for the offline run.
+- **Mock Playwright blocked acceptance.** 32 tests passed and one failed.
+  The 44 px touch-target check counted the hidden 1 × 1 px torrent input
+  in the Add dialog. See the [E2E report](../reports/WP-E2E-POLISH.md).
+- All ten screenshot captures completed without console or page errors.
+
+## v0.1.0 hand-over (historical)
 
 - **Project state:** **ALL 50/50 TASKS COMPLETE (Phases 0, 1, 2, 3: T-00..T-69 DONE)!** 43/43 delegated worker tasks passed on the first attempt with zero retries.
 - **Final automated acceptance (`main`):**
