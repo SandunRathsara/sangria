@@ -8,6 +8,8 @@ priv struct CompatFieldSpec {
     pub name: str,
     @std.Json(rename: "type")
     pub kind: str,
+    /// The release that added this field; unset for the original v1 surface.
+    pub since: Option<str> = .None,
 }
 
 @derive(std.Json, std.Eq)
@@ -34,6 +36,7 @@ priv struct CompatEnumSpec {
 priv struct CompatErrorPair {
     pub code: str,
     pub status: u16,
+    pub since: Option<str> = .None,
 }
 
 @derive(std.Json, std.Eq)
@@ -101,6 +104,31 @@ priv fn compat_load_snapshot() -> V1ApiSnapshot
     std.json.decode<V1ApiSnapshot>(raw)?
 }
 
+/// The snapshot without additive fields and error pairs. The fixtures other than
+/// `server.json` were recorded before v0.4.0 and must keep this shape.
+priv fn compat_baseline(snapshot: V1ApiSnapshot) -> V1ApiSnapshot {
+    let out: V1ApiSnapshot = snapshot.clone()
+    let types: Vec<CompatTypeSpec> = Vec.new<CompatTypeSpec>()
+    for spec in snapshot.types {
+        let kept: Vec<CompatFieldSpec> = Vec.new<CompatFieldSpec>()
+        for field in spec.fields {
+            if field.since.is_none() {
+                kept.push(field.clone())
+            }
+        }
+        types.push(CompatTypeSpec { name: spec.name.clone(), fields: kept })
+    }
+    out.types = types
+    let pairs: Vec<CompatErrorPair> = Vec.new<CompatErrorPair>()
+    for pair in snapshot.http_errors {
+        if pair.since.is_none() {
+            pairs.push(pair.clone())
+        }
+    }
+    out.http_errors = pairs
+    out
+}
+
 priv fn compat_load_replay() -> V02ClientReplay
     needs { std.sys.Fs }
     fails { std.sys.IoError, std.Malformed, std.json.Bad } {
@@ -149,7 +177,7 @@ priv fn compat_expected_enums() -> Vec<CompatEnumSpec> {
     })
     out.push(CompatEnumSpec {
         name: "DownloadKind",
-        values: ["http", "ftp", "magnet"],
+        values: ["http", "ftp", "magnet", "torrent"],
     })
     out.push(CompatEnumSpec {
         name: "DownloadStatus",
@@ -222,6 +250,8 @@ priv fn compat_expected_enums() -> Vec<CompatEnumSpec> {
             "bad_order",
             "bad_subscription",
             "dir_unavailable",
+            "bad_torrent",
+            "insufficient_space",
             "internal",
             "engine_unavailable",
         ],
@@ -304,6 +334,9 @@ priv fn compat_expected_http_errors() -> Vec<CompatErrorPair> {
     out.push(CompatErrorPair { code: "bad_order", status: 422u16 })
     out.push(CompatErrorPair { code: "bad_subscription", status: 422u16 })
     out.push(CompatErrorPair { code: "dir_unavailable", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_request", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_torrent", status: 422u16 })
+    out.push(CompatErrorPair { code: "insufficient_space", status: 422u16 })
     out.push(CompatErrorPair { code: "internal", status: 500u16 })
     out.push(CompatErrorPair { code: "engine_unavailable", status: 503u16 })
     out
@@ -589,8 +622,8 @@ priv fn compat_validate_snapshot(snapshot: V1ApiSnapshot) -> Option<str> {
     if compat_find_type(snapshot, snapshot.error_envelope).is_none() {
         return .Some("error envelope type is missing")
     }
-    if snapshot.routes.len() != 27u64 {
-        return .Some("snapshot must declare 27 /api routes")
+    if snapshot.routes.len() != 30u64 {
+        return .Some("snapshot must declare 30 /api routes")
     }
     if snapshot.sse_events.len() != 7u64 {
         return .Some("snapshot must declare 7 SSE events")
@@ -880,6 +913,10 @@ priv fn compat_many_links_text() -> str {
     text
 }
 
+priv fn compat_torrent_b64() -> str {
+    std.enc.base64_str(engine_test_torrent_bytes().view_of(), std.enc.Base64.Standard)
+}
+
 priv fn compat_push_endpoint() -> str {
     "https://fcm.googleapis.com/fcm/send/example-v02-token"
 }
@@ -1006,6 +1043,8 @@ priv fn compat_sample_server() -> ServerInfo {
         active_count: 1u64,
         completed_total: 2u64,
         failed_total: 1u64,
+        max_overall_download_limit_bps: 2_097_152u64,
+        default_download_limit_bps: 0u64,
     }
 }
 
@@ -1054,6 +1093,7 @@ priv fn compat_sample_download(id: u64) -> Download {
 priv fn compat_sample_probe(id: u64) -> Probe {
     let files: Vec<ProbeFile> = Vec.new<ProbeFile>()
     files.push(ProbeFile {
+        index: 1u64,
         path: "Sample/sample.iso",
         total_bytes: 4096u64,
     })
@@ -1082,58 +1122,59 @@ test "v1 snapshot self-checks and validates existing contract fixtures" {
     provide { std.sys.Host } {
         let snapshot: V1ApiSnapshot = compat_load_snapshot()?
         assert compat_validate_snapshot(snapshot).is_none()
-        assert snapshot.http_errors.len() == 32u64
+        assert snapshot.http_errors.len() == 35u64
+        let baseline: V1ApiSnapshot = compat_baseline(snapshot)
         assert snapshot.download_error_codes.len() == 11u64
         assert compat_check_frozen_enums(snapshot).is_none()
         assert compat_check_frozen_http_errors(snapshot).is_none()
 
-        compat_check_fixture_type(snapshot, "health.json", "HealthResponse")?
+        compat_check_fixture_type(baseline, "health.json", "HealthResponse")?
         compat_check_fixture_type(snapshot, "server.json", "ServerInfo")?
-        compat_check_fixture_type(snapshot, "location.json", "Location")?
-        compat_check_fixture_type(snapshot, "fs_list.json", "FsListResponse")?
+        compat_check_fixture_type(baseline, "location.json", "Location")?
+        compat_check_fixture_type(baseline, "fs_list.json", "FsListResponse")?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.queued.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.preparing.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.downloading.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.paused.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.completed.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download.failed.json",
             "Download",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "download_detail.torrent.json",
             "DownloadDetail",
         )?
         compat_check_fixture_type(
-            snapshot,
+            baseline,
             "probe.probing.json",
             "Probe",
         )?
-        compat_check_fixture_type(snapshot, "probe.ready.json", "Probe")?
-        compat_check_fixture_type(snapshot, "probe.failed.json", "Probe")?
-        compat_check_fixture_type(snapshot, "state.json", "StateSnapshot")?
+        compat_check_fixture_type(baseline, "probe.ready.json", "Probe")?
+        compat_check_fixture_type(baseline, "probe.failed.json", "Probe")?
+        compat_check_fixture_type(baseline, "state.json", "StateSnapshot")?
 
         let errors_raw: str =
             std.sys.Fs.read_text("../fixtures/errors.json")?
@@ -1141,10 +1182,10 @@ test "v1 snapshot self-checks and validates existing contract fixtures" {
             std.json.decode<CompatErrorsFixture>(errors_raw)?
         assert errors.http_errors.len() == 32u64
         assert errors.download_errors.len() == 11u64
-        assert snapshot.http_errors.len() == errors.http_errors.len()
+        assert baseline.http_errors.len() == errors.http_errors.len()
         let expected_pairs: Vec<CompatErrorPair> =
             compat_expected_http_errors()
-        assert expected_pairs.len() == 32u64
+        assert expected_pairs.len() == 35u64
         for expected in expected_pairs {
             assert compat_error_pair_exists(
                 snapshot.http_errors,
@@ -1155,6 +1196,10 @@ test "v1 snapshot self-checks and validates existing contract fixtures" {
             assert compat_fixture_has_error_pair(
                 errors.http_errors,
                 code,
+                expected.status,
+            ) == compat_error_pair_exists(
+                baseline.http_errors,
+                expected.code,
                 expected.status,
             )
         }
@@ -1169,7 +1214,7 @@ test "v1 snapshot self-checks and validates existing contract fixtures" {
                 item.status,
             )
         }
-        for pair in snapshot.http_errors {
+        for pair in baseline.http_errors {
             assert compat_fixture_has_error_pair(
                 errors.http_errors,
                 pair.code,
@@ -1276,8 +1321,16 @@ test "v1 snapshot validator rejects removals renames retypes and accepts additiv
             health_bad_enum,
         ).is_some()
 
+        // A current daemon must send the v0.4.0 fields; the old shape lacks them.
+        let current: V1ApiSnapshot = snapshot.clone()
+        let snapshot: V1ApiSnapshot = compat_baseline(current)
         let state_valid: str =
             compat_state_payload(true, false, false)
+        assert compat_validate_json(
+            current,
+            "StateSnapshot",
+            state_valid,
+        ).is_some()
         assert compat_validate_json(
             snapshot,
             "StateSnapshot",
@@ -1461,7 +1514,7 @@ test "v1 snapshot matches live exchange routes and payloads" {
                 ),
                 CompatPush(push_subs),
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let router: http.Router = http.compile_exchange()?
                         let total: u64 = http.Router.len(router)
@@ -1551,7 +1604,7 @@ test "v1 snapshot matches live exchange routes and payloads" {
                             } else if key == "POST /api/downloads/{id}/retry" {
                                 fake_aria2_fail(
                                     fake_state,
-                                    "gid-4",
+                                    "gid-5",
                                     3i64,
                                     "HTTP 404",
                                 )
@@ -1560,6 +1613,40 @@ test "v1 snapshot matches live exchange routes and payloads" {
                                 req = http.TestReq.post("/api/downloads/1/retry")
                                     .host(host)
                                     .body_json("{}")
+                            } else if key == "POST /api/probes/torrent" {
+                                fake_aria2_set_torrent_fixture(
+                                    fake_state,
+                                    "Album",
+                                    engine_test_album_files("/home/u/Downloads"),
+                                    .None,
+                                )
+                                req = http.TestReq.post("/api/probes/torrent")
+                                    .host(host)
+                                    .json(CreateTorrentProbeRequest {
+                                        filename: .Some("album.torrent"),
+                                        torrent_base64: compat_torrent_b64(),
+                                    })
+                            } else if key == "POST /api/downloads/{id}/queue" {
+                                // Retry gave it gid-6; wait behind the active ones.
+                                std.sync.Shared.with_mutex<FakeAria2State, ()>(
+                                    fake_state,
+                                    |mut st: FakeAria2State| {
+                                        for job in mut st.jobs {
+                                            if job.gid == "gid-6" {
+                                                job.status = "waiting"
+                                            }
+                                        }
+                                    },
+                                )
+                                req = http.TestReq.post("/api/downloads/1/queue")
+                                    .host(host)
+                                    .json(QueueActionRequest { action: "top" })
+                            } else if key == "PATCH /api/settings" {
+                                req = http.TestReq.patch("/api/settings")
+                                    .host(host)
+                                    .json(UpdateSettingsRequest {
+                                        max_overall_download_limit_bps: .Some(0u64),
+                                    })
                             } else if key == "DELETE /api/downloads/{id}" {
                                 req = http.TestReq.delete(
                                     "/api/downloads/1?delete_files=false",
@@ -2137,6 +2224,25 @@ test "v1 snapshot matches live exchange routes and payloads" {
                             409u16,
                         )?
 
+                        let bad_action = srv.call(
+                            http.TestReq.post("/api/downloads/${err_download.id}/queue")
+                                .host(host)
+                                .json(QueueActionRequest { action: "bottom" }),
+                        )
+                        compat_expect_error(
+                            bad_action, snapshot, "bad_request", 422u16,
+                        )?
+                        let bad_torrent = srv.call(
+                            http.TestReq.post("/api/probes/torrent")
+                                .host(host)
+                                .json(CreateTorrentProbeRequest {
+                                    torrent_base64: "ZGU=",
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_torrent, snapshot, "bad_torrent", 422u16,
+                        )?
+
                         // Push disabled through a Push.Off exchange.
                         provide { Push.Off } {
                             provide { SangriaExchange("/web", extra_hosts) } {
@@ -2252,7 +2358,7 @@ test "v02 client replay succeeds against live exchange" {
                 ),
                 CompatPush(push_subs),
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
                         for step in replay.steps {

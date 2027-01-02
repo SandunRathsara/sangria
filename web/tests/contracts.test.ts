@@ -61,6 +61,8 @@ describe('contract fixtures', () => {
     expect(s.push.enabled).toBe(true);
     expect(typeof s.completed_total).toBe('number');
     expect(typeof s.failed_total).toBe('number');
+    expect(s.max_overall_download_limit_bps).toBe(0);
+    expect(s.default_download_limit_bps).toBe(0);
   });
 
   it('validates location.json and icon set', () => {
@@ -90,7 +92,7 @@ describe('contract fixtures', () => {
       const dl = readFixture<Download>(`download.${status}.json`);
       expect(dl.status).toBe(status);
       expect(typeof dl.id).toBe('number');
-      expect(['http', 'ftp', 'magnet']).toContain(dl.kind);
+      expect(['http', 'ftp', 'magnet', 'torrent']).toContain(dl.kind);
       expect(typeof dl.location_name).toBe('string');
       if (status === 'failed') {
         expect(dl.error).not.toBeNull();
@@ -160,6 +162,8 @@ describe('contract fixtures', () => {
 interface SnapshotFieldSpec {
   name: string;
   type: string;
+  /** The release that added this field; absent for the original v1 surface. */
+  since?: string;
 }
 
 interface SnapshotTypeSpec {
@@ -187,6 +191,7 @@ interface SnapshotEnumSpec {
 interface SnapshotErrorPair {
   code: string;
   status: number;
+  since?: string;
 }
 
 interface ApiSnapshot {
@@ -247,8 +252,17 @@ const EXPECTED_TYPE_FIELDS: Record<string, readonly string[]> = {
     'added_at_ms',
     'started_at_ms',
     'finished_at_ms',
+    'queue_position',
+    'stalled',
+    'stalled_since_ms',
   ]),
-  DownloadFile: typedKeys<DownloadFile>(['path', 'total_bytes', 'completed_bytes']),
+  DownloadFile: typedKeys<DownloadFile>([
+    'index',
+    'path',
+    'total_bytes',
+    'completed_bytes',
+    'selected',
+  ]),
   DownloadDetail: typedKeys<DownloadDetail>([
     'id',
     'kind',
@@ -270,10 +284,13 @@ const EXPECTED_TYPE_FIELDS: Record<string, readonly string[]> = {
     'added_at_ms',
     'started_at_ms',
     'finished_at_ms',
+    'queue_position',
+    'stalled',
+    'stalled_since_ms',
     'average_speed_bps',
     'files',
   ]),
-  ProbeFile: typedKeys<ProbeFile>(['path', 'total_bytes']),
+  ProbeFile: typedKeys<ProbeFile>(['index', 'path', 'total_bytes']),
   Probe: typedKeys<Probe>([
     'id',
     'status',
@@ -310,6 +327,8 @@ const EXPECTED_TYPE_FIELDS: Record<string, readonly string[]> = {
     'active_count',
     'completed_total',
     'failed_total',
+    'max_overall_download_limit_bps',
+    'default_download_limit_bps',
   ]),
   StateSnapshot: typedKeys<StateSnapshot>(['server', 'downloads', 'locations', 'probes']),
   RejectedLink: typedKeys<RejectedLink>(['line', 'text', 'reason']),
@@ -325,6 +344,13 @@ const EXPECTED_TYPE_FIELDS: Record<string, readonly string[]> = {
   IdEvent: typedKeys<IdEventPayload>(['id']),
   ApiErrorDetail: typedKeys<ApiErrorDetail>(['code', 'message']),
   ApiErrorEnvelope: typedKeys<ApiErrorEnvelope>(['error']),
+  SpaceErrorDetail: typedKeys<ApiErrorDetail>([
+    'code',
+    'message',
+    'needed_bytes',
+    'available_bytes',
+  ]),
+  SpaceErrorEnvelope: typedKeys<ApiErrorEnvelope>(['error']),
 };
 
 const EXPECTED_API_ERROR_CODES: readonly ApiErrorCode[] = [
@@ -356,6 +382,8 @@ const EXPECTED_API_ERROR_CODES: readonly ApiErrorCode[] = [
   'bad_order',
   'bad_subscription',
   'dir_unavailable',
+  'bad_torrent',
+  'insufficient_space',
   'internal',
   'engine_unavailable',
 ];
@@ -381,7 +409,7 @@ const EXPECTED_ENUMS = {
     'restarting',
     'unavailable',
   ] as const satisfies readonly EngineState[],
-  DownloadKind: ['http', 'ftp', 'magnet'] as const satisfies readonly DownloadKind[],
+  DownloadKind: ['http', 'ftp', 'magnet', 'torrent'] as const satisfies readonly DownloadKind[],
   DownloadStatus: [
     'queued',
     'preparing',
@@ -433,6 +461,9 @@ const EXPECTED_HTTP_ERRORS: ReadonlyArray<SnapshotErrorPair> = [
   { code: 'bad_order', status: 422 },
   { code: 'bad_subscription', status: 422 },
   { code: 'dir_unavailable', status: 422 },
+  { code: 'bad_request', status: 422, since: '0.4.0' },
+  { code: 'bad_torrent', status: 422, since: '0.4.0' },
+  { code: 'insufficient_space', status: 422, since: '0.4.0' },
   { code: 'internal', status: 500 },
   { code: 'engine_unavailable', status: 503 },
 ];
@@ -445,6 +476,7 @@ const EXPECTED_ROUTES: ReadonlyArray<readonly [string, string, number]> = [
   ['GET', '/api/probes/{id}', 200],
   ['POST', '/api/probes/{id}/retry', 200],
   ['DELETE', '/api/probes/{id}', 204],
+  ['POST', '/api/probes/torrent', 200],
   ['POST', '/api/downloads', 201],
   ['GET', '/api/downloads', 200],
   ['POST', '/api/downloads/pause-all', 200],
@@ -454,7 +486,9 @@ const EXPECTED_ROUTES: ReadonlyArray<readonly [string, string, number]> = [
   ['POST', '/api/downloads/{id}/pause', 200],
   ['POST', '/api/downloads/{id}/resume', 200],
   ['POST', '/api/downloads/{id}/retry', 200],
+  ['POST', '/api/downloads/{id}/queue', 200],
   ['DELETE', '/api/downloads/{id}', 204],
+  ['PATCH', '/api/settings', 200],
   ['GET', '/api/locations', 200],
   ['POST', '/api/locations', 201],
   ['PUT', '/api/locations/order', 200],
@@ -487,6 +521,21 @@ function snapshotEnum(snapshot: ApiSnapshot, name: string): SnapshotEnumSpec {
   const spec = snapshot.enums.find((item) => item.name === name);
   if (!spec) throw new Error(`snapshot enum not found: ${name}`);
   return spec;
+}
+
+/**
+ * The snapshot without additive fields and error pairs. Every fixture except
+ * `server.json` was recorded before v0.4.0 and keeps this shape.
+ */
+function baselineSnapshot(snapshot: ApiSnapshot): ApiSnapshot {
+  return {
+    ...snapshot,
+    types: snapshot.types.map((spec) => ({
+      ...spec,
+      fields: spec.fields.filter((field) => field.since === undefined),
+    })),
+    http_errors: snapshot.http_errors.filter((pair) => pair.since === undefined),
+  };
 }
 
 function jsonKind(value: unknown): string {
@@ -589,12 +638,13 @@ function validateSnapshotJson(
 
 describe('v1 API compatibility snapshot', () => {
   const snapshot = readFixture<ApiSnapshot>('v1_api_snapshot.json');
+  const baseline = baselineSnapshot(snapshot);
 
   it('declares the complete v1 /api route surface', () => {
     expect(snapshot.schema).toBe(1);
     expect(snapshot.api_version).toBe('v1');
     expect(snapshot.error_envelope).toBe('ApiErrorEnvelope');
-    expect(snapshot.routes).toHaveLength(27);
+    expect(snapshot.routes).toHaveLength(30);
 
     const actualRoutes = snapshot.routes
       .map((route) => `${route.method} ${route.path} ${route.status}`)
@@ -694,11 +744,13 @@ describe('v1 API compatibility snapshot', () => {
       http_errors: Array<{ status: number; body: ApiErrorEnvelope }>;
       download_errors: DownloadError[];
     }>('errors.json');
-    const expectedPairs = EXPECTED_HTTP_ERRORS.map((item) => `${item.status} ${item.code}`).sort();
+    const expectedPairs = EXPECTED_HTTP_ERRORS.filter((item) => item.since === undefined)
+      .map((item) => `${item.status} ${item.code}`)
+      .sort();
     const fixturePairs = errors.http_errors
       .map((item) => `${item.status} ${item.body.error.code}`)
       .sort();
-    const snapshotPairs = snapshot.http_errors.map((item) => `${item.status} ${item.code}`).sort();
+    const snapshotPairs = baseline.http_errors.map((item) => `${item.status} ${item.code}`).sort();
     expect(fixturePairs).toEqual(expectedPairs);
     expect(snapshotPairs).toEqual(expectedPairs);
     expect(errors.download_errors.map((item) => item.code)).toEqual([
@@ -728,7 +780,8 @@ describe('v1 API compatibility snapshot', () => {
     ];
     for (const [file, typeName] of fixtures) {
       const value = readFixture<unknown>(file);
-      expect(validateSnapshotJson(snapshot, typeName, value), `${file} -> ${typeName}`).toBeNull();
+      const shape = file === 'server.json' ? snapshot : baseline;
+      expect(validateSnapshotJson(shape, typeName, value), `${file} -> ${typeName}`).toBeNull();
     }
   });
 
@@ -770,15 +823,19 @@ describe('v1 API compatibility snapshot', () => {
     expect(badEnum).toContain('not in frozen enum:EngineState');
 
     const state = readFixture<StateSnapshot>('state.json');
+    // A current daemon must send the v0.4.0 fields; the recorded state lacks them.
+    expect(validateSnapshotJson(snapshot, 'StateSnapshot', state)).toContain(
+      "missing required key 'max_overall_download_limit_bps'",
+    );
     const stateRecord = JSON.parse(JSON.stringify(state)) as {
       server: { engine: Record<string, unknown>; extra?: boolean };
       downloads: unknown;
       extra_top?: number;
     };
-    expect(validateSnapshotJson(snapshot, 'StateSnapshot', stateRecord)).toBeNull();
+    expect(validateSnapshotJson(baseline, 'StateSnapshot', stateRecord)).toBeNull();
 
     delete stateRecord.server.engine.state;
-    const nestedRemoved = validateSnapshotJson(snapshot, 'StateSnapshot', stateRecord);
+    const nestedRemoved = validateSnapshotJson(baseline, 'StateSnapshot', stateRecord);
     expect(nestedRemoved).toContain("missing required key 'state'");
 
     const retypedState = JSON.parse(JSON.stringify(state)) as {
@@ -787,14 +844,14 @@ describe('v1 API compatibility snapshot', () => {
       extra_top?: number;
     };
     retypedState.downloads = {};
-    expect(validateSnapshotJson(snapshot, 'StateSnapshot', retypedState)).toContain(
+    expect(validateSnapshotJson(baseline, 'StateSnapshot', retypedState)).toContain(
       'expected array',
     );
 
     retypedState.downloads = state.downloads;
     retypedState.server.extra = true;
     retypedState.extra_top = 1;
-    expect(validateSnapshotJson(snapshot, 'StateSnapshot', retypedState)).toBeNull();
+    expect(validateSnapshotJson(baseline, 'StateSnapshot', retypedState)).toBeNull();
   });
 
   it('validates the recorded v0.2.0 client replay fixture', () => {

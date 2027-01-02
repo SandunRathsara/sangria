@@ -1,7 +1,7 @@
 namespace sangria
 
 // Automated route security matrix for SEC-2, SEC-3, SEC-9, and SEC-10.
-// Sweeps every route mounted by SangriaExchange (29 total: 27 API routes plus
+// Sweeps every route mounted by SangriaExchange (32 total: 30 API routes plus
 // / and /assets/app.js) across Host allow-listing, Origin checks, Content-Type,
 // body-size limits, and security response headers.
 
@@ -55,6 +55,25 @@ priv fn matrix_routes() -> Vec<MatrixRoute> {
     routes.push(MatrixRoute {
         method: http.Method.Delete,
         target: "/api/probes/1",
+        is_api: true,
+        is_mutating: true,
+    })
+
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/probes/torrent",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Post,
+        target: "/api/downloads/1/queue",
+        is_api: true,
+        is_mutating: true,
+    })
+    routes.push(MatrixRoute {
+        method: http.Method.Patch,
+        target: "/api/settings",
         is_api: true,
         is_mutating: true,
     })
@@ -339,7 +358,7 @@ test "security_matrix_host_allowlist_all_routes" {
         defer engine_st.release_mutex()
 
         let routes: Vec<MatrixRoute> = matrix_routes()
-        assert routes.len() == 29u64
+        assert routes.len() == 32u64
         let api_count: u64 = 0u64
         let mutating_count: u64 = 0u64
         for route in routes {
@@ -350,8 +369,8 @@ test "security_matrix_host_allowlist_all_routes" {
                 mutating_count = mutating_count + 1u64
             }
         }
-        assert api_count == 27u64
-        assert mutating_count == 19u64
+        assert api_count == 30u64
+        assert mutating_count == 22u64
 
         let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
         let extra_hosts: Vec<str> = Vec.new<str>()
@@ -367,10 +386,10 @@ test "security_matrix_host_allowlist_all_routes" {
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let router: http.Router = http.compile_exchange()?
-                        assert http.Router.len(router) == 29u64
+                        assert http.Router.len(router) == 32u64
                         assert http.Router.len(router) == routes.len()
                         let srv: http.TestServer = http.TestServer.new()?
                         for route in routes {
@@ -451,7 +470,7 @@ test "security_matrix_origin_guard_all_api_routes" {
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
                         let api_seen: u64 = 0u64
@@ -516,7 +535,7 @@ test "security_matrix_origin_guard_all_api_routes" {
                                 matrix_assert_route_accepted(static_ok)
                             }
                         }
-                        assert api_seen == 27u64
+                        assert api_seen == 30u64
                     }
                 }
             }
@@ -563,7 +582,7 @@ test "security_matrix_content_type_required_on_mutations" {
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
                         let mutations_seen: u64 = 0u64
@@ -599,7 +618,7 @@ test "security_matrix_content_type_required_on_mutations" {
                                 )
                             }
                         }
-                        assert mutations_seen == 19u64
+                        assert mutations_seen == 22u64
                     }
                 }
             }
@@ -646,19 +665,24 @@ test "security_matrix_oversized_body_413_all_routes" {
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
                         let checked: u64 = 0u64
                         for route in routes {
                             checked = checked + 1u64
                             let req: http.TestReq = matrix_valid_req(route, "127.0.0.1:7264")
-                            let req: http.TestReq =
-                                req.header("Content-Length", "262145")
+                            // Uploaded torrents may use up to 6 MiB.
+                            let declared: str = if route.target == "/api/probes/torrent" {
+                                "6291457"
+                            } else {
+                                "262145"
+                            }
+                            let req: http.TestReq = req.header("Content-Length", declared)
                             let res: http.TestRes = srv.call(req)
                             matrix_assert_error(res, 413u16, "body_too_large")
                         }
-                        assert checked == 29u64
+                        assert checked == 32u64
                     }
                 }
             }
@@ -704,7 +728,7 @@ test "security_matrix_security_headers" {
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
 
@@ -739,6 +763,207 @@ test "security_matrix_security_headers" {
                         )
                         matrix_assert_error(bad_origin, 403u16, "forbidden_origin")
                         matrix_assert_security_headers(bad_origin)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A request with a chunked body of 256 KiB, or one byte more when `over`.
+/// It carries no Content-Length.
+priv fn matrix_chunked_req(
+    method: http.Method,
+    target: str,
+    over: bool,
+) -> http.TestReq {
+    let chunk: Vec<u8> = Vec.filled<u8>(4096u64, 97u8)
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0u64..64u64 {
+        wire.push_str("1000\r\n")
+        wire.push_bytes(chunk.view_of())
+        wire.push_str("\r\n")
+    }
+    if over {
+        wire.push_str("1\r\na\r\n")
+    }
+    wire.push_str("0\r\n\r\n")
+    let encoded: Vec<u8> = wire.into_vec()
+    http.TestReq.new(method, target)
+        .host("127.0.0.1:7264")
+        .header("Content-Type", "application/json")
+        .header("Transfer-Encoding", "chunked")
+        .body_bytes(encoded.view_of())
+}
+
+test "security_matrix_chunked_bodies_over_256_kib_get_json_413" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer =
+                            http.TestServer.new(server_http_config())?
+                        // No Content-Length, so only the handler can enforce the cap.
+                        for target in ["/api/probes", "/api/settings", "/api/nope"] {
+                            let method: http.Method = if target == "/api/settings" {
+                                http.Method.Patch
+                            } else {
+                                http.Method.Post
+                            }
+                            let over: http.TestRes = srv.call(
+                                matrix_chunked_req(method, target, true),
+                            )
+                            matrix_assert_error(over, 413u16, "body_too_large")
+                            matrix_assert_security_headers(over)
+                        }
+                        // At the cap the body reaches the JSON decoder.
+                        let at_cap: http.TestRes = srv.call(
+                            matrix_chunked_req(http.Method.Post, "/api/probes", false),
+                        )
+                        matrix_assert_error(at_cap, 400u16, "bad_json")
+                        // The upload route takes more, and still checks its own JSON.
+                        let upload: http.TestRes = srv.call(
+                            matrix_chunked_req(
+                                http.Method.Post, "/api/probes/torrent", true,
+                            ),
+                        )
+                        matrix_assert_error(upload, 400u16, "bad_json")
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "insufficient_space_envelope_reaches_the_client_and_keeps_the_probe" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        matrix_setup_web()?
+        let fake_state: std.sync.Shared<std.sync.Mutex<FakeAria2State>> = fake_aria2_new()
+        let active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            std.sync.Shared.new_mutex<Vec<ActiveSource>>(Vec.new<ActiveSource>())
+        let active_for_probes: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+            active_sources.share()
+        let probes_st: std.sync.Shared<std.sync.Mutex<ProbesState>> = probes_state_new()
+        let engine_st: std.sync.Shared<std.sync.Mutex<EngineState>> = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo { state: "running", version: .Some("1.37.0") }
+        let info: DiskSpaceInfo = DiskSpaceInfo {
+            mount_point: "/",
+            available_bytes: 104_858_199u64,
+            total_bytes: 1_000_000_000u64,
+        }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live("/home/u", "/home/u/Downloads", "u"),
+                Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
+                Push.Off,
+            } {
+                provide { DiskSpace.Fixed(info), Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+                        let host: str = "127.0.0.1:7264"
+                        fake_aria2_set_torrent_fixture(
+                            fake_state,
+                            "Album",
+                            engine_test_album_files("/home/u/Downloads"),
+                            .None,
+                        )
+                        let probed: http.TestRes = srv.call(
+                            http.TestReq.post("/api/probes/torrent").host(host).json(
+                                CreateTorrentProbeRequest {
+                                    filename: .Some("album.torrent"),
+                                    torrent_base64: std.enc.base64_str(
+                                        engine_test_torrent_bytes().view_of(),
+                                        std.enc.Base64.Standard,
+                                    ),
+                                },
+                            ),
+                        )
+                        assert probed.status == 200u16
+                        let probe: Probe = probed.json<Probe>()?
+                        let start: StartDownloadRequest = StartDownloadRequest {
+                            probe_id: probe.id,
+                            location_id: .Some(1u64),
+                        }
+                        // All files need 600 bytes; 599 are free beyond the reserve.
+                        let full: http.TestRes =
+                            srv.call(http.TestReq.post("/api/downloads").host(host).json(start))
+                        assert full.status == 422u16
+                        let env: SpaceErrorEnvelope = full.json<SpaceErrorEnvelope>()?
+                        assert env.error.code == "insufficient_space"
+                        assert env.error.needed_bytes == 600u64
+                        assert env.error.available_bytes == 104_858_199u64
+
+                        // The probe is still there, and two of the files do fit.
+                        let fits: StartDownloadRequest = start.clone()
+                        fits.select_files = .Some([1u64, 3u64])
+                        let started: http.TestRes =
+                            srv.call(http.TestReq.post("/api/downloads").host(host).json(fits))
+                        assert started.status == 201u16
+                        let dl: Download = started.json<Download>()?
+                        let detail: http.TestRes = srv.call(
+                            http.TestReq.get("/api/downloads/${dl.id}").host(host),
+                        )
+                        let files: Vec<DownloadFile> = detail.json<DownloadDetail>()?.files
+                        assert files.len() == 3u64
+                        assert files[0].selected
+                        assert !files[1].selected
+                        assert files[2].index == 3u64
                     }
                 }
             }

@@ -9,7 +9,7 @@
     },
     {
       "name": "DownloadKind",
-      "values": ["http", "ftp", "magnet"]
+      "values": ["http", "ftp", "magnet", "torrent"]
     },
     {
       "name": "DownloadStatus",
@@ -75,6 +75,8 @@
         "bad_order",
         "bad_subscription",
         "dir_unavailable",
+        "bad_torrent",
+        "insufficient_space",
         "internal",
         "engine_unavailable"
       ]
@@ -135,15 +137,20 @@
         { "name": "error", "type": "nullable_object:DownloadError" },
         { "name": "added_at_ms", "type": "number" },
         { "name": "started_at_ms", "type": "nullable_number" },
-        { "name": "finished_at_ms", "type": "nullable_number" }
+        { "name": "finished_at_ms", "type": "nullable_number" },
+        { "name": "queue_position", "type": "nullable_number", "since": "0.4.0" },
+        { "name": "stalled", "type": "boolean", "since": "0.4.0" },
+        { "name": "stalled_since_ms", "type": "nullable_number", "since": "0.4.0" }
       ]
     },
     {
       "name": "DownloadFile",
       "fields": [
+        { "name": "index", "type": "number", "since": "0.4.0" },
         { "name": "path", "type": "string" },
         { "name": "total_bytes", "type": "number" },
-        { "name": "completed_bytes", "type": "number" }
+        { "name": "completed_bytes", "type": "number" },
+        { "name": "selected", "type": "boolean", "since": "0.4.0" }
       ]
     },
     {
@@ -169,6 +176,9 @@
         { "name": "added_at_ms", "type": "number" },
         { "name": "started_at_ms", "type": "nullable_number" },
         { "name": "finished_at_ms", "type": "nullable_number" },
+        { "name": "queue_position", "type": "nullable_number", "since": "0.4.0" },
+        { "name": "stalled", "type": "boolean", "since": "0.4.0" },
+        { "name": "stalled_since_ms", "type": "nullable_number", "since": "0.4.0" },
         { "name": "average_speed_bps", "type": "number" },
         { "name": "files", "type": "array:DownloadFile" }
       ]
@@ -176,6 +186,7 @@
     {
       "name": "ProbeFile",
       "fields": [
+        { "name": "index", "type": "number", "since": "0.4.0" },
         { "name": "path", "type": "string" },
         { "name": "total_bytes", "type": "number" }
       ]
@@ -235,7 +246,9 @@
         { "name": "speed_bps", "type": "number" },
         { "name": "active_count", "type": "number" },
         { "name": "completed_total", "type": "number" },
-        { "name": "failed_total", "type": "number" }
+        { "name": "failed_total", "type": "number" },
+        { "name": "max_overall_download_limit_bps", "type": "number", "since": "0.4.0" },
+        { "name": "default_download_limit_bps", "type": "number", "since": "0.4.0" }
       ]
     },
     {
@@ -336,6 +349,21 @@
       "fields": [
         { "name": "error", "type": "object:ApiErrorDetail" }
       ]
+    },
+    {
+      "name": "SpaceErrorDetail",
+      "fields": [
+        { "name": "code", "type": "enum:ApiErrorCode" },
+        { "name": "message", "type": "string" },
+        { "name": "needed_bytes", "type": "number" },
+        { "name": "available_bytes", "type": "number" }
+      ]
+    },
+    {
+      "name": "SpaceErrorEnvelope",
+      "fields": [
+        { "name": "error", "type": "object:SpaceErrorDetail" }
+      ]
     }
   ],
   "routes": [
@@ -351,6 +379,7 @@
     { "method": "GET", "path": "/api/probes/{id}", "status": 200, "response": "Probe" },
     { "method": "POST", "path": "/api/probes/{id}/retry", "status": 200, "response": "Probe" },
     { "method": "DELETE", "path": "/api/probes/{id}", "status": 204, "response": null },
+    { "method": "POST", "path": "/api/probes/torrent", "status": 200, "response": "Probe" },
     { "method": "POST", "path": "/api/downloads", "status": 201, "response": "Download" },
     {
       "method": "GET",
@@ -400,7 +429,14 @@
       "status": 200,
       "response": "Download"
     },
+    {
+      "method": "POST",
+      "path": "/api/downloads/{id}/queue",
+      "status": 200,
+      "response": "Download"
+    },
     { "method": "DELETE", "path": "/api/downloads/{id}", "status": 204, "response": null },
+    { "method": "PATCH", "path": "/api/settings", "status": 200, "response": "ServerInfo" },
     {
       "method": "GET",
       "path": "/api/locations",
@@ -462,6 +498,9 @@
     { "code": "bad_order", "status": 422 },
     { "code": "bad_subscription", "status": 422 },
     { "code": "dir_unavailable", "status": 422 },
+    { "code": "bad_request", "status": 422, "since": "0.4.0" },
+    { "code": "bad_torrent", "status": 422, "since": "0.4.0" },
+    { "code": "insufficient_space", "status": 422, "since": "0.4.0" },
     { "code": "internal", "status": 500 },
     { "code": "engine_unavailable", "status": 503 }
   ],

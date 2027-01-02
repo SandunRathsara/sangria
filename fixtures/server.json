@@ -13,5 +13,7 @@
   "speed_bps": 5242880,
   "active_count": 1,
   "completed_total": 131,
-  "failed_total": 6
+  "failed_total": 6,
+  "max_overall_download_limit_bps": 0,
+  "default_download_limit_bps": 0
 }

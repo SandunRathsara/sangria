@@ -77,14 +77,17 @@ All request and response bodies are UTF-8 JSON with `snake_case` field names.
 A value that is not known is `null`; response fields are never omitted.
 Success statuses are `200`, `201`, `202`, and `204`. Every state-changing request
 (methods other than `GET` and `HEAD`) must send
-`Content-Type: application/json`; request bodies are limited to 256 KiB.
+`Content-Type: application/json`; request bodies are limited to 256 KiB,
+except `POST /api/probes/torrent`, which accepts up to 6 MiB.
 `Host` must be `127.0.0.1`, `localhost`, `*.ts.net`, or listed in
 `server.allowed_hosts`. When `Origin` is present, its host must match `Host`
 on all `/api/*` requests.
 
 ### Routes
 
-The v1 API surface has 27 routes:
+The v1 API surface has 30 routes. `POST /api/probes/torrent`,
+`POST /api/downloads/{id}/queue` and `PATCH /api/settings` were added in
+v0.4.0:
 
 | Route | Success | Response body |
 |---|---|---|
@@ -95,6 +98,7 @@ The v1 API surface has 27 routes:
 | `GET /api/probes/{id}` | `200` | `Probe` |
 | `POST /api/probes/{id}/retry` | `200` | `Probe` |
 | `DELETE /api/probes/{id}` | `204` | none |
+| `POST /api/probes/torrent` | `200` | `Probe` |
 | `POST /api/downloads` | `201` | `Download` |
 | `GET /api/downloads` | `200` | `DownloadPageResponse` |
 | `POST /api/downloads/pause-all` | `200` | `AffectedResponse` |
@@ -104,7 +108,9 @@ The v1 API surface has 27 routes:
 | `POST /api/downloads/{id}/pause` | `200` | `Download` |
 | `POST /api/downloads/{id}/resume` | `200` | `Download` |
 | `POST /api/downloads/{id}/retry` | `200` | `Download` |
+| `POST /api/downloads/{id}/queue` | `200` | `Download` |
 | `DELETE /api/downloads/{id}` | `204` | none |
+| `PATCH /api/settings` | `200` | `ServerInfo` |
 | `GET /api/locations` | `200` | `LocationsResponse` |
 | `POST /api/locations` | `201` | `Location` |
 | `PUT /api/locations/order` | `200` | `LocationsResponse` |
@@ -132,16 +138,27 @@ fallback). A missing path whose last segment has a file extension returns
 ```text
 POST /api/probes
   { "text": string }                       (lines; maximum 50)
+POST /api/probes/torrent
+  { "filename"?: string | null,
+    "torrent_base64": string }             (at most 4 MiB decoded)
 POST /api/probes/{id}/retry                {}
 POST /api/downloads
   { "probe_id": number,
     "location_id"?: number | null,
     "dir"?: string | null,
-    "name"?: string | null }
+    "name"?: string | null,
+    "select_files"?: [number] | null,      (1-based; null = all files;
+                                            torrents only, else 422)
+    "ignore_space_check"?: boolean }       (defaults to false)
   exactly one of location_id and dir must be non-null
 POST /api/downloads/{id}/pause             {}
 POST /api/downloads/{id}/resume            {}
 POST /api/downloads/{id}/retry             {}
+POST /api/downloads/{id}/queue             { "action": "top" | "up" | "down" }
+PATCH /api/settings
+  { "max_overall_download_limit_bps": number | null }
+  0 = unlimited; null = back to the config.toml default;
+  the key is required: without it 422 missing_parameter
 POST /api/downloads/pause-all              {}
 POST /api/downloads/resume-all             {}
 POST /api/downloads/clear-finished         {}
@@ -188,6 +205,8 @@ ServerInfo
   active_count: number
   completed_total: number
   failed_total: number
+  max_overall_download_limit_bps: number   (since v0.4.0; 0 = unlimited)
+  default_download_limit_bps: number       (since v0.4.0)
 
 StateSnapshot
   server: ServerInfo
@@ -216,6 +235,9 @@ Download
   added_at_ms: number
   started_at_ms: number | null
   finished_at_ms: number | null
+  queue_position: number | null            (since v0.4.0; 0 = next)
+  stalled: boolean                         (since v0.4.0)
+  stalled_since_ms: number | null          (since v0.4.0)
 
 DownloadDetail
   all Download fields, plus:
@@ -223,9 +245,11 @@ DownloadDetail
   files: DownloadFile[]
 
 DownloadFile
+  index: number                            (since v0.4.0; 1-based)
   path: string
   total_bytes: number
   completed_bytes: number
+  selected: boolean                        (since v0.4.0)
 
 DownloadError
   code: enum DownloadErrorCode
@@ -248,6 +272,7 @@ Probe
   duplicate_of: number | null
 
 ProbeFile
+  index: number                            (since v0.4.0; 1-based)
   path: string
   total_bytes: number
 
@@ -313,7 +338,7 @@ IdEvent
 Frozen v1 enum values (JSON strings):
 
 - `EngineState`: `starting`, `running`, `restarting`, `unavailable`
-- `DownloadKind`: `http`, `ftp`, `magnet`
+- `DownloadKind`: `http`, `ftp`, `magnet`, `torrent` (since v0.4.0)
 - `DownloadStatus`: `queued`, `preparing`, `downloading`, `paused`,
   `completed`, `failed`
 - `ProbeStatus`: `probing`, `ready`, `failed`
@@ -354,6 +379,9 @@ HTTP errors use the envelope:
 { "error": { "code": "dir_unavailable", "message": "Human-readable text." } }
 ```
 
+`422 insufficient_space` (since v0.4.0) carries two more numbers in the same
+`error` object: `needed_bytes` and `available_bytes`.
+
 The complete set of frozen v1 `{ code, status }` error pairs:
 
 - `400`: `bad_json`, `bad_request`, `bad_path` (invalid static path)
@@ -368,7 +396,9 @@ The complete set of frozen v1 `{ code, status }` error pairs:
 - `413`: `body_too_large`
 - `422`: `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`,
   `bad_path` (invalid folder-browser path), `bad_order`,
-  `bad_subscription`, `dir_unavailable`
+  `bad_subscription`, `dir_unavailable`; since v0.4.0 also `bad_request`
+  (invalid `select_files`, queue action or speed limit), `bad_torrent` and
+  `insufficient_space`
 - `500`: `internal`
 - `503`: `engine_unavailable`
 
@@ -376,8 +406,9 @@ Both the code and the HTTP status are frozen; changing the status paired with
 an existing error code requires `2.0.0`. `bad_subscription` remains `422`.
 `bad_path` is `400` for invalid static paths and `422` for invalid
 folder-browser paths. Malformed HTTP framing (invalid `Content-Length`, missing
-HTTP/1.1 `Host`, or an oversized chunked body) is rejected by the embedded HTTP
-server before the JSON error envelope applies. `bad_config` is a CLI/config-file
+HTTP/1.1 `Host`, or a chunked body over 6 MiB) is rejected by the embedded HTTP
+server before the JSON error envelope applies. A smaller chunked body over the
+route's own limit gets the normal `413 body_too_large`. `bad_config` is a CLI/config-file
 diagnostic (printed to stderr, exit code `1`), not an HTTP API error code.
 
 A failed download or probe carries an embedded `DownloadError` object
@@ -401,9 +432,11 @@ to the home directory.
 | `aria2.rpc_port` | integer `1..65535` | `7265` |
 | `aria2.max_concurrent_downloads` | integer `1..20` | `3` |
 | `aria2.connections_per_download` | integer `1..16` | `8` |
+| `aria2.max_overall_download_limit` | integer or string (`K`/`M` suffix) | `"0"` |
 | `aria2.extra_options` | string array | `[]` |
 | `downloads.default_dir` | string | `"~/Downloads"` |
 | `downloads.history_limit` | integer `100..100000` | `2000` |
+| `downloads.stall_timeout_seconds` | integer `>= 0` (`0` disables) | `60` |
 | `torrent.seed_minutes` | integer `>= 0` | `0` |
 | `push.enabled` | boolean | `true` |
 | `push.contact` | string (`https:` or `mailto:`) | `"https://github.com/SandunRathsara/sangria"` |
@@ -442,7 +475,15 @@ and the store to return its empty default.
   `{ "schema": 1, "next_id": number, "downloads": [StoredDownload] }`.
   `StoredDownload` has `schema: 1` plus the `Download` fields except the
   live-only `speed_bps`, `eta_seconds`, `connections`, `seeders`, plus
-  `gid: string | null` and `average_speed_bps: number`.
+  `gid: string | null` and `average_speed_bps: number`. It also omits the
+  live-only `queue_position`, `stalled` and `stalled_since_ms`. Since v0.4.0
+  it may hold `selected_files: [number] | null` and `info_hash: string | null`.
+- `settings.json` (since v0.4.0):
+  `{ "schema": 1, "max_overall_download_limit_bps": number | null }`; `null`
+  or a missing file means the `config.toml` default.
+- `torrents/<id>.torrent` (since v0.4.0): the uploaded metadata of a `torrent`
+  download, used by retry and recovery and deleted with the download. It is
+  plain bencode without a `schema` field.
 - `locations.json`:
   `{ "schema": 1, "next_id": number, "locations": [StoredLocation] }`.
   `StoredLocation` is `Location` without `available`: `id`, `name`, `path`,
@@ -564,7 +605,10 @@ skips `tailscale serve` cleanup.
   endpoint and valid RFC 8291 keys). Adding new routes, SSE events, or HTTP
   error pairs to `fixtures/v1_api_snapshot.json` in a future minor release
   requires updating the pinned baseline counts in `daemon/compat_tests.blood`
-  and `web/tests/contracts.test.ts`.
+  and `web/tests/contracts.test.ts`. Fields and error pairs added after the
+  first v1 surface carry a `"since"` version in the snapshot. Live responses
+  must contain them; fixtures recorded before that version are checked
+  against the snapshot without them.
 - `web/tests/contracts.test.ts` validates the snapshot against the TypeScript
   web contract types, enums, HTTP error pairs, SSE events, and existing
   fixtures, and runs the same additive-only and enum validator negative tests.

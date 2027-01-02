@@ -1,14 +1,18 @@
 namespace sangria
 
 // Probe lifecycle: batch creation, HTTP/FTP dry-run previews (§9.4),
-// magnet metadata previews (§9.5), 20 s HTTP/FTP timeout (ADD-6),
+// magnet metadata previews (§9.5), uploaded .torrent previews (§3.2),
+// 20 s HTTP/FTP timeout (ADD-6),
 // duplicate detection (ADD-12), retry/cancel/take, and automatic
 // 30-minute expiry (ADD-10).
 
 pub struct ActiveSource {
     pub download_id: u64,
     pub source: str,
+    pub info_hash: Option<str> = .None,
 }
+
+priv const MAX_PROBE_FILES: u64 = 1000u64
 
 pub struct ProbeEntry {
     pub probe: Probe,
@@ -16,6 +20,8 @@ pub struct ProbeEntry {
     pub followed_gid: Option<str>,
     pub probe_dir: str,
     pub created_at_ms: u64,
+    pub torrent_bytes: Option<Vec<u8>> = .None,
+    pub info_hash: Option<str> = .None,
 }
 
 pub struct ProbesState {
@@ -60,12 +66,7 @@ priv fn best_effort_remove_result(gid: str) needs { Aria2 } {
 }
 
 priv fn cleanup_entry_jobs(entry: ProbeEntry) needs { Aria2 } {
-    if entry.gid is .Some(gid) {
-        best_effort_remove(gid)
-    }
-    if entry.followed_gid is .Some(followed_gid) {
-        best_effort_remove(followed_gid)
-    }
+    engine_drop_jobs(entry.gid, entry.followed_gid)
 }
 
 priv struct ProbeJobSpec {
@@ -112,6 +113,40 @@ priv fn lookup_duplicate(
             .None
         },
     )
+}
+
+priv fn lookup_duplicate_info_hash(
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+    info_hash: Option<str>,
+) -> Option<u64> {
+    if info_hash.is_none() {
+        return .None
+    }
+    std.sync.Shared.with_mutex<Vec<ActiveSource>, Option<u64>>(
+        active_sources,
+        |mut entries: Vec<ActiveSource>| -> Option<u64> {
+            for item in entries {
+                if item.info_hash == info_hash {
+                    return .Some(item.download_id)
+                }
+            }
+            .None
+        },
+    )
+}
+
+/// Lower-case hex form, so hashes from aria2 and from links compare equal.
+pub fn normalize_info_hash(raw: Option<str>) -> Option<str> {
+    match raw {
+        .Some(value) => {
+            if value.is_empty() {
+                .None
+            } else {
+                .Some(std.text.ascii_lower_str(value))
+            }
+        },
+        .None => .None,
+    }
 }
 
 priv fn allocate_probe_id(
@@ -195,6 +230,58 @@ priv fn state_update_probe(
     )
 }
 
+priv fn state_set_info_hash(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    id: u64,
+    info_hash: Option<str>,
+) {
+    std.sync.Shared.with_mutex<ProbesState, ()>(
+        state,
+        |mut st: ProbesState| {
+            for entry in mut st.entries {
+                if entry.probe.id == id {
+                    entry.info_hash = info_hash.clone()
+                }
+            }
+        },
+    )
+}
+
+priv fn find_entry(
+    state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
+    id: u64,
+) -> Option<ProbeEntry> {
+    std.sync.Shared.with_mutex<ProbesState, Option<ProbeEntry>>(
+        state,
+        |mut st: ProbesState| -> Option<ProbeEntry> {
+            for entry in st.entries {
+                if entry.probe.id == id {
+                    return .Some(entry.clone())
+                }
+            }
+            .None
+        },
+    )
+}
+
+priv fn is_torrent_kind(kind: str) -> bool {
+    kind == "magnet" || kind == "torrent"
+}
+
+/// HTTP/FTP dry-run jobs never outlive the probe, so only BitTorrent jobs are
+/// handed over.
+priv fn taken_from_entry(entry: ProbeEntry) -> TakenProbe {
+    let hand_over: bool = is_torrent_kind(entry.probe.kind)
+    TakenProbe {
+        probe: entry.probe.clone(),
+        gid: if hand_over { entry.gid.clone() } else { .None },
+        followed_gid: if hand_over { entry.followed_gid.clone() } else { .None },
+        probe_dir: entry.probe_dir.clone(),
+        torrent_bytes: entry.torrent_bytes.clone(),
+        info_hash: entry.info_hash.clone(),
+    }
+}
+
 priv fn take_entry(
     state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
     id: u64,
@@ -225,7 +312,9 @@ priv fn take_entry(
     )
 }
 
-priv fn list_entries(
+// Entries the tick still has to advance. Ready entries are skipped so their
+// .torrent bytes are not copied once per second.
+priv fn list_probing_entries(
     state: std.sync.Shared<std.sync.Mutex<ProbesState>>,
 ) -> Vec<ProbeEntry> {
     std.sync.Shared.with_mutex<ProbesState, Vec<ProbeEntry>>(
@@ -233,7 +322,9 @@ priv fn list_entries(
         |mut st: ProbesState| -> Vec<ProbeEntry> {
             let out: Vec<ProbeEntry> = Vec.new<ProbeEntry>()
             for entry in st.entries {
-                out.push(entry.clone())
+                if entry.probe.status == "probing" {
+                    out.push(entry.clone())
+                }
             }
             out
         },
@@ -315,7 +406,7 @@ priv fn strip_probe_dir_prefix(dir: str, path: str) -> Option<str> {
     }
 }
 
-priv fn magnet_probe_relative_path(
+priv fn torrent_probe_relative_path(
     primary_dir: str,
     fallback_dir: str,
     path: str,
@@ -333,7 +424,7 @@ priv fn magnet_probe_relative_path(
     path.clone()
 }
 
-priv fn build_magnet_probe_files(
+priv fn build_torrent_probe_files(
     entries: Vec<Aria2FileEntry>,
     primary_dir: str,
     fallback_dir: str,
@@ -343,9 +434,10 @@ priv fn build_magnet_probe_files(
     for entry in entries {
         if !entry.path.starts_with("[METADATA]") {
             count = std.u64.saturating_add(count, 1u64)
-            if files.len() < 20u64 {
+            if files.len() < MAX_PROBE_FILES {
                 files.push(ProbeFile {
-                    path: magnet_probe_relative_path(
+                    index: if entry.index > 0u64 { entry.index } else { count },
+                    path: torrent_probe_relative_path(
                         primary_dir,
                         fallback_dir,
                         entry.path,
@@ -365,6 +457,7 @@ priv fn tick_magnet_probe(
     metadata_job: Aria2Job,
     by_gid: Map<str, Aria2Job>,
     default_dir: str,
+    active_sources: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
 ) needs { Aria2, Events } {
     let probe: Probe = entry.probe.clone()
     let id: u64 = probe.id
@@ -422,7 +515,8 @@ priv fn tick_magnet_probe(
     } else if metadata_status == "complete" {
         let followed_opt: Option<str> = metadata_job.followed_by.get_cloned(0u64)
         if followed_opt is .Some(r_gid) {
-            best_effort_remove_result(metadata_gid)
+            // The metadata job is the only link to the real one, so it stays until
+            // that is stored. Without a status the next tick tries again.
             let r_opt: Option<Aria2Job> = match by_gid.lookup_str(r_gid.clone()) {
                 .Some(found) => .Some(found),
                 .None => {
@@ -454,7 +548,7 @@ priv fn tick_magnet_probe(
                 } else {
                     r_dir.clone()
                 }
-                let built: (Vec<ProbeFile>, u64) = build_magnet_probe_files(
+                let built: (Vec<ProbeFile>, u64) = build_torrent_probe_files(
                     entries,
                     primary_dir,
                     default_dir,
@@ -478,6 +572,17 @@ priv fn tick_magnet_probe(
                 } else {
                     probe.total_bytes
                 }
+                let job_hash: Option<str> = if r_job.info_hash.is_some() {
+                    r_job.info_hash.clone()
+                } else {
+                    metadata_job.info_hash.clone()
+                }
+                let info_hash: Option<str> = normalize_info_hash(job_hash)
+                let duplicate: Option<u64> = if probe.duplicate_of.is_some() {
+                    probe.duplicate_of
+                } else {
+                    lookup_duplicate_info_hash(active_sources, info_hash)
+                }
                 let updated: Probe = Probe {
                     id: probe.id,
                     status: "ready",
@@ -491,16 +596,22 @@ priv fn tick_magnet_probe(
                     peers: .Some(r_job.connections),
                     started_at_ms: probe.started_at_ms,
                     error: .None,
-                    duplicate_of: probe.duplicate_of,
+                    duplicate_of: duplicate,
                 }
-                let _ = state_update_probe(
+                state_set_info_hash(state, id, info_hash)
+                let stored: Option<Probe> = state_update_probe(
                     state,
                     id,
                     updated,
                     .None,
                     .Some(r_gid.clone()),
                 )
-                Events.publish(SseEvent.Probe(updated))
+                // Cancelled or started meanwhile: whoever took the probe has the
+                // metadata job and needs its result to find the real one.
+                if stored.is_some() {
+                    best_effort_remove_result(metadata_gid)
+                    Events.publish(SseEvent.Probe(updated))
+                }
             }
         } else {
             best_effort_remove_result(metadata_gid)
@@ -527,6 +638,37 @@ priv fn tick_magnet_probe(
             Events.publish(SseEvent.Probe(updated))
         }
     }
+}
+
+/// Decodes an upload: `422 bad_torrent` for empty or invalid base64 and
+/// `413 body_too_large` above 4 MiB decoded (api-contract §3.2).
+priv fn decode_torrent_upload(torrent_b64: str) -> Vec<u8> fails { SangriaError } {
+    let bytes: Vec<u8> = std.enc.base64_decode_vec(
+        torrent_b64.trim(),
+        std.enc.Base64.Standard,
+    ) catch {
+        std.Malformed { .. } => fail bad_torrent_error(),
+    }
+    if bytes.len() > MAX_TORRENT_BYTES {
+        fail sangria_error(
+            413u16,
+            "body_too_large",
+            "The torrent file is larger than 4 MiB.",
+        )
+    }
+    bytes
+}
+
+/// Display name of an upload, cut to 255 bytes.
+priv fn torrent_source_name(filename: Option<str>) -> str {
+    let trimmed: str = (filename ?? "").trim()
+    if trimmed.is_empty() {
+        return "upload.torrent"
+    }
+    if trimmed.len() <= 255u64 {
+        return trimmed
+    }
+    trimmed[0u64..trimmed.floor_char_boundary(255u64)].clone()
 }
 
 pub layer Probes.Live(
@@ -679,63 +821,84 @@ pub layer Probes.Live(
             .Some(found) => found,
             .None => fail probe_not_found_error(),
         }
-        let is_magnet: bool = entry.probe.kind == "magnet"
-        let returned_gid: Option<str> = if is_magnet {
-            entry.gid.clone()
-        } else {
-            .None
-        }
-        let returned_followed: Option<str> = if is_magnet {
-            entry.followed_gid.clone()
-        } else {
-            .None
-        }
-        if !is_magnet {
-            if entry.gid is .Some(gid) {
-                best_effort_remove(gid)
-            }
-            if entry.followed_gid is .Some(followed_gid) {
-                best_effort_remove(followed_gid)
-            }
+        let taken: TakenProbe = taken_from_entry(entry)
+        if !is_torrent_kind(entry.probe.kind) {
+            cleanup_entry_jobs(entry)
         }
         Events.publish(SseEvent.ProbeRemoved(id))
-        TakenProbe {
-            probe: entry.probe.clone(),
-            gid: returned_gid,
-            followed_gid: returned_followed,
-            probe_dir: entry.probe_dir.clone(),
-        }
+        taken
     }
 
     fn create_torrent(
-        _filename: Option<str>,
-        _torrent_b64: str,
-        _now_ms: u64,
+        filename: Option<str>,
+        torrent_b64: str,
+        now_ms: u64,
     ) -> Probe fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "create_torrent not implemented yet.")
+        let bytes: Vec<u8> = decode_torrent_upload(torrent_b64)?
+        // aria2 must never see a file that fails this check (SIGFPE guard).
+        let meta: TorrentMeta = validate_torrent_bytes(bytes)?
+        let source: str = torrent_source_name(filename)
+        let gid: str = Aria2.add_torrent(
+            std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard),
+            [
+                Aria2Option { key: "pause", value: "true" },
+                Aria2Option { key: "dir", value: default_dir.clone() },
+            ],
+        )?
+        let described: Result<(Aria2Job, Vec<Aria2FileEntry>), SangriaError> = try {
+            (Aria2.tell_status(gid)?, Aria2.get_files(gid)?)
+        }
+        let (job, entries): (Aria2Job, Vec<Aria2FileEntry>) = match described {
+            .Ok(pair) => pair,
+            .Err(err) => {
+                best_effort_remove(gid)
+                fail err
+            },
+        }
+        let total: u64 = sum_aria2_file_lengths(entries)
+        let (files, file_count): (Vec<ProbeFile>, u64) =
+            build_torrent_probe_files(entries, job.dir, default_dir)
+        let probe: Probe = Probe {
+            id: allocate_probe_id(state),
+            status: "ready",
+            kind: "torrent",
+            source: source.clone(),
+            host: .None,
+            name: job.bt_name.clone() ?? source,
+            total_bytes: .Some(total),
+            file_count,
+            files,
+            peers: .None,
+            started_at_ms: now_ms,
+            error: .None,
+            duplicate_of: lookup_duplicate_info_hash(
+                active_sources,
+                .Some(meta.info_hash.clone()),
+            ),
+        }
+        append_entry(state, ProbeEntry {
+            probe: probe.clone(),
+            gid: .Some(gid),
+            followed_gid: .None,
+            probe_dir: default_dir.clone(),
+            created_at_ms: now_ms,
+            torrent_bytes: .Some(bytes),
+            info_hash: .Some(meta.info_hash.clone()),
+        })
+        Events.publish(SseEvent.Probe(probe.clone()))
+        probe
     }
 
     fn peek(id: u64) -> TakenProbe fails { SangriaError } {
-        let found: Option<ProbeEntry> = std.sync.Shared.with_mutex<ProbesState, Option<ProbeEntry>>(
-            state,
-            |mut st: ProbesState| -> Option<ProbeEntry> {
-                for entry in st.entries {
-                    if entry.probe.id == id {
-                        return .Some(entry.clone())
-                    }
-                }
-                .None
+        match find_entry(state, id) {
+            .Some(entry) => {
+                // Retry must also recognize an active HTTP/FTP dry run. Only
+                // take() relinquishes ownership, and never for a dry run.
+                let peeked: TakenProbe = taken_from_entry(entry)
+                peeked.gid = entry.gid.clone()
+                peeked
             },
-        )
-        let entry: ProbeEntry = match found {
-            .Some(e) => e,
-            .None => fail sangria_error(404u16, "probe_not_found", "This preview was not found."),
-        }
-        TakenProbe {
-            probe: entry.probe.clone(),
-            gid: entry.gid.clone(),
-            followed_gid: entry.followed_gid.clone(),
-            probe_dir: entry.probe_dir.clone(),
+            .None => fail probe_not_found_error(),
         }
     }
 
@@ -758,7 +921,7 @@ pub layer Probes.Live(
             by_gid.insert(job.gid.clone(), job.clone())
         }
 
-        let snapshot: Vec<ProbeEntry> = list_entries(state)
+        let snapshot: Vec<ProbeEntry> = list_probing_entries(state)
         for entry in snapshot {
             let is_http_probe: bool =
                 entry.probe.status == "probing" && entry.probe.kind != "magnet"
@@ -892,6 +1055,7 @@ pub layer Probes.Live(
                                 metadata_job,
                                 by_gid,
                                 default_dir,
+                                active_sources,
                             )
                         },
                         .None => (),
