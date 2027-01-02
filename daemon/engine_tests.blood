@@ -2994,9 +2994,38 @@ priv fn engine_test_fault_after(
             faults,
             |mut st: EngineFaultState| -> Option<str> { st.modes.lookup(name) },
         )
-    if mode == .Some("lost") {
+    if mode == .Some("lost_offline") {
+        engine_test_set_faults(faults, [("tell_all", "refuse")])
+    }
+    if mode == .Some("lost") || mode == .Some("lost_offline") {
         fail sangria_error(503u16, "engine_unavailable", "The answer of $name was lost.")
     }
+}
+
+// The base fake always generates its own ID. Simulate aria2 honoring the
+// requested URI GID before a response can be lost. Torrent tests deliberately
+// keep the generated ID so they require the saved torrent's info-hash.
+priv fn engine_test_uri_gid(
+    fake: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    generated: str,
+    options: Vec<Aria2Option>,
+) -> str {
+    for option in options {
+        if option.key == "gid" {
+            std.sync.Shared.with_mutex<FakeAria2State, ()>(
+                fake,
+                |mut st: FakeAria2State| {
+                    for job in mut st.jobs {
+                        if job.gid == generated {
+                            job.gid = option.value.clone()
+                        }
+                    }
+                },
+            )
+            return option.value.clone()
+        }
+    }
+    generated.clone()
 }
 
 // Wraps the fake. Selection and unpause calls also lock the engine state, so code
@@ -3008,7 +3037,8 @@ pub layer Aria2.EngineTestFaults(
 ): Aria2 needs { Aria2 } {
     fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError } {
         let _ = engine_test_fault_before(faults, "add_uri")?
-        let out: str = Aria2.add_uri(uris, options)?
+        let generated: str = Aria2.add_uri(uris, options)?
+        let out: str = engine_test_uri_gid(fake, generated, options)
         engine_test_fault_after(faults, "add_uri")?
         out
     }

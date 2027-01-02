@@ -32,6 +32,7 @@ pub struct EngineOptions {
 pub struct EngineState {
     pub downloads_file: DownloadsFile,
     pub live: Map<u64, LiveMetrics>,
+    pub retrying: Set<u64>,
     pub last_published: Map<u64, Download>,
     pub last_persist_ms: u64,
     pub dirty_progress: bool,
@@ -64,6 +65,7 @@ pub fn engine_state_with_options(
     std.sync.Shared.new_mutex<EngineState>(EngineState {
         downloads_file: downloads_file.clone(),
         live: Map.new<u64, LiveMetrics>(),
+        retrying: Set.new<u64>(),
         last_published: Map.new<u64, Download>(),
         last_persist_ms: 0u64,
         dirty_progress: false,
@@ -196,7 +198,19 @@ priv fn engine_relative_to_dir(dir: str, path: str) -> str {
     path.clone()
 }
 
-priv fn engine_build_files(dir: str, entries: Vec<Aria2FileEntry>) -> Vec<DownloadFile> {
+// A refused select-file leaves every aria2 flag true. Only an explicit
+// one-based index can establish membership in a stored selection.
+priv fn engine_file_selected(dl: StoredDownload, index: u64, selected: bool) -> bool {
+    if dl.selected_files is .Some(indexes) {
+        return selected && index > 0u64 && indexes.contains(index)
+    }
+    selected
+}
+
+priv fn engine_build_files(
+    dl: StoredDownload,
+    entries: Vec<Aria2FileEntry>,
+) -> Vec<DownloadFile> {
     let out: Vec<DownloadFile> = Vec.new<DownloadFile>()
     let total: u64 = entries.len()
     let limit: u64 = if total > 2000u64 { 2000u64 } else { total }
@@ -206,8 +220,8 @@ priv fn engine_build_files(dir: str, entries: Vec<Aria2FileEntry>) -> Vec<Downlo
             if !entry.path.starts_with("[METADATA]") {
                 out.push(DownloadFile {
                     index: if entry.index > 0u64 { entry.index } else { i + 1u64 },
-                    selected: entry.selected,
-                    path: engine_relative_to_dir(dir, entry.path),
+                    selected: engine_file_selected(dl, entry.index, entry.selected),
+                    path: engine_relative_to_dir(dl.dir, entry.path),
                     total_bytes: entry.length,
                     completed_bytes: entry.completed_length,
                 })
@@ -247,7 +261,9 @@ priv fn engine_update_files(
     }
     if new_path.is_none() {
         if job.files.get_cloned(0u64) is .Some(first) {
-            if !first.path.is_empty() && !first.path.starts_with("[METADATA]") {
+            if engine_file_selected(dl, first.index, first.selected)
+                && !first.path.is_empty() && !first.path.starts_with("[METADATA]")
+            {
                 new_path = .Some(first.path.clone())
                 let base: str = engine_basename(first.path)
                 if !base.is_empty() {
@@ -600,12 +616,15 @@ pub fn engine_detail(
     let files: Vec<DownloadFile> = Vec.new<DownloadFile>()
     if live_opt is .Some(metrics) {
         files = metrics.files.clone()
+        for file in mut files {
+            file.selected = engine_file_selected(stored, file.index, file.selected)
+        }
     }
     let finished: bool = engine_is_finished(stored.status)
     if !finished && stored.gid is .Some(gid) {
         let fetched: Option<Vec<Aria2FileEntry>> = engine_fetch_files(gid)
         if fetched is .Some(entries) {
-            let converted: Vec<DownloadFile> = engine_build_files(stored.dir, entries)
+            let converted: Vec<DownloadFile> = engine_build_files(stored, entries)
             if converted.len() > 0u64 {
                 files = converted
             }
@@ -723,6 +742,7 @@ pub struct EngineJobSpec {
     pub info_hash: Option<str> = .None,
     pub paused: bool = false,
     pub resume: bool = false,
+    pub retry_gid: Option<str> = .None,
 }
 
 priv fn engine_select_file_option(selected: Vec<u64>) -> Aria2Option {
@@ -743,10 +763,9 @@ pub fn engine_added_status(spec: EngineJobSpec) -> str {
     }
 }
 
-/// Checks the torrent of a job before aria2 sees it. Saved files may have
-/// changed on disk: an invalid one can crash aria2, and a valid one of another
-/// torrent would download the wrong content.
-pub fn engine_check_job_spec(spec: EngineJobSpec) fails { SangriaError } {
+/// Checks saved torrent data before aria2 sees it and returns the verified
+/// info-hash for reconciliation, including for older records without a hash.
+pub fn engine_check_job_spec(spec: EngineJobSpec) -> Option<str> fails { SangriaError } {
     if spec.torrent_bytes is .Some(bytes) {
         let meta: TorrentMeta = validate_torrent_bytes(bytes)?
         if spec.info_hash is .Some(expected) {
@@ -758,6 +777,7 @@ pub fn engine_check_job_spec(spec: EngineJobSpec) fails { SangriaError } {
                 )
             }
         }
+        return .Some(meta.info_hash)
     } else if spec.kind == "torrent" {
         fail sangria_error(
             422u16,
@@ -765,13 +785,14 @@ pub fn engine_check_job_spec(spec: EngineJobSpec) fails { SangriaError } {
             "The saved torrent file is missing. Add the torrent again.",
         )
     }
+    normalize_info_hash(spec.info_hash)
 }
 
 /// Creates the aria2 job and returns its GID.
 pub fn engine_add_job(
     spec: EngineJobSpec,
 ) -> str needs { Aria2 } fails { SangriaError } {
-    engine_check_job_spec(spec)?
+    let _ = engine_check_job_spec(spec)?
     let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
     options.push(Aria2Option { key: "dir", value: spec.dir.clone() })
     if engine_is_torrent(spec.kind) {
@@ -783,6 +804,9 @@ pub fn engine_add_job(
     }
     if spec.paused {
         options.push(Aria2Option { key: "pause", value: "true" })
+    }
+    if spec.retry_gid is .Some(gid) {
+        options.push(Aria2Option { key: "gid", value: gid.clone() })
     }
     if spec.resume {
         options.push(Aria2Option { key: "continue", value: "true" })
@@ -1341,10 +1365,10 @@ pub fn engine_queue_positions(
     positions
 }
 
-priv fn engine_selected_length(files: Vec<Aria2FileEntry>) -> u64 {
+priv fn engine_selected_length(dl: StoredDownload, files: Vec<Aria2FileEntry>) -> u64 {
     let total: u64 = 0u64
     for file in files {
-        if file.selected {
+        if engine_file_selected(dl, file.index, file.selected) {
             total = std.u64.saturating_add(total, file.length)
         }
     }
@@ -1491,18 +1515,18 @@ priv fn engine_tick_download(
                             progress_changed = true
                         }
                     } else {
-                        let summed: u64 = engine_selected_length(job.files)
+                        let summed: u64 = engine_selected_length(dl, job.files)
                         if summed > 0u64 && dl.total_bytes != .Some(summed) {
                             dl.total_bytes = .Some(summed)
                             progress_changed = true
                         }
                     }
                     let old_completed: u64 = dl.completed_bytes
-                    if next_status == "downloading"
-                        && job.completed_length < dl.completed_bytes
-                    {
-                        // DL-4: keep the higher completed value while downloading.
-                    } else {
+                    // A replacement reports zero while queued or fetching
+                    // metadata, then counts up again as it verifies partial data.
+                    let in_progress: bool = next_status == "queued"
+                        || engine_is_active(next_status)
+                    if !in_progress || job.completed_length >= old_completed {
                         dl.completed_bytes = job.completed_length
                     }
                     if dl.completed_bytes != old_completed {
@@ -1526,7 +1550,7 @@ priv fn engine_tick_download(
                         dl.status = next_status.clone()
                         status_changed = true
                     }
-                    let files: Vec<DownloadFile> = engine_build_files(dl.dir, job.files)
+                    let files: Vec<DownloadFile> = engine_build_files(dl, job.files)
                     let metrics: LiveMetrics =
                         engine_live_for_status(dl, job, next_status, files)
                     if next_status == "queued" {

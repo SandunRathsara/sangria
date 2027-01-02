@@ -891,7 +891,13 @@ pub layer Probes.Live(
 
     fn peek(id: u64) -> TakenProbe fails { SangriaError } {
         match find_entry(state, id) {
-            .Some(entry) => taken_from_entry(entry),
+            .Some(entry) => {
+                // Retry must also recognize an active HTTP/FTP dry run. Only
+                // take() relinquishes ownership, and never for a dry run.
+                let peeked: TakenProbe = taken_from_entry(entry)
+                peeked.gid = entry.gid.clone()
+                peeked
+            },
             .None => fail probe_not_found_error(),
         }
     }

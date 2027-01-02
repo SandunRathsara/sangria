@@ -321,7 +321,9 @@ test "pause_resume_retry_transitions_and_bad_status_409" {
             state: "starting",
             version: .None,
         }
-        provide { Store.Files("/data", 2000u64) } {
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
+        provide { Store.Files("/data", 2000u64), Probes.EngineTestStub(probes) } {
             provide {
                 Aria2.Fake(aria_handle),
                 Supervisor.Fixed(running),
@@ -1362,7 +1364,10 @@ test "retry_stalled_download_keeps_identity_and_partial_data" {
         let engine = engine_state_new(file, "host", "/home/test")
         defer engine.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_handle),
             Supervisor.Fixed(eng_info),
@@ -1438,7 +1443,10 @@ test "retry_and_remove_use_the_saved_torrent" {
         let engine = engine_state_new(file, "host", "/home/test")
         defer engine.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_handle),
             Supervisor.Fixed(eng_info),
@@ -1612,7 +1620,10 @@ test "retry_checks_the_saved_torrent_before_it_touches_the_old_job" {
         defer engine.release_mutex()
         defer engine_1.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_1),
             Supervisor.Fixed(eng_info),
@@ -1692,7 +1703,10 @@ test "retry_adds_nothing_until_the_old_job_is_confirmed_gone" {
         defer engine.release_mutex()
         defer engine_1.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_1),
             Supervisor.Fixed(eng_info),
@@ -1774,7 +1788,10 @@ test "retry_accepts_a_removal_whose_answer_was_lost" {
         defer engine.release_mutex()
         defer engine_1.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_1),
             Supervisor.Fixed(eng_info),
@@ -1830,7 +1847,10 @@ test "retry_of_a_stalled_magnet_also_removes_its_new_real_job" {
         defer engine.release_mutex()
         defer engine_1.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_1),
             Supervisor.Fixed(eng_info),
@@ -1889,7 +1909,10 @@ test "retry_that_cannot_create_the_new_job_becomes_a_failed_download" {
         defer engine.release_mutex()
         defer engine_1.release_mutex()
         let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
         provide {
+            Probes.EngineTestStub(probes),
             Store.Files("/data", 2000u64),
             Aria2.Fake(aria_1),
             Supervisor.Fixed(eng_info),
@@ -2203,6 +2226,352 @@ test "update_settings_undoes_a_limit_whose_answer_was_lost" {
                 assert Store.load_settings()?.max_overall_download_limit_bps == .Some(4096u64)
                 assert ea_events(ev_log).len() == 1u64
             }
+        }
+    }
+}
+
+test "remove_after_refused_magnet_selection_checks_live_and_cached_indexes" {
+    for mode in ["live", "cached", "missing"] {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+            let aria = fake_aria2_new()
+            let base = aria.share()
+            let view_aria = aria.share()
+            defer aria.release_mutex()
+            defer base.release_mutex()
+            defer view_aria.release_mutex()
+            let faults = engine_test_faults_new()
+            let control = faults.share()
+            defer faults.release_mutex()
+            defer control.release_mutex()
+            let events = std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+            defer events.release_mutex()
+            let dl: StoredDownload = ea_selected_magnet(1u64, "meta")
+            dl.status = "preparing"
+            let engine = ea_new_state([dl])
+            let handle = engine.share()
+            defer engine.release_mutex()
+            defer handle.release_mutex()
+            provide {
+                Store.Files("/data", 2000u64),
+                Aria2.Fake(base),
+                Supervisor.Fixed(EngineInfo { state: "running", version: .None }),
+                Events.Recorder(events),
+                Push.Off,
+            } {
+                provide { Aria2.EngineTestFaults(control, view_aria, handle) } {
+                    std.sys.Fs.make_dir_all("/downloads/Album")?
+                    for name in ["a.txt", "b.txt", "c.txt", "a.txt.aria2"] {
+                        std.sys.write_text("/downloads/Album/$name", "x")?
+                    }
+                    ea_add_jobs(aria, [ea_job_one("meta", "active", "/downloads", "[METADATA]")])
+                    let real: str = fake_aria2_complete_magnet_metadata(
+                        aria, "meta", "Album", engine_test_album_files("/downloads"), true,
+                    )
+                    engine_test_set_faults(faults, [("change_option", "refuse")])
+                    engine_tick(engine, Aria2.tell_all()?, 2000u64)
+                    assert ea_job_status(aria, real) == "paused"
+                    assert ea_selected(aria, real) == [1u64, 2u64, 3u64]
+                    let detail: DownloadDetail = engine_detail(engine, 1u64)?
+                    assert detail.status == "paused"
+                    assert detail.files.len() == 3u64
+                    for file in detail.files {
+                        assert file.selected == (file.index == 2u64)
+                    }
+                    let .Some(metrics) = ea_live_get(engine, 1u64) else {
+                        assert false
+                        return
+                    }
+                    assert metrics.files == detail.files
+                    if mode != "live" {
+                        engine_test_set_faults(faults, [("get_files", "refuse")])
+                        // A stale cache and primary path must not grant deletion rights.
+                        for file in mut metrics.files {
+                            file.selected = true
+                        }
+                        if mode == "missing" {
+                            metrics.files = []
+                        }
+                        ea_set_live(engine, 1u64, metrics, .None)
+                        for file in engine_detail(engine, 1u64)?.files {
+                            assert file.selected == (file.index == 2u64)
+                        }
+                        std.sync.Shared.with_mutex<EngineState, ()>(
+                            engine,
+                            |mut st: EngineState| {
+                                for item in mut st.downloads_file.downloads {
+                                    item.path = .Some("/downloads/Album/a.txt")
+                                }
+                            },
+                        )
+                    }
+                    engine_remove(engine, 1u64, true)?
+                    assert ea_exists("/downloads/Album/a.txt")
+                    assert ea_exists("/downloads/Album/a.txt.aria2")
+                    assert ea_exists("/downloads/Album/b.txt") == (mode == "missing")
+                    assert ea_exists("/downloads/Album/c.txt")
+                }
+            }
+        }
+    }
+}
+
+test "retry_preserves_partial_bytes_while_queued_and_fetching_magnet_metadata" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let base = aria.share()
+        defer aria.release_mutex()
+        defer base.release_mutex()
+        let events = std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer events.release_mutex()
+        let dl: StoredDownload = ea_stored(
+            1u64, "magnet", "failed", "/downloads", "Album", .None,
+        )
+        dl.completed_bytes = 300u64
+        let engine = ea_new_state([dl])
+        defer engine.release_mutex()
+        let probes = engine_test_probes_new([])
+        defer probes.release_mutex()
+        provide {
+            Probes.EngineTestStub(probes),
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(base),
+            Supervisor.Fixed(EngineInfo { state: "running", version: .None }),
+            Events.Recorder(events),
+            Push.Off,
+        } {
+            assert engine_retry(engine, 1u64, 11_000u64)?.completed_bytes == 300u64
+            let .Some(stored) = ea_stored_get(engine, 1u64) else {
+                assert false
+                return
+            }
+            let meta: str = stored.gid ?? ""
+            engine_test_set_job(aria, meta, "waiting")
+            engine_tick(engine, Aria2.tell_all()?, 12_000u64)
+            let queued: DownloadDetail = engine_detail(engine, 1u64)?
+            assert queued.status == "queued"
+            assert queued.completed_bytes == 300u64
+
+            engine_test_set_job(aria, meta, "active")
+            engine_tick(engine, Aria2.tell_all()?, 13_000u64)
+            let preparing: DownloadDetail = engine_detail(engine, 1u64)?
+            assert preparing.status == "preparing"
+            assert preparing.completed_bytes == 300u64
+
+            let real: str = fake_aria2_complete_magnet_metadata(
+                aria, meta, "Album", engine_test_album_files("/downloads"), true,
+            )
+            fake_aria2_advance(aria, real, 600u64, 150u64, 10u64, 1u64)
+            engine_tick(engine, Aria2.tell_all()?, 14_000u64)
+            let active: DownloadDetail = engine_detail(engine, 1u64)?
+            assert active.status == "downloading"
+            assert active.completed_bytes == 300u64
+            fake_aria2_advance(aria, real, 600u64, 301u64, 10u64, 1u64)
+            engine_tick(engine, Aria2.tell_all()?, 15_000u64)
+            assert engine_detail(engine, 1u64)?.completed_bytes == 301u64
+        }
+    }
+}
+
+test "retry_lost_add_response_removes_the_replacement_before_another_retry" {
+    for kind in ["http", "magnet", "torrent", "ftp"] {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+            let aria = fake_aria2_new()
+            let base = aria.share()
+            let view_aria = aria.share()
+            defer aria.release_mutex()
+            defer base.release_mutex()
+            defer view_aria.release_mutex()
+            let faults = engine_test_faults_new()
+            let control = faults.share()
+            defer faults.release_mutex()
+            defer control.release_mutex()
+            let events = std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+            defer events.release_mutex()
+            let dl: StoredDownload = if kind == "torrent" {
+                ea_saved_torrent(1u64, "failed", .None)
+            } else {
+                ea_stored(1u64, kind, "downloading", "/downloads", "a.bin", .Some("old"))
+            }
+            if kind == "ftp" {
+                dl.source = "ftp://example.test/a.bin"
+            }
+            let engine = ea_new_state([dl])
+            let handle = engine.share()
+            defer engine.release_mutex()
+            defer handle.release_mutex()
+            let probes = engine_test_probes_new([])
+            defer probes.release_mutex()
+            provide {
+                Store.Files("/data", 2000u64),
+                Aria2.Fake(base),
+                Probes.EngineTestStub(probes),
+                Supervisor.Fixed(EngineInfo { state: "running", version: .None }),
+                Events.Recorder(events),
+                Push.Off,
+            } {
+                provide { Aria2.EngineTestFaults(control, view_aria, handle) } {
+                    let method: str = if kind == "torrent" { "add_torrent" } else { "add_uri" }
+                    if kind == "torrent" {
+                        Store.save_torrent(1u64, engine_test_torrent_bytes())?
+                        fake_aria2_set_torrent_fixture(
+                            aria, "Album", engine_test_album_files("/downloads"),
+                            .Some(engine_test_torrent_hash()?),
+                        )
+                    } else {
+                        ea_add_jobs(aria, [
+                            ea_job_one("old", "active", "/downloads", "/downloads/a.bin"),
+                        ])
+                        ea_set_live(engine, 1u64, ea_stalled(1u64), .None)
+                    }
+                    let mode: str = if kind == "ftp" { "lost_offline" } else { "lost" }
+                    engine_test_set_faults(faults, [(method.clone(), mode)])
+                    ea_expect_error(
+                        try engine_retry(engine, 1u64, 5000u64), 503u16, "engine_unavailable",
+                    )
+                    assert ea_call_count(aria, method) == 1u64
+                    assert engine_detail(engine, 1u64)?.status == "failed"
+                    if kind == "ftp" {
+                        // The add succeeded but both its answer and the next
+                        // snapshot are unavailable. Neither an outage nor a
+                        // refused removal may let another add through.
+                        ea_expect_error(
+                            try engine_retry(engine, 1u64, 5100u64), 503u16, "engine_unavailable",
+                        )
+                        engine_test_set_faults(faults, [("remove", "refuse")])
+                        let .Some(orphan) = Aria2.tell_all()?.active.get_cloned(0u64) else {
+                            assert false
+                            return
+                        }
+                        assert orphan.gid.len() == 16u64
+                        assert orphan.gid != "0000000000000000"
+                        engine_test_set_job(aria, orphan.gid, "waiting")
+                        ea_expect_error(
+                            try engine_retry(engine, 1u64, 5200u64), 503u16, "engine_unavailable",
+                        )
+                        assert ea_call_count(aria, method) == 1u64
+                        assert ea_job_status(aria, orphan.gid) == "waiting"
+                    } else {
+                        assert Aria2.tell_all()?.active.is_empty()
+                        assert Aria2.tell_all()?.waiting.is_empty()
+                    }
+                    engine_test_set_faults(faults, [])
+                    let _ = engine_retry(engine, 1u64, 6000u64)?
+                    assert Aria2.tell_all()?.active.len() == 1u64
+                    assert Aria2.tell_all()?.waiting.is_empty()
+                    assert ea_call_count(aria, method) == 2u64
+                    ea_expect_error(try engine_retry(engine, 1u64, 7000u64), 409u16, "bad_status")
+                    assert ea_call_count(aria, method) == 2u64
+                    if kind == "http" {
+                        // A later stall reuses the same requested GID. The
+                        // removed job's stale record must not hide its successor.
+                        engine_tick(engine, Aria2.tell_all()?, 8000u64)
+                        ea_set_live(engine, 1u64, ea_stalled(1u64), .None)
+                        engine_test_set_faults(faults, [("add_uri", "lost")])
+                        ea_expect_error(
+                            try engine_retry(engine, 1u64, 9000u64), 503u16, "engine_unavailable",
+                        )
+                        assert ea_call_count(aria, method) == 3u64
+                        assert Aria2.tell_all()?.active.is_empty()
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "retry_sweeps_only_unclaimed_jobs_with_matching_directory_and_hash" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let base = aria.share()
+        defer aria.release_mutex()
+        defer base.release_mutex()
+        let events = std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer events.release_mutex()
+        let probes = engine_test_probes_new([
+            engine_test_album_probe(1u64, "torrent", "ready", "probe"),
+            engine_test_album_probe(2u64, "magnet", "ready", "followed"),
+            engine_test_album_probe(3u64, "magnet", "probing", "metadata"),
+        ])
+        defer probes.release_mutex()
+        let engine = ea_new_state([
+            ea_saved_torrent(1u64, "failed", .None),
+            ea_saved_torrent(2u64, "paused", .Some("owned")),
+        ])
+        defer engine.release_mutex()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(base),
+            Probes.EngineTestStub(probes),
+            Supervisor.Fixed(EngineInfo { state: "running", version: .None }),
+            Events.Recorder(events),
+            Push.Off,
+        } {
+            Store.save_torrent(1u64, engine_test_torrent_bytes())?
+            let hash: str = std.text.ascii_upper_str(engine_test_torrent_hash()?)
+            for gid in ["orphan", "owned", "probe", "followed", "child", "other", "elsewhere"] {
+                let job: Aria2Job = ea_album_job(gid, "paused")
+                job.info_hash = .Some(hash.clone())
+                if gid == "other" {
+                    job.info_hash = .Some("ffffffffffffffffffffffffffffffffffffffff")
+                }
+                if gid == "elsewhere" {
+                    job.dir = "/other"
+                }
+                ea_add_jobs(aria, [job])
+            }
+            let parent: Aria2Job = ea_job_one("metadata", "complete", "/downloads", "[METADATA]")
+            parent.followed_by = ["child"]
+            ea_add_jobs(aria, [parent])
+            assert engine_retry(engine, 1u64, 5000u64)?.status == "queued"
+            assert ea_job_status(aria, "orphan") == "gone"
+            for gid in ["owned", "probe", "followed", "child", "other", "elsewhere"] {
+                assert ea_job_status(aria, gid) == "paused"
+            }
+            assert ea_call_count(aria, "remove") == 1u64
+            assert ea_call_count(aria, "add_torrent") == 1u64
+        }
+    }
+}
+
+test "retry_distinguishes_dry_runs_ambiguous_paths_and_early_magnet_children" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let base = aria.share()
+        defer aria.release_mutex()
+        defer base.release_mutex()
+        let events = std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        defer events.release_mutex()
+        let probes = probes_state_new()
+        defer probes.release_mutex()
+        let active = std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+        defer active.release_mutex()
+        let engine = ea_new_state([
+            ea_stored(1u64, "http", "failed", "/downloads", "a.bin", .None),
+            ea_stored(2u64, "http", "failed", "/downloads", "b.bin", .None),
+            ea_stored(3u64, "magnet", "failed", "/downloads", "Album", .None),
+        ])
+        defer engine.release_mutex()
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(base),
+            Supervisor.Fixed(EngineInfo { state: "running", version: .None }),
+            Events.Recorder(events),
+            Push.Off,
+            Probes.Live(probes, "/downloads", "/downloads", active),
+        } {
+            let _ = Probes.create("https://example.test/a.bin", 1000u64)?
+            assert engine_retry(engine, 1u64, 2000u64)?.status == "queued"
+            assert ea_job_status(aria, "gid-1") == "active"
+            ea_add_jobs(aria, [ea_job_one("unknown", "waiting", "/downloads", "/downloads/b.bin")])
+            ea_expect_error(try engine_retry(engine, 2u64, 3000u64), 503u16, "engine_unavailable")
+            assert ea_job_status(aria, "unknown") == "waiting"
+            assert ea_call_count(aria, "add_uri") == 2u64
+            let child: Aria2Job = ea_album_job("child", "paused")
+            child.info_hash = .Some("0123456789abcdef0123456789abcdef01234567")
+            ea_add_jobs(aria, [child])
+            assert engine_retry(engine, 3u64, 4000u64)?.status == "preparing"
+            assert ea_job_status(aria, "child") == "gone"
+            assert ea_call_count(aria, "remove") == 1u64
         }
     }
 }

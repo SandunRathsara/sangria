@@ -310,6 +310,141 @@ priv fn ea_fail_retry(
     }
 }
 
+// tellAll does not expose source URIs. Request a stable, nonzero, 16-hex
+// aria2 GID so a lost reply (or a late add) cannot create a second writer.
+priv fn ea_retry_gid(dl: StoredDownload) -> str {
+    let key: u64 = std.hash.xxh64(std.bytes.of_str(dl.source).view_of(), dl.id)
+    std.text.fmt_hex_u64(if key == 0u64 { 1u64 } else { key }, 16u64)
+}
+
+// A magnet can fail before its first tick records aria2's info-hash.
+// A hex BTIH in the original link already identifies its payload.
+priv fn ea_magnet_hash(source: str) -> Option<str> {
+    let query: str = std.text.ascii_lower_str(source).strip_prefix("magnet:?") catch {
+        std.NotFound { .. } => return .None,
+    }
+    for field in query.split("&") {
+        let hash: str = field.strip_prefix("xt=urn:btih:") catch {
+            std.NotFound { .. } => continue,
+        }
+        if hash.len() == 40u64 {
+            return .Some(hash)
+        }
+    }
+    .None
+}
+
+priv fn ea_retry_claimed(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    jobs: Aria2AllJobs,
+    released: Option<(u64, str)>,
+) -> Set<str> needs { Probes } fails { SangriaError } {
+    let claimed: Set<str> = Set.new<str>()
+    for probe in Probes.list() {
+        let entry: TakenProbe = Probes.peek(probe.id) catch {
+            SangriaError { .. } => fail sangria_error(
+                503u16, "engine_unavailable", "Preview ownership changed. Try again.",
+            ),
+        }
+        if entry.gid is .Some(gid) {
+            claimed.insert(gid.clone())
+        }
+        if entry.followed_gid is .Some(gid) {
+            claimed.insert(gid.clone())
+        }
+    }
+    std.sync.Shared.with_mutex<EngineState, ()>(
+        state,
+        |mut st: EngineState| {
+            for item in st.downloads_file.downloads {
+                if item.gid is .Some(gid) {
+                    // A stalled job can reuse its predecessor's GID. Ignore
+                    // only the exact claim we just confirmed was released.
+                    if released is .Some(old) && old.0 == item.id && old.1 == gid {
+                        continue
+                    }
+                    claimed.insert(gid.clone())
+                }
+            }
+        },
+    )
+    // The child may already exist before the next probe or download tick.
+    for job in jobs.stopped {
+        if claimed.contains(job.gid) {
+            for child in job.followed_by {
+                claimed.insert(child.clone())
+            }
+        }
+    }
+    claimed
+}
+
+// A matching output alone is not proof of identity. Leave ambiguous jobs
+// alone and block another writer until recovery can resolve ownership.
+priv fn ea_retry_candidate(job: Aria2Job, spec: EngineJobSpec) -> bool fails { SangriaError } {
+    if !engine_job_is_live(job) || job.dir != spec.dir {
+        return false
+    }
+    if spec.info_hash is .Some(expected) {
+        if normalize_info_hash(job.info_hash) is .Some(actual) {
+            return actual == expected
+        }
+    }
+    if spec.retry_gid is .Some(gid) {
+        if job.gid == gid || job.following == spec.retry_gid {
+            return true
+        }
+    }
+    let ambiguous: bool = false
+    if spec.kind == "magnet" {
+        ambiguous = is_magnet_metadata_job(job)
+    } else if spec.kind == "torrent" {
+        ambiguous = job.is_bittorrent && job.bt_name == spec.out
+    } else if !job.is_bittorrent && spec.out is .Some(name) {
+        if job.files.get_view(0u64) is .Some(file) {
+            ambiguous = file.path == std.path.join(spec.dir, name)
+        }
+    }
+    if ambiguous {
+        fail sangria_error(
+            503u16, "engine_unavailable", "Cannot identify an existing download job safely.",
+        )
+    }
+    false
+}
+
+priv fn ea_reconcile_retry(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    spec: EngineJobSpec,
+    released: Option<(u64, str)>,
+) needs { Aria2, Probes, std.sys.Clock } fails { SangriaError } {
+    let jobs: Aria2AllJobs = Aria2.tell_all()?
+    if jobs.active.is_empty() && jobs.waiting.is_empty() {
+        return
+    }
+    let claimed: Set<str> = ea_retry_claimed(state, jobs, released)?
+    for group in [jobs.active, jobs.waiting] {
+        for job in group {
+            if claimed.contains(job.gid) {
+                continue
+            }
+            if job.following is .Some(parent) && claimed.contains(parent) {
+                continue
+            }
+            if ea_retry_candidate(job, spec)? {
+                ea_remove_and_wait(job.gid)?
+            }
+        }
+    }
+}
+
+priv fn ea_end_retry(state: std.sync.Shared<std.sync.Mutex<EngineState>>, id: u64) {
+    std.sync.Shared.with_mutex<EngineState, ()>(
+        state,
+        |mut st: EngineState| { let _ = st.retrying.remove(id) },
+    )
+}
+
 pub fn engine_retry(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
     id: u64,
@@ -317,6 +452,7 @@ pub fn engine_retry(
 ) -> Download
     needs {
         Aria2,
+        Probes,
         Supervisor,
         Store,
         Events,
@@ -326,6 +462,15 @@ pub fn engine_retry(
     }
     fails { SangriaError } {
     ea_require_running()?
+    // Serialize retries for this ID without holding the engine lock across RPCs.
+    let reserved: bool = std.sync.Shared.with_mutex<EngineState, bool>(
+        state,
+        |mut st: EngineState| -> bool { st.retrying.insert(id) },
+    )
+    if !reserved {
+        fail ea_bad_status("The download is already being retried.")
+    }
+    defer ea_end_retry(state, id)
     let found: Option<(StoredDownload, bool)> =
         std.sync.Shared.with_mutex<EngineState, Option<(StoredDownload, bool)>>(
             state,
@@ -350,10 +495,17 @@ pub fn engine_retry(
     let spec: EngineJobSpec = engine_stored_job_spec(stored)
     // A stalled download keeps its job until the replacement is known to be
     // usable and the old job is known to be gone.
-    engine_check_job_spec(spec)?
+    spec.info_hash = engine_check_job_spec(spec)?
+    if spec.kind == "magnet" && spec.info_hash.is_none() {
+        spec.info_hash = ea_magnet_hash(spec.source)
+    }
+    spec.retry_gid = .Some(ea_retry_gid(stored))
+    ea_reconcile_retry(state, spec, .None)?
+    let released: Option<(u64, str)> = .None
     if stalled {
         if stored.gid is .Some(old_gid) {
             ea_remove_and_wait(old_gid)?
+            released = .Some((id, old_gid.clone()))
         }
         spec.resume = true
     }
@@ -361,9 +513,12 @@ pub fn engine_retry(
     let new_gid: str = match added {
         .Ok(gid) => gid,
         .Err(err) => {
+            let cleanup: Result<(), SangriaError> =
+                try ea_reconcile_retry(state, spec, released)
             if stalled {
                 ea_fail_retry(state, stored, err.message, now_ms)
             }
+            cleanup?
             fail err
         },
     }
@@ -379,7 +534,7 @@ pub fn engine_retry(
                     mut st.downloads_file.downloads,
                 )
                 for item in mut downloads {
-                    // A second Retry may have replaced the job first.
+                    // The download may have changed during the RPCs.
                     if item.id == id && item.gid == stored.gid {
                         item.gid = .Some(new_gid.clone())
                         item.status = next_status.clone()
@@ -478,7 +633,7 @@ pub fn engine_remove(
                 for entry in entries {
                     // A file that was not selected may belong to another
                     // download of the same torrent, so it is never deleted.
-                    if entry.selected
+                    if engine_file_selected(stored, entry.index, entry.selected)
                         && !entry.path.is_empty()
                         && !entry.path.starts_with("[METADATA]")
                     {
@@ -493,13 +648,10 @@ pub fn engine_remove(
     }
     if reported.is_empty() {
         for file in cached_files {
-            if file.selected && !file.path.is_empty() {
+            if engine_file_selected(stored, file.index, file.selected)
+                && !file.path.is_empty()
+            {
                 reported.push(std.path.join(stored.dir, file.path))
-            }
-        }
-        if stored.path is .Some(p) {
-            if !p.is_empty() {
-                reported.push(p.clone())
             }
         }
     }
@@ -540,10 +692,24 @@ pub fn engine_remove(
     let srv: ServerInfo = removed?
     engine_delete_torrent(id)
     if delete_files {
+        // The primary path may be the first (unselected) file. With a
+        // selection, only use it for cleanup of a verified parent folder.
+        let primary: Option<str> = stored.path.clone()
+        if stored.selected_files.is_some() {
+            primary = .None
+            if stored.file_count > 1u64 && stored.path is .Some(root) {
+                for path in reported {
+                    if path.starts_with("$root/") {
+                        primary = .Some(root.clone())
+                        break
+                    }
+                }
+            }
+        }
         safe_delete_download_files(
             stored.dir.clone(),
             reported,
-            stored.path.clone(),
+            primary,
             stored.file_count > 1u64,
         )
     }
