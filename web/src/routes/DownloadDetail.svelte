@@ -6,6 +6,8 @@
   import EmptyState from '../components/EmptyState.svelte';
   import FileList from '../components/FileList.svelte';
   import Icon from '../components/Icon.svelte';
+  import IconButton from '../components/IconButton.svelte';
+  import Menu, { type MenuItem } from '../components/Menu.svelte';
   import Notice from '../components/Notice.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
   import RemoveDownloadDialog from '../components/RemoveDownloadDialog.svelte';
@@ -14,6 +16,7 @@
     ApiError,
     getDownloadDetail,
     pauseDownload,
+    reorderQueue,
     retryDownload,
     resumeDownload,
   } from '../lib/api/client';
@@ -22,6 +25,7 @@
     DownloadDetail as DownloadDetailData,
     DownloadKind,
     DownloadStatus,
+    QueueAction,
   } from '../lib/api/types';
   import {
     formatBytes,
@@ -83,6 +87,8 @@
   let notFound = $state(false);
   let seenLiveId = $state<number | null>(null);
   let busyAction = $state<'pause' | 'resume' | 'retry' | null>(null);
+  let queueBusy = $state<QueueAction | null>(null);
+  let queueMenuOpen = $state(false);
   let removeOpen = $state(false);
   let headingEl = $state<HTMLHeadingElement | undefined>();
 
@@ -96,12 +102,42 @@
   const currentDetail = $derived(detail && detail.id === downloadId ? detail : null);
   const dl = $derived(live ?? currentDetail);
   const gone = $derived(notFound || (seenLiveId === downloadId && live === null));
-  const actionsDisabled = $derived(disabled || busyAction !== null);
+  const actionsDisabled = $derived(disabled || busyAction !== null || queueBusy !== null);
 
   function errorKey(code: string): StringKey {
     const candidate = `dlError.${code}`;
     return candidate in STRINGS ? (candidate as StringKey) : 'dlError.unknown';
   }
+
+  function hintKey(code: string): StringKey {
+    const candidate = `dlHint.${code}`;
+    return candidate in STRINGS ? (candidate as StringKey) : 'dlHint.unknown';
+  }
+
+  function compareQueued(a: Download, b: Download): number {
+    const aPos = a.queue_position;
+    const bPos = b.queue_position;
+    if (aPos != null && bPos != null && aPos !== bPos) return aPos - bPos;
+    if (aPos != null && bPos == null) return -1;
+    if (aPos == null && bPos != null) return 1;
+    if (a.added_at_ms !== b.added_at_ms) return a.added_at_ms - b.added_at_ms;
+    return a.id - b.id;
+  }
+
+  const queuedItems = $derived(
+    downloadsStore.items.filter((item) => item.status === 'queued').sort(compareQueued),
+  );
+  const queueIndex = $derived.by(() => {
+    if (!dl || dl.status !== 'queued') return 0;
+    const index = queuedItems.findIndex((item) => item.id === dl.id);
+    if (index >= 0) return index;
+    return typeof dl.queue_position === 'number' ? dl.queue_position : 0;
+  });
+  const queueCount = $derived.by(() => {
+    if (!dl || dl.status !== 'queued') return 1;
+    const position = typeof dl.queue_position === 'number' ? dl.queue_position : 0;
+    return Math.max(queuedItems.length, position + 1, 1);
+  });
 
   function rawPercentOf(item: Download): number {
     const total = item.total_bytes;
@@ -322,16 +358,18 @@
     if (!dl) return [];
     if (dl.status === 'downloading') {
       const timeLeft =
-        dl.speed_bps === 0
+        dl.stalled === true
           ? t('progress.stalled')
-          : dl.eta_seconds === null
-            ? t('progress.etaUnknown')
-            : formatDuration(dl.eta_seconds);
+          : dl.speed_bps === 0
+            ? t('progress.connecting')
+            : dl.eta_seconds === null
+              ? t('progress.etaUnknown')
+              : formatDuration(dl.eta_seconds);
       const items: FigureItem[] = [
         { label: t('detail.speed'), value: formatSpeed(dl.speed_bps) },
         { label: t('detail.timeLeft'), value: timeLeft },
       ];
-      if (dl.kind === 'magnet') {
+      if (dl.kind === 'magnet' || dl.kind === 'torrent') {
         items.push({ label: t('detail.peers'), value: String(dl.connections) });
         items.push({ label: t('detail.seeders'), value: String(dl.seeders ?? 0) });
       } else {
@@ -345,18 +383,59 @@
     return [];
   });
 
+  const stalledInfo = $derived.by(() => {
+    if (!dl || dl.stalled !== true) return null;
+    const noPeers = (dl.kind === 'magnet' || dl.kind === 'torrent') && dl.connections === 0;
+    return { detail: t(noPeers ? 'progress.stalledNoPeers' : 'progress.stalledHint') };
+  });
+
   const failure = $derived.by(() => {
     if (!dl || dl.status !== 'failed') return null;
     const code = dl.error?.code ?? 'unknown';
-    const title = t(errorKey(code), { host: hostName ?? t('common.unknown') });
+    const host = hostName ?? t('common.unknown');
+    const title = t(errorKey(code), { host });
     const detailText = dl.error
       ? t('detail.errorCode', {
           code: dl.error.aria2_code ?? dl.error.code,
           message: dl.error.message,
         })
       : undefined;
-    return { title, detail: detailText };
+    const hint = t(hintKey(dl.error?.code ?? 'unknown'), { host });
+    return { title, detail: detailText, hint };
   });
+
+  const queueMenuItems = $derived.by<MenuItem[]>(() => [
+    {
+      kind: 'item',
+      id: 'top',
+      label: t('action.moveTop'),
+      icon: 'up-level',
+      disabled: actionsDisabled || queueIndex <= 0,
+      onselect: () => {
+        void runQueueAction('top');
+      },
+    },
+    {
+      kind: 'item',
+      id: 'up',
+      label: t('action.moveUp'),
+      icon: 'up',
+      disabled: actionsDisabled || queueIndex <= 0,
+      onselect: () => {
+        void runQueueAction('up');
+      },
+    },
+    {
+      kind: 'item',
+      id: 'down',
+      label: t('action.moveDown'),
+      icon: 'down',
+      disabled: actionsDisabled || queueIndex >= queueCount - 1,
+      onselect: () => {
+        void runQueueAction('down');
+      },
+    },
+  ]);
 
   const historyItems = $derived.by<DetailRowItem[]>(() => {
     if (!dl) return [];
@@ -377,7 +456,7 @@
     if (Number.isFinite(average) && average > 0) {
       items.push({ label: t('detail.averageSpeed'), value: formatSpeed(average) });
     }
-    items.push({ label: t('detail.type'), value: t(KIND_META[dl.kind].labelKey) });
+    items.push({ label: t('detail.type'), value: kindLabel });
     items.push({ label: t('detail.location'), value: dl.location_name });
     return items;
   });
@@ -397,6 +476,24 @@
       toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
     } finally {
       if (alive) busyAction = null;
+    }
+  }
+
+  async function runQueueAction(action: QueueAction) {
+    if (disabled || busyAction !== null || queueBusy !== null || !dl) return;
+    const id = dl.id;
+    queueBusy = action;
+    try {
+      const updated = await reorderQueue(id, action);
+      if (!alive) return;
+      downloadsStore.upsert(updated);
+    } catch (error) {
+      if (!alive) return;
+      if (!(error instanceof ApiError && error.code === 'bad_status')) {
+        toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+      }
+    } finally {
+      if (alive) queueBusy = null;
     }
   }
 
@@ -471,9 +568,19 @@
       </dl>
     {/if}
 
+    {#if stalledInfo}
+      <div class="detail__section">
+        <Notice tone="info" title={t('progress.stalled')} detail={stalledInfo.detail} />
+      </div>
+    {/if}
+
     {#if failure}
       <div class="detail__section">
         <Notice tone="danger" title={failure.title} detail={failure.detail} />
+        <div class="detail__next-step">
+          <h3 class="detail__next-step-title">{t('detail.nextStep')}</h3>
+          <p class="detail__next-step-body">{failure.hint}</p>
+        </div>
       </div>
     {/if}
 
@@ -524,6 +631,17 @@
           {t('action.remove')}
         </Button>
       {:else}
+        {#if dl.stalled === true}
+          <Button
+            variant="secondary"
+            icon="retry"
+            busy={busyAction === 'retry'}
+            disabled={actionsDisabled}
+            onclick={() => void runAction('retry', dl)}
+          >
+            {t('common.retry')}
+          </Button>
+        {/if}
         <Button
           variant="secondary"
           icon="pause"
@@ -541,6 +659,29 @@
         >
           {t('action.remove')}
         </Button>
+      {/if}
+      {#if dl.status === 'queued' && queueCount > 1}
+        <div class="detail__queue-menu">
+          <IconButton
+            icon="more"
+            label={`${t('common.more')}: ${dl.name}`}
+            expanded={queueMenuOpen}
+            haspopup="menu"
+            {disabled}
+            onclick={() => {
+              if (busyAction !== null || queueBusy !== null) return;
+              queueMenuOpen = !queueMenuOpen;
+            }}
+          />
+          <Menu
+            open={queueMenuOpen}
+            items={queueMenuItems}
+            label={t('common.more')}
+            onclose={() => {
+              queueMenuOpen = false;
+            }}
+          />
+        </div>
       {/if}
     </div>
 
@@ -655,8 +796,29 @@
   }
   .detail__actions {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
     margin-top: var(--space-4);
+  }
+  .detail__queue-menu {
+    position: relative;
+    display: flex;
+  }
+  .detail__next-step {
+    margin-top: var(--space-3);
+  }
+  .detail__next-step-title {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-medium);
+    color: var(--color-text);
+  }
+  .detail__next-step-body {
+    margin-top: var(--space-1);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-text-2);
+    overflow-wrap: anywhere;
   }
   .detail__section {
     margin-top: var(--space-4);

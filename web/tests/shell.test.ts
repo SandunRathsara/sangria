@@ -309,6 +309,26 @@ describe('AppHeader', () => {
     expect(settings.querySelector('use')?.getAttribute('href')).toBe('#i-settings');
   });
 
+  it('shows a Cap link to settings when a global speed limit is active and hides it at zero', async () => {
+    const onNavigate = vi.fn();
+    serverStore.replace(makeServerInfo({ max_overall_download_limit_bps: 10 * 1024 * 1024 }));
+    connectionStore.markConnected();
+    connectionStore.updateEngineState('running');
+    const view = render(AppHeader, { props: { onNavigate } });
+    const label = t('header.speedCap', { speed: formatSpeed(10 * 1024 * 1024) });
+    const cap = screen.getByRole('link', { name: label });
+    expect(cap.getAttribute('href')).toBe('/settings');
+    expect(cap.textContent?.trim()).toBe(label);
+    await fireEvent.click(cap);
+    expect(onNavigate).toHaveBeenCalledWith('/settings');
+    view.unmount();
+    await act();
+
+    serverStore.replace(makeServerInfo({ max_overall_download_limit_bps: 0 }));
+    render(AppHeader);
+    expect(screen.queryByRole('link', { name: /^Cap / })).toBeNull();
+  });
+
   it('shows idle when connected with no downloading items', () => {
     serverStore.replace(makeServerInfo({ speed_bps: 0, active_count: 0 }));
     downloadsStore.replaceAll([makeDownload({ id: 1, status: 'queued' })]);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import BulkActionsMenu from '../components/BulkActionsMenu.svelte';
   import Button from '../components/Button.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
@@ -14,11 +14,12 @@
     listDownloadHistory,
     pauseAllDownloads,
     pauseDownload,
+    reorderQueue,
     resumeAllDownloads,
     resumeDownload,
     retryDownload,
   } from '../lib/api/client';
-  import type { Download } from '../lib/api/types';
+  import type { Download, QueueAction } from '../lib/api/types';
   import { formatBytes, formatDayHeading } from '../lib/format';
   import { router } from '../lib/router.svelte';
   import type { FilterCounts, FilterKind } from '../lib/router.svelte';
@@ -43,6 +44,7 @@
     id: string;
     heading: string;
     downloads: Download[];
+    queued: boolean;
   }
 
   const EMPTY_COUNTS: FilterCounts = { all: '', active: '', completed: '', failed: '' };
@@ -88,6 +90,18 @@
     return [...list].sort((a, b) => {
       if (a.added_at_ms !== b.added_at_ms) return b.added_at_ms - a.added_at_ms;
       return b.id - a.id;
+    });
+  }
+
+  function sortQueued(list: Download[]): Download[] {
+    return [...list].sort((a, b) => {
+      const aPos = a.queue_position;
+      const bPos = b.queue_position;
+      if (aPos != null && bPos != null && aPos !== bPos) return aPos - bPos;
+      if (aPos != null && bPos == null) return -1;
+      if (aPos == null && bPos != null) return 1;
+      if (a.added_at_ms !== b.added_at_ms) return a.added_at_ms - b.added_at_ms;
+      return a.id - b.id;
     });
   }
 
@@ -169,18 +183,39 @@
   });
 
   const resultCount = $derived(downloadsStore.hasLoaded ? filtered.length : undefined);
+  const allQueuedIds = $derived(
+    downloadsStore.hasLoaded
+      ? sortQueued(downloadsStore.items.filter((item) => item.status === 'queued')).map(
+          (item) => item.id,
+        )
+      : [],
+  );
 
   const groups = $derived.by((): DownloadGroupView[] => {
     const result: DownloadGroupView[] = [];
     if (!downloadsStore.hasLoaded) return result;
 
-    const unfinished = sortUnfinished(filtered.filter((item) => isActiveStatus(item.status)));
+    const unfinished = sortUnfinished(
+      filtered.filter((item) => isActiveStatus(item.status) && item.status !== 'queued'),
+    );
     if (unfinished.length > 0) {
       result.push({
         key: 'in-progress',
         id: 'group-in-progress',
         heading: t('list.unfinished'),
         downloads: unfinished,
+        queued: false,
+      });
+    }
+
+    const queued = sortQueued(filtered.filter((item) => item.status === 'queued'));
+    if (queued.length > 0) {
+      result.push({
+        key: 'queued',
+        id: 'group-queued',
+        heading: t('list.queued'),
+        downloads: queued,
+        queued: true,
       });
     }
 
@@ -207,6 +242,7 @@
         id: `group-${key}`,
         heading: formatDayHeading(ms),
         downloads: list,
+        queued: false,
       });
     }
     return result;
@@ -324,6 +360,52 @@
 
   function handleRetry(id: number): void {
     void runCardAction(id, 'retry', retryDownload);
+  }
+
+  async function handleReorder(id: number, action: QueueAction): Promise<void> {
+    if (actionsDisabled) return;
+    try {
+      const updated = await reorderQueue(id, action);
+      const current = sortQueued(downloadsStore.items.filter((item) => item.status === 'queued'));
+      const fromIndex = current.findIndex((item) => item.id === id);
+      if (
+        fromIndex < 0 ||
+        updated.queue_position === null ||
+        updated.queue_position === undefined
+      ) {
+        downloadsStore.upsert(updated);
+      } else {
+        const targetIndex = Math.max(0, Math.min(current.length - 1, updated.queue_position));
+        const reordered = [...current];
+        const [moved] = reordered.splice(fromIndex, 1);
+        if (moved) reordered.splice(targetIndex, 0, moved);
+        reordered.forEach((item, index) => {
+          const next =
+            item.id === id
+              ? { ...updated, queue_position: index }
+              : { ...item, queue_position: index };
+          downloadsStore.upsert(next);
+        });
+      }
+      await tick();
+      if (typeof document !== 'undefined') {
+        const row = document.querySelector<HTMLElement>(`.download-card[data-download-id="${id}"]`);
+        const active = document.activeElement;
+        const canRestoreFocus =
+          active === null ||
+          active === document.body ||
+          active === document.documentElement ||
+          Boolean(row?.contains(active));
+        if (canRestoreFocus) {
+          const target =
+            row?.querySelector<HTMLElement>('.download-card__queue-menu button') ??
+            row?.querySelector<HTMLElement>('a.download-card__link');
+          target?.focus();
+        }
+      }
+    } catch (error) {
+      reportActionError(error);
+    }
   }
 
   function handleRemove(download: Download): void {
@@ -527,6 +609,8 @@
             id={group.id}
             heading={group.heading}
             downloads={group.downloads}
+            queued={group.queued}
+            queueOrder={allQueuedIds}
             {selectedId}
             disabled={actionsDisabled}
             {justChangedIds}
@@ -537,6 +621,9 @@
             onResume={handleResume}
             onRetry={handleRetry}
             onRemove={handleRemove}
+            onReorder={(id, action) => {
+              void handleReorder(id, action);
+            }}
           />
         {/each}
       </div>
@@ -603,7 +690,6 @@
   @media (min-width: 640px) {
     .download-groups {
       margin: 0;
-      overflow: hidden;
       border-width: 1px;
       border-radius: var(--radius-lg);
     }

@@ -1,11 +1,15 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Button from '../components/Button.svelte';
+  import Field from '../components/Field.svelte';
   import Icon from '../components/Icon.svelte';
+  import Input from '../components/Input.svelte';
   import Notice from '../components/Notice.svelte';
   import Segmented from '../components/Segmented.svelte';
   import Switch from '../components/Switch.svelte';
+  import { api } from '../lib/api/client';
   import type { EngineState } from '../lib/api/types';
+  import { formatSpeed } from '../lib/format';
   import {
     detectInstallPlatform,
     getInstallPrompt,
@@ -74,6 +78,103 @@
     { value: 'dark', label: t('settings.themeDark') },
     { value: 'light', label: t('settings.themeLight') },
   ];
+
+  const MIB = 1024 * 1024;
+  const DECIMAL_SPEED = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
+  const SPEED_PRESETS = [
+    { bytes: 0, label: t('settings.bandwidthUnlimited') },
+    { bytes: 1 * MIB, label: formatSpeed(1 * MIB) },
+    { bytes: 2 * MIB, label: formatSpeed(2 * MIB) },
+    { bytes: 10 * MIB, label: formatSpeed(10 * MIB) },
+    { bytes: 25 * MIB, label: formatSpeed(25 * MIB) },
+  ];
+
+  let customSpeed = $state('');
+  let customSpeedError = $state(false);
+  let speedBusy = $state(false);
+  let lastSyncedSpeed = $state<number | null>(null);
+
+  const currentSpeedLimit = $derived(serverStore.max_overall_download_limit_bps);
+  const defaultSpeedLimit = $derived(serverStore.default_download_limit_bps);
+  const speedConnectionBlocked = $derived(connectionStore.isStale);
+  const showResetSpeed = $derived(defaultSpeedLimit > 0 && currentSpeedLimit !== defaultSpeedLimit);
+
+  function formatMibInput(bytes: number): string {
+    const mib = bytes / MIB;
+    return String(Math.round(mib * 1_000_000) / 1_000_000);
+  }
+
+  $effect(() => {
+    const limit = currentSpeedLimit;
+    if (limit === lastSyncedSpeed) return;
+    lastSyncedSpeed = limit;
+    const isPreset = SPEED_PRESETS.some((preset) => preset.bytes === limit);
+    if (limit > 0 && !isPreset) {
+      customSpeed = formatMibInput(limit);
+      customSpeedError = false;
+    } else {
+      customSpeed = '';
+      customSpeedError = false;
+    }
+  });
+
+  function handleSpeedInput(event: Event & { currentTarget: HTMLInputElement }): void {
+    customSpeed = event.currentTarget.value;
+    if (customSpeedError) customSpeedError = false;
+  }
+
+  async function saveSpeedLimit(bps: number | null): Promise<void> {
+    if (speedBusy || connectionStore.isStale) return;
+    const resetFocused =
+      bps === null &&
+      typeof document !== 'undefined' &&
+      Boolean(document.activeElement?.closest('.settings-bandwidth__reset'));
+    speedBusy = true;
+    try {
+      const updated = await api.updateSettings({ max_overall_download_limit_bps: bps });
+      serverStore.replace(updated);
+      toastsStore.push({ tone: 'info', title: t('settings.bandwidthSaved') });
+      if (resetFocused && typeof document !== 'undefined') {
+        await tick();
+        const active = document.activeElement;
+        if (!active || active === document.body || active === document.documentElement) {
+          const target =
+            document.querySelector<HTMLElement>('.speed-preset[aria-pressed="true"]') ??
+            document.querySelector<HTMLElement>('#settings-bandwidth-custom');
+          target?.focus();
+        }
+      }
+    } catch {
+      toastsStore.push({ tone: 'danger', title: t('toast.actionFailed') });
+    } finally {
+      speedBusy = false;
+    }
+  }
+
+  function applyCustomSpeed(): void {
+    if (speedBusy || connectionStore.isStale) return;
+    const raw = customSpeed.trim();
+    if (!DECIMAL_SPEED.test(raw)) {
+      customSpeedError = true;
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) {
+      customSpeedError = true;
+      return;
+    }
+    const bps = Math.round(value * MIB);
+    if (!Number.isFinite(bps) || !Number.isSafeInteger(bps)) {
+      customSpeedError = true;
+      return;
+    }
+    if (value > 0 && bps < 1) {
+      customSpeedError = true;
+      return;
+    }
+    customSpeedError = false;
+    void saveSpeedLimit(bps);
+  }
 
   function engineStateText(state: EngineState): string {
     if (state === 'running') return t('settings.engineRunning');
@@ -302,6 +403,78 @@
     </div>
   </section>
 
+  <section class="settings-section" aria-labelledby="settings-bandwidth">
+    <h2 class="settings-section__title" id="settings-bandwidth">{t('settings.bandwidth')}</h2>
+    <div class="settings-section__content settings-bandwidth">
+      <p class="settings-bandwidth__hint">
+        {t('settings.bandwidthHint', { host: hostName })}
+      </p>
+      <p class="settings-bandwidth__current num" aria-live="polite">
+        {currentSpeedLimit > 0
+          ? t('header.speedCap', { speed: formatSpeed(currentSpeedLimit) })
+          : t('settings.bandwidthUnlimited')}
+      </p>
+      <div class="speed-presets" role="group" aria-label={t('settings.bandwidth')}>
+        {#each SPEED_PRESETS as preset (preset.bytes)}
+          <button
+            class="speed-preset"
+            type="button"
+            data-bps={preset.bytes}
+            aria-pressed={currentSpeedLimit === preset.bytes}
+            aria-disabled={speedBusy ? 'true' : undefined}
+            disabled={speedConnectionBlocked}
+            onclick={() => void saveSpeedLimit(preset.bytes)}
+          >
+            {preset.label}
+          </button>
+        {/each}
+      </div>
+      <Field
+        label={t('settings.bandwidthCustom')}
+        forId="settings-bandwidth-custom"
+        error={customSpeedError ? t('settings.bandwidthErr') : undefined}
+      >
+        {#snippet children(field)}
+          <div class="settings-bandwidth__custom">
+            <Input
+              id="settings-bandwidth-custom"
+              value={customSpeed}
+              invalid={field.invalid}
+              describedBy={field.describedBy}
+              disabled={speedConnectionBlocked}
+              oninput={handleSpeedInput}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  applyCustomSpeed();
+                }
+              }}
+            />
+            <Button
+              variant="secondary"
+              busy={speedBusy}
+              disabled={speedConnectionBlocked}
+              onclick={applyCustomSpeed}
+            >
+              {t('settings.bandwidthApply')}
+            </Button>
+          </div>
+        {/snippet}
+      </Field>
+      {#if showResetSpeed}
+        <div class="settings-bandwidth__reset">
+          <Button
+            variant="ghost"
+            disabled={speedConnectionBlocked}
+            onclick={() => void saveSpeedLimit(null)}
+          >
+            {t('settings.bandwidthReset', { speed: formatSpeed(defaultSpeedLimit) })}
+          </Button>
+        </div>
+      {/if}
+    </div>
+  </section>
+
   <section class="settings-section" aria-labelledby="settings-storage">
     <h2 class="settings-section__title" id="settings-storage">{t('settings.storage')}</h2>
     <div class="settings-section__content">
@@ -414,6 +587,78 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     margin-bottom: var(--space-3);
+  }
+  .settings-bandwidth {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .settings-bandwidth__hint {
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+  }
+  .settings-bandwidth__current {
+    color: var(--color-text);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-medium);
+  }
+  .speed-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .speed-preset {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--size-control);
+    padding: 0 var(--space-3);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-bg);
+    color: var(--color-text-2);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-medium);
+    transition:
+      background-color var(--duration-fast) var(--ease-out),
+      border-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out);
+  }
+  .speed-preset[aria-pressed='true'] {
+    background: var(--color-surface-3);
+    border-color: var(--color-border-strong);
+    color: var(--color-text);
+  }
+  .speed-preset:disabled,
+  .speed-preset[aria-disabled='true'] {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+  @media (hover: hover) {
+    .speed-preset:not(:disabled):hover {
+      background: var(--color-surface-2);
+    }
+    .speed-preset[aria-pressed='true']:not(:disabled):hover {
+      background: var(--color-surface-3);
+    }
+  }
+  .settings-bandwidth__custom {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+  }
+  .settings-bandwidth__custom :global(.input) {
+    flex: 1;
+    min-width: 0;
+  }
+  .settings-bandwidth__custom :global(.button) {
+    flex: none;
+  }
+  .settings-bandwidth__reset {
+    display: flex;
   }
   .rows {
     font-size: var(--text-sm);

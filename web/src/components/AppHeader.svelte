@@ -45,10 +45,19 @@
   );
   const showRunning = $derived(!offline && !engineDown && downloadingCount > 0);
   const speedText = $derived(formatSpeed(info?.speed_bps ?? 0));
+  const speedCap = $derived(serverStore.max_overall_download_limit_bps);
+  const capText = $derived(
+    speedCap > 0 ? t('header.speedCap', { speed: formatSpeed(speedCap) }) : '',
+  );
   const activeText = $derived(t('header.active', { count: downloadingCount }));
   const addIsDisabled = $derived(addDisabled || offline || engineDown || engineState !== 'running');
   const headerClass = $derived(
-    ['app-header', variant === 'list' ? 'app-header--list' : '', className ?? '']
+    [
+      'app-header',
+      variant === 'list' ? 'app-header--list' : '',
+      variant === 'list' && speedCap > 0 ? 'app-header--capped' : '',
+      className ?? '',
+    ]
       .filter(Boolean)
       .join(' '),
   );
@@ -67,23 +76,34 @@
     <div class="app-header__inner">
       <a class="app-header__brand" href="/" onclick={(event) => handleInternalClick(event, '/')}>
         <img class="app-header__logo" src="/icon.svg" alt="" width="20" height="20" />
-        {t('app.name')}
+        <span class="app-header__wordmark">{t('app.name')}</span>
       </a>
       <div class="app-header__spacer"></div>
-      {#if offline}
-        <div class="header-stats header-stats--quiet">{t('header.offline')}</div>
-      {:else if engineDown}
-        <div class="header-stats header-stats--quiet">{t('header.engineDown')}</div>
-      {:else if showRunning}
-        <div class="header-stats">
-          <span class="header-stats__speed num" aria-label={t('header.speedLabel')}>
-            {speedText}
-          </span>
-          <span class="header-stats__active num">{activeText}</span>
-        </div>
-      {:else}
-        <div class="header-stats header-stats--quiet">{t('header.idle')}</div>
-      {/if}
+      <div class="header-meta">
+        {#if offline}
+          <div class="header-stats header-stats--quiet">{t('header.offline')}</div>
+        {:else if engineDown}
+          <div class="header-stats header-stats--quiet">{t('header.engineDown')}</div>
+        {:else if showRunning}
+          <div class="header-stats">
+            <span class="header-stats__speed num" aria-label={t('header.speedLabel')}>
+              {speedText}
+            </span>
+            <span class="header-stats__active num">{activeText}</span>
+          </div>
+        {:else}
+          <div class="header-stats header-stats--quiet">{t('header.idle')}</div>
+        {/if}
+        {#if speedCap > 0}
+          <a
+            class="header-cap"
+            href="/settings"
+            onclick={(event) => handleInternalClick(event, '/settings')}
+          >
+            <span class="header-cap__text">{capText}</span>
+          </a>
+        {/if}
+      </div>
       <Button
         variant="primary"
         icon="plus"
@@ -177,14 +197,56 @@
   }
   /* Narrow: two short lines of figures, and an add button with its icon only,
      so that everything fits from 320px */
+  .header-meta {
+    display: flex;
+    align-items: center;
+    flex: 0 1 auto;
+    gap: var(--space-2);
+    min-width: 0;
+    overflow: hidden;
+  }
   .header-stats {
     display: flex;
     flex-direction: column;
     align-items: flex-end;
+    flex: none;
     color: var(--color-text-2);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     white-space: nowrap;
+  }
+  .header-cap {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    min-height: var(--size-control-sm);
+    padding: 0 var(--space-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-2);
+    color: var(--color-text-2);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+    transition:
+      background-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out);
+  }
+  .header-cap__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @media (hover: hover) {
+    .header-cap:hover {
+      background: var(--color-surface-3);
+      color: var(--color-text);
+    }
   }
   .app-header__inner :global(.app-header__add) {
     flex: none;
@@ -200,6 +262,24 @@
       overflow: hidden;
       clip-path: inset(50%);
     }
+    .app-header--capped .app-header__inner {
+      gap: var(--space-1);
+      padding-left: var(--space-3);
+    }
+    .app-header--capped .header-meta {
+      gap: var(--space-1);
+    }
+    .app-header--capped .app-header__wordmark {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .app-header--capped .header-cap {
+      padding: 0 var(--space-1);
+    }
   }
   /* Touch: a 44px target that looks 32px */
   @media (max-width: 639.98px) and (pointer: coarse) {
@@ -208,6 +288,9 @@
       border-radius: calc(var(--radius-md) + 6px);
       background-clip: padding-box;
       margin: 0 calc(-1 * var(--space-1));
+    }
+    .app-header--capped .app-header__inner :global(.app-header__add) {
+      margin-left: 0;
     }
   }
   @media (min-width: 640px) {
