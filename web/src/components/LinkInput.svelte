@@ -381,7 +381,7 @@
   <div class="link-input__drop" data-dragging={dragActive ? 'true' : undefined}>
     <input
       bind:this={fileInputEl}
-      class="visually-hidden"
+      hidden
       type="file"
       accept=".torrent,application/x-bittorrent"
       multiple
