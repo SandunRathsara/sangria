@@ -81,7 +81,10 @@ is missing, and re-running the same command finishes publishing.
 ## Security model
 
 Sangria is designed for a personal or small trusted tailnet. Read this before
-sharing your tailnet with anyone else.
+sharing your tailnet with anyone else. See [SECURITY.md](SECURITY.md) for the
+vulnerability disclosure process and supported versions, and
+[docs/threat-model.md](docs/threat-model.md) for the full trust boundaries,
+protected assets, `Host` header trade-off and `SEC-1`..`SEC-12` traceability.
 
 - **Tailscale is the authentication and transport encryption.** Sangria has no
   login, accounts or allow-lists. **Any tailnet member whose Tailscale ACLs
@@ -90,11 +93,18 @@ sharing your tailnet with anyone else.
   write to, and they can delete those files.** If other people share your
   tailnet, restrict access to the Sangria host and port with Tailscale ACLs,
   or do not share the tailnet.
-- **Blood's TLS and cryptography are pre-alpha and unaudited.** Sangria uses
-  them only for outbound Web Push notification delivery (HTTPS to browser push
-  services and Web Push payload encryption). All inbound TLS is terminated by
-  Tailscale, and file transfers are performed by `aria2c`, not by the daemon.
-  Web Push can be turned off in `config.toml` with:
+- **Blood's TLS and cryptography are pre-alpha and not independently audited.**
+  Sangria uses them only for outbound Web Push notification delivery (HTTPS to
+  browser push services and Web Push payload encryption), which is on by
+  default. All inbound TLS is terminated by Tailscale, and file transfers are
+  performed by `aria2c`, not by the daemon. We reviewed Sangria's own push code
+  and test that expired, untrusted and wrong-host certificates are refused, but
+  that review does not cover the Blood libraries underneath. A flaw there could
+  expose notification text (download names and error messages) or the push
+  signing key. See the
+  [threat model](docs/threat-model.md#web-push-tls-and-cryptography-review) for
+  the scope and the remaining risk. If you do not accept it, turn Web Push off
+  in `config.toml`:
 
   ```toml
   [push]
@@ -103,16 +113,23 @@ sharing your tailnet with anyone else.
 
   With `push.enabled = false` the daemon sends no push messages and the app
   hides the notification controls.
+- **Push messages go only to known push services.** Subscriptions are accepted
+  only for HTTPS endpoints at Google, Mozilla, Apple and Microsoft push hosts,
+  plus any you list in `push.allowed_hosts`. Redirects are not followed, and a
+  host that resolves to a private address is never contacted.
 - **Local-only listener.** The Sangria daemon and aria2's RPC interface bind
   to loopback (`127.0.0.1`) only. Other devices reach the app solely through
   `tailscale serve`, which proxies to the loopback port.
 - **Host and Origin checks.** Requests whose `Host` header is not
   `127.0.0.1`, `localhost`, a name ending in `.ts.net`, or a name listed in
   `server.allowed_hosts` are rejected with HTTP 403. State-changing requests
-  (anything other than GET or HEAD) require `Content-Type: application/json`,
-  and an `Origin` header whose host matches `Host`; otherwise HTTP 403. Only
-  `http://`, `https://`, `ftp://`, `sftp://` and valid `magnet:` links are
-  accepted, including server-side.
+  (anything other than GET or HEAD) require `Content-Type: application/json`.
+  When an `Origin` header is present, its host must match `Host` on every
+  state-changing request and on `GET`/`HEAD` requests to `/api` and `/api/*`
+  (cross-origin API reads and `Origin: null` are rejected); static page
+  navigation ignores `Origin`. Violations return HTTP 403. Only `http://`,
+  `https://`, `ftp://`, `sftp://` and valid `magnet:` links are accepted,
+  including server-side.
 - **Strict web security.** Responses carry `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, and a same-origin Content Security Policy
   that forbids inline scripts, inline styles, third-party origins and framing.
@@ -131,8 +148,8 @@ sharing your tailnet with anyone else.
 
 The configuration file is
 `${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is
-optional and has a default; unknown keys or invalid values stop the daemon
-with a message naming the key and line. A leading `~/` in path values expands
+optional and has a default. By default, unknown keys and invalid values stop
+the daemon with a message naming the key. A leading `~/` in path values expands
 to your home directory.
 
 ```toml
@@ -157,6 +174,7 @@ seed_minutes = 0
 [push]
 enabled = true
 contact = "https://github.com/SandunRathsara/sangria"
+allowed_hosts = []
 ```
 
 | Key | Type | Default | Meaning |
@@ -167,12 +185,13 @@ contact = "https://github.com/SandunRathsara/sangria"
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest queue |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
-| `aria2.extra_options` | array of strings | `[]` | Extra `key=value` lines appended to the generated aria2 configuration |
+| `aria2.extra_options` | array of strings | `[]` | Validated allowlisted `key=value` lines written before Sangria-managed directives; managed/unsafe options are rejected |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept; oldest are dropped first |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+| `push.allowed_hosts` | array of strings | `[]` | Extra push service hosts, such as `push.example.org` or `*.up.example.org`; must be public HTTPS on port 443 |
 
 ### Environment variables
 
@@ -181,6 +200,7 @@ Daemon (development and tests):
 | Variable | Meaning |
 |---|---|
 | `SANGRIA_CONFIG` | Path of the config file |
+| `SANGRIA_ALLOW_UNKNOWN_CONFIG` | Only `1` skips unknown keys and sections with warnings |
 | `SANGRIA_DATA_DIR` | Directory for state, keys and subscriptions |
 | `SANGRIA_WEB_DIR` | Directory of the built web assets |
 | `SANGRIA_PORT` | Overrides `server.port` (must differ from `aria2.rpc_port`) |
@@ -206,18 +226,64 @@ systemctl --user restart sangria.service
 
 On macOS, unload and reload the LaunchAgent or log out and back in.
 
-## Updating
+## Upgrading & Rollback
 
-Re-run the same one-liner:
+**Upgrade** as the same user who installed Sangria. Keep the installer for
+a possible rollback.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sangria/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/SandunRathsara/sangria/main/install.sh -o install.sh
+sh install.sh
 ```
 
-The installer downloads the new version next to the old one, switches the
-`current` symlink, restarts the service, and keeps your configuration,
-history and saved locations. Unfinished downloads resume from where they
-stopped.
+The installer keeps the previous release alongside the new one, switches
+`current`, restarts the service and checks `/api/health`. Your configuration,
+state and downloaded files stay in place.
+
+**If the new service fails to start or pass health checks**, the installer
+switches back to the previous eligible version when available, restarts it
+and checks health again. It exits `1` even when recovery succeeds. The same
+recovery runs if you interrupt the switch with Ctrl-C or SIGTERM, or if
+your terminal disconnects. Reinstalling a healthy release you already run
+does not switch versions, even if you interrupt it or it fails its health
+check.
+Check the reported version and [service logs](#status-and-logs).
+
+**After a power loss or forced kill**, rerun the installer for the same
+release. If the retry fails, the installer can recover using the recorded
+previous version. To go straight back, use the rollback command below.
+
+**To undo a successful upgrade**, run the saved installer and verify the
+running version. Substitute your configured port if needed.
+
+```sh
+sh install.sh --rollback
+curl -fsS http://127.0.0.1:7264/api/health
+```
+
+Rollback prefers the recorded previous release, then the highest installed
+version below the current one. If no lower version qualifies, it uses the
+highest other eligible version. A release that failed or was interrupted
+during an upgrade is excluded. It becomes eligible again when you reinstall
+it and it passes its health check, or when you repair it yourself and it is
+running and healthy on `/api/health` as the next upgrade or rollback begins.
+If no candidate remains, install a release explicitly, for example
+`SANGRIA_VERSION=0.2.0 sh install.sh`.
+
+If manual rollback leaves the service unhealthy, run `sh install.sh --rollback`
+again to return to the version you left. With `SANGRIA_NO_SERVICE=1`, restart
+and verify the service yourself. Rolling back changes the program version
+only. Back up state before downgrading because older writers can drop fields
+they do not recognize.
+
+**If a downgrade reports unknown configuration**, check for typos first.
+Temporarily run `sangria doctor --allow-unknown-config` to see which names
+will be ignored. Use `sangria serve --allow-unknown-config` for a foreground
+run with the service stopped, or set `SANGRIA_ALLOW_UNKNOWN_CONFIG=1` in the
+daemon's service environment and restart. Known settings are still validated.
+Remove the opt-in after updating the file. For older binaries without this
+option, back up `config.toml` and comment out unsupported settings before
+rolling back.
 
 ## Status and logs
 
@@ -280,7 +346,7 @@ are left untouched.
   manager and re-run the installer.
 - **Service fails to start or `/api/health` does not answer.**
   Read the logs above. A configuration typo stops the daemon with an error
-  naming the key and line; fix `config.toml` and restart the service.
+  naming the key. Fix `config.toml` and restart the service.
 - **Notifications do not arrive.**
   Confirm `push.enabled` is `true` in `config.toml`, enable notifications per
   device in Settings, and use **Send test notification**. On iOS/iPadOS the
@@ -305,7 +371,9 @@ are left untouched.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build/test
 commands, and the repository layout. The HTTP API is documented in
-[docs/api-contract.md](docs/api-contract.md), requirements in
+[docs/api-contract.md](docs/api-contract.md), the frozen v1 public surface and
+compatibility guarantees in
+[docs/compatibility.md](docs/compatibility.md), requirements in
 [docs/requirements.md](docs/requirements.md), and manual acceptance steps in
 [docs/manual-acceptance.md](docs/manual-acceptance.md). Third-party notices
 are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and release history in

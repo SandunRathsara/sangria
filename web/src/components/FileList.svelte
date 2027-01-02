@@ -4,8 +4,7 @@
   import { t } from '../lib/strings';
   import ProgressBar from './ProgressBar.svelte';
 
-  type BarState =
-    'queued' | 'preparing' | 'downloading' | 'unknown' | 'paused' | 'completed' | 'failed';
+  type BarState = 'preparing' | 'downloading' | 'unknown' | 'paused' | 'completed' | 'failed';
 
   interface Props {
     files: DownloadFile[];
@@ -20,7 +19,7 @@
     sizeText: string;
     finished: boolean;
     percentText: string;
-    barState: BarState;
+    barState: BarState | null;
     barValue: number;
     valueText: string;
   }
@@ -71,15 +70,15 @@
       const finished =
         (file.total_bytes > 0 && file.completed_bytes >= file.total_bytes) ||
         downloadStatus === 'completed';
-      let barState: BarState;
-      if (finished) {
+      let barState: BarState | null;
+      if (downloadStatus === 'queued') {
+        barState = null;
+      } else if (finished) {
         barState = 'completed';
       } else if (downloadStatus === 'paused') {
         barState = 'paused';
       } else if (downloadStatus === 'failed') {
         barState = 'failed';
-      } else if (downloadStatus === 'queued') {
-        barState = 'queued';
       } else if (downloadStatus === 'preparing') {
         barState = 'preparing';
       } else {
@@ -169,14 +168,18 @@
         <span class="file-list__size">{row.sizeText}</span>
       </div>
       <div class="file-list__progress">
-        <ProgressBar
-          state={row.barState}
-          value={row.barValue}
-          size="sm"
-          label={t('progress.label', { name: row.base })}
-          valueText={row.valueText}
-        />
-        <span>{row.finished ? t('detail.fileDone') : row.percentText}</span>
+        {#if row.barState !== null}
+          <ProgressBar
+            state={row.barState}
+            value={row.barValue}
+            size="sm"
+            label={t('progress.label', { name: row.base })}
+            valueText={row.valueText}
+          />
+        {/if}
+        <span class="file-list__percent"
+          >{row.finished ? t('detail.fileDone') : row.percentText}</span
+        >
       </div>
     </li>
   {/each}
@@ -187,7 +190,7 @@
 
 <style>
   .file-list__item {
-    padding: var(--space-3) 0;
+    padding: var(--space-2) 0;
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
@@ -204,7 +207,7 @@
     overflow-wrap: anywhere;
   }
   .file-list__path span {
-    color: var(--color-text-3);
+    color: var(--color-text-2);
   }
   .file-list__size {
     color: var(--color-text-2);
@@ -216,18 +219,15 @@
     grid-template-columns: 1fr 4.5ch;
     align-items: center;
     gap: var(--space-3);
-    margin-top: var(--space-2);
+    margin-top: var(--space-1);
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     color: var(--color-text-2);
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  .file-list__progress :global(.progress) {
-    height: 0.25rem;
-  }
-  .file-list__progress :global(.progress .progress__tip) {
-    display: none;
+  .file-list__percent {
+    grid-column: 2;
   }
   .file-list__sentinel {
     height: 1px;

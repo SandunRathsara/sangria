@@ -5,12 +5,11 @@
   interface Props {
     icon: string;
     title: string;
-    body: string;
+    body?: string;
     actionLabel?: string;
     onaction?: () => void;
     actionVariant?: 'primary' | 'secondary';
     actionIcon?: string;
-    actionClass?: string;
   }
 
   let {
@@ -21,16 +20,17 @@
     onaction,
     actionVariant = 'secondary',
     actionIcon,
-    actionClass = '',
   }: Props = $props();
 </script>
 
 <div class="empty-state">
   <div class="empty-state__art"><Icon name={icon} size="lg" /></div>
   <h2 class="empty-state__title">{title}</h2>
-  <p class="empty-state__body">{body}</p>
+  {#if body}
+    <p class="empty-state__body">{body}</p>
+  {/if}
   {#if actionLabel}
-    <Button variant={actionVariant} icon={actionIcon} class={actionClass} onclick={onaction}>
+    <Button variant={actionVariant} icon={actionIcon} onclick={onaction}>
       {actionLabel}
     </Button>
   {/if}
@@ -43,35 +43,24 @@
     align-items: center;
     max-width: 26rem;
     margin: 0 auto;
-    padding: var(--space-12) var(--space-4);
+    padding: var(--space-16) var(--space-4);
     text-align: center;
   }
   .empty-state__art {
-    display: grid;
-    place-items: center;
-    width: 5rem;
-    height: 5rem;
-    margin-bottom: var(--space-5);
-    border-radius: 50%;
-    background: var(--color-surface-2);
-    color: var(--color-accent-text);
+    margin-bottom: var(--space-3);
+    color: var(--color-text-3);
   }
   .empty-state__title {
-    font-size: var(--text-xl);
-    line-height: var(--leading-xl);
+    font-size: var(--text-lg);
+    line-height: var(--leading-lg);
     font-weight: var(--weight-semibold);
     overflow-wrap: anywhere;
   }
   .empty-state__body {
-    margin-top: var(--space-2);
+    margin-top: var(--space-1);
     color: var(--color-text-2);
   }
   .empty-state :global(.button) {
-    margin-top: var(--space-6);
-  }
-  @media (max-width: 639.98px) {
-    .empty-state :global(.empty-state__add) {
-      display: none;
-    }
+    margin-top: var(--space-4);
   }
 </style>

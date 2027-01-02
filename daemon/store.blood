@@ -97,6 +97,29 @@ priv fn schema_valid(schema: u64) -> bool {
     schema >= 1u64 && schema <= SCHEMA_VERSION
 }
 
+// Derived decoders ignore additive fields, but also supply model defaults
+// for absent schema, counters and arrays. Require those fields on disk.
+priv fn state_fields_valid(raw: str, filename: str) -> bool fails { std.json.Bad } {
+    let root: std.json.Cursor = std.json.Cursor.new(raw)
+    let _ = root.field("schema")?
+    if filename == DOWNLOADS_FILE || filename == LOCATIONS_FILE {
+        let _ = root.field("next_id")?
+    }
+    if filename == DOWNLOADS_FILE {
+        let items: std.json.Cursor = root.field("downloads")?
+        while items.next_elem()? is .Some(item) {
+            if !schema_valid(item.field("schema")?.as_u64()?) {
+                return false
+            }
+        }
+    } else if filename == LOCATIONS_FILE {
+        let _ = root.field("locations")?
+    } else if filename == PUSH_FILE {
+        let _ = root.field("subscriptions")?
+    }
+    true
+}
+
 priv fn store_error(msg: str) -> SangriaError {
     sangria_error(500u16, "internal", msg)
 }
@@ -256,7 +279,7 @@ pub layer Store.Files(
         let loaded: Option<DownloadsFile> = try {
             let raw: str = std.sys.Fs.read_text(path)?
             let decoded: DownloadsFile = std.json.decode<DownloadsFile>(raw)?
-            if schema_valid(decoded.schema) {
+            if schema_valid(decoded.schema) && state_fields_valid(raw, DOWNLOADS_FILE)? {
                 .Some(decoded)
             } else {
                 .None
@@ -309,7 +332,7 @@ pub layer Store.Files(
         let loaded: Option<LocationsFile> = try {
             let raw: str = std.sys.Fs.read_text(path)?
             let decoded: LocationsFile = std.json.decode<LocationsFile>(raw)?
-            if schema_valid(decoded.schema) {
+            if schema_valid(decoded.schema) && state_fields_valid(raw, LOCATIONS_FILE)? {
                 .Some(decoded)
             } else {
                 .None
@@ -358,7 +381,7 @@ pub layer Store.Files(
         let loaded: Option<PushFile> = try {
             let raw: str = std.sys.Fs.read_text(path)?
             let decoded: PushFile = std.json.decode<PushFile>(raw)?
-            if schema_valid(decoded.schema) {
+            if schema_valid(decoded.schema) && state_fields_valid(raw, PUSH_FILE)? {
                 .Some(decoded)
             } else {
                 .None
@@ -401,7 +424,7 @@ pub layer Store.Files(
         let loaded: Option<VapidFile> = try {
             let raw: str = std.sys.Fs.read_text(path)?
             let decoded: VapidFile = std.json.decode<VapidFile>(raw)?
-            if schema_valid(decoded.schema) {
+            if schema_valid(decoded.schema) && state_fields_valid(raw, VAPID_FILE)? {
                 .Some(decoded)
             } else {
                 .None

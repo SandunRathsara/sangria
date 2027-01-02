@@ -64,10 +64,10 @@
 <style>
   .segmented {
     display: flex;
-    gap: var(--space-1);
-    padding: var(--space-1);
-    background: var(--color-surface-2);
-    border-radius: var(--radius-lg);
+    max-width: 20rem;
+    padding: 2px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
   }
   .segmented__option {
     flex: 1;
@@ -75,16 +75,15 @@
     align-items: center;
     justify-content: center;
     gap: var(--space-2);
-    min-height: var(--size-touch);
-    border-radius: var(--radius-md);
+    min-height: var(--size-control-sm);
+    border-radius: var(--radius-sm);
     font-size: var(--text-sm);
     font-weight: var(--weight-medium);
     color: var(--color-text-2);
   }
   .segmented__option[aria-checked='true'] {
-    background: var(--color-accent);
-    color: var(--color-on-accent);
-    font-weight: var(--weight-semibold);
+    background: var(--color-surface-3);
+    color: var(--color-text);
   }
   .segmented__option:disabled {
     opacity: 0.45;

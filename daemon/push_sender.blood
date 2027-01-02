@@ -13,6 +13,7 @@ pub struct PushJob {
 pub struct PushState {
     pub enabled: bool,
     pub contact: str,
+    pub allowed_hosts: Vec<str>,
     pub keypair: Option<VapidKeyPair>,
     pub subscriptions: Vec<StoredPushSubscription>,
 }
@@ -20,11 +21,38 @@ pub struct PushState {
 priv struct PushAuthMaterial {
     key: VapidKeyPair,
     contact: str,
+    allowed_hosts: Vec<str>,
+}
+
+// Why a delivery attempt failed: a fixed log category (never the endpoint, a key
+// or a transport detail string) and whether another attempt could succeed.
+priv struct PushFailure {
+    category: str,
+    retryable: bool,
+}
+
+priv enum PushAttempt {
+    Delivered,
+    Gone,
+    Failed { failure: PushFailure },
 }
 
 priv const PUSH_MAX_SUBSCRIPTIONS: u64 = 50u64
 priv const PUSH_TTL_SECONDS: str = "86400"
 priv const PUSH_URGENCY: str = "normal"
+// Push services answer with an empty or short body; nothing in it is used.
+priv const PUSH_MAX_RESPONSE_BYTES: u64 = 65536u64
+
+// Transport policy of the push client. `http.ClientFetch` resolves a host once,
+// refuses the request if any answer is a non-global address, and dials only those
+// answers. It is single-hop: redirects are returned as responses, never followed
+// (`http` 0.0.26 has no `max_redirects` field because the layer cannot follow any).
+pub fn push_client_config() -> http.ClientFetchConfig {
+    http.ClientFetchConfig {
+        allow_http: false,
+        allow_private_ips: false,
+    }
+}
 
 priv fn push_disabled_error() -> SangriaError {
     sangria_error(404u16, "push_disabled", "Push notifications are disabled.")
@@ -54,15 +82,18 @@ priv fn push_release_sink(move s: std.sync.Sink<PushJob>) {
 
 // Create shared PushState; when `enabled` is true, loads/creates the VAPID keypair via
 // `vapid_load_or_create()` and loads persisted subscriptions via `Store.load_push()`.
+// `allowed_hosts` holds normalized `push.allowed_hosts` entries.
 // When `enabled` is false, does NOT generate VAPID keys.
 pub fn push_state_init(
     enabled: bool,
     contact: str,
+    allowed_hosts: Vec<str>,
 ) -> std.sync.Shared<std.sync.Mutex<PushState>>
     needs { Store, std.sys.Random }
     fails { SangriaError } {
     let file: PushFile = Store.load_push()?
     let subscriptions: Vec<StoredPushSubscription> = file.subscriptions.clone()
+    push_cap_subscriptions(mut subscriptions)
     let keypair: Option<VapidKeyPair> = if enabled {
         let key: VapidKeyPair = vapid_load_or_create()?
         .Some(key)
@@ -72,6 +103,7 @@ pub fn push_state_init(
     std.sync.Shared.new_mutex<PushState>(PushState {
         enabled,
         contact: contact.clone(),
+        allowed_hosts: allowed_hosts.clone(),
         keypair,
         subscriptions,
     })
@@ -85,6 +117,15 @@ priv fn push_is_enabled(
     std.sync.Shared.with_mutex<PushState, bool>(
         state,
         |mut st: PushState| -> bool { st.enabled },
+    )
+}
+
+priv fn push_allowed_hosts_snapshot(
+    state: std.sync.Shared<std.sync.Mutex<PushState>>,
+) -> Vec<str> {
+    std.sync.Shared.with_mutex<PushState, Vec<str>>(
+        state,
+        |mut st: PushState| -> Vec<str> { st.allowed_hosts.clone() },
     )
 }
 
@@ -109,6 +150,7 @@ priv fn push_config_snapshot(
     )
 }
 
+// Keep the newest `PUSH_MAX_SUBSCRIPTIONS` entries of a loaded file.
 priv fn push_cap_subscriptions(
     mut subs: Vec<StoredPushSubscription>,
 ) {
@@ -142,16 +184,18 @@ priv fn push_cap_subscriptions(
     }
 }
 
+// Add or refresh a subscription. `.None` when the endpoint is new and the
+// subscription limit is already reached; existing devices are never evicted.
 priv fn push_add_subscription(
     state: std.sync.Shared<std.sync.Mutex<PushState>>,
     endpoint: str,
     p256dh: str,
     auth: str,
     now_ms: u64,
-) -> Vec<StoredPushSubscription> {
-    std.sync.Shared.with_mutex<PushState, Vec<StoredPushSubscription>>(
+) -> Option<Vec<StoredPushSubscription>> {
+    std.sync.Shared.with_mutex<PushState, Option<Vec<StoredPushSubscription>>>(
         state,
-        |mut st: PushState| -> Vec<StoredPushSubscription> {
+        |mut st: PushState| -> Option<Vec<StoredPushSubscription>> {
             let updated: bool = for item in mut st.subscriptions {
                 if item.endpoint == endpoint {
                     item.p256dh = p256dh.clone()
@@ -163,6 +207,9 @@ priv fn push_add_subscription(
                 false
             }
             if !updated {
+                if st.subscriptions.len() >= PUSH_MAX_SUBSCRIPTIONS {
+                    return .None
+                }
                 st.subscriptions.push(StoredPushSubscription {
                     endpoint: endpoint.clone(),
                     p256dh: p256dh.clone(),
@@ -170,8 +217,7 @@ priv fn push_add_subscription(
                     added_at_ms: now_ms,
                 })
             }
-            push_cap_subscriptions(mut st.subscriptions)
-            st.subscriptions.clone()
+            .Some(st.subscriptions.clone())
         },
     )
 }
@@ -231,16 +277,24 @@ priv fn push_subscriptions_snapshot(
     )
 }
 
+// One line per dropped message, with a fixed category and the number of requests
+// sent. Never the endpoint, a key or an error detail.
+priv fn push_log_failure(category: str, attempts: u64) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(
+        "sangria push: delivery failed category=$category attempts=$attempts",
+    )
+}
+
 priv fn push_enqueue(
     job_sink: std.sync.Sink<PushJob>,
     job: PushJob,
-) {
+) needs { std.sys.Stdio } {
     let result: Result<(), std.sync.SendError<PushJob>> =
         job_sink.try_send(job.clone())
     match result {
         .Ok(()) => (),
-        .Err(.Full { .. }) => (),
-        .Err(.Closed { .. }) => (),
+        .Err(.Full { .. }) => push_log_failure("queue_full", 0u64),
+        .Err(.Closed { .. }) => push_log_failure("queue_closed", 0u64),
     }
 }
 
@@ -249,7 +303,7 @@ priv fn push_enqueue(
 pub layer Push.Live(
     state: std.sync.Shared<std.sync.Mutex<PushState>>,
     move sink: std.sync.Sink<PushJob>,
-): Push needs { Store } {
+): Push needs { Store, std.sys.Stdio } {
     let job_sink: std.sync.Sink<PushJob> = push_hold_sink(move sink)
     defer push_release_sink(move job_sink)
 
@@ -261,15 +315,23 @@ pub layer Push.Live(
         if !push_is_enabled(state) {
             fail push_disabled_error()
         }
-        let _origin: str = vapid_endpoint_origin(req.endpoint)?
+        push_validate_endpoint(req.endpoint, push_allowed_hosts_snapshot(state))?
         push_validate_keys(req.keys.p256dh, req.keys.auth)?
-        let subs: Vec<StoredPushSubscription> = push_add_subscription(
+        let added: Option<Vec<StoredPushSubscription>> = push_add_subscription(
             state,
             req.endpoint,
             req.keys.p256dh,
             req.keys.auth,
             now_ms,
         )
+        let subs: Vec<StoredPushSubscription> = match added {
+            .Some(v) => v,
+            .None => fail sangria_error(
+                422u16,
+                "bad_subscription",
+                "Too many push subscriptions. Turn off notifications on another device first.",
+            ),
+        }
         Store.save_push(PushFile {
             schema: SCHEMA_VERSION,
             subscriptions: subs,
@@ -347,6 +409,7 @@ priv fn push_build_request(
             .with_header("Content-Encoding", "aes128gcm")?
             .with_header("Content-Type", "application/octet-stream")?
             .with_bytes_body(encrypted.clone())
+            .with_max_response_bytes(PUSH_MAX_RESPONSE_BYTES)
     }
     match built {
         .Ok(req) => .Ok(req),
@@ -383,9 +446,89 @@ priv fn push_prune_subscription(
     }
 }
 
+priv fn push_failure(category: str, retryable: bool) -> PushFailure {
+    PushFailure { category: category.clone(), retryable }
+}
+
+// Certificate, policy, protocol and handshake failures (`Handshake` includes a bad
+// CertificateVerify or Finished and a server without TLS 1.3) cannot fix themselves
+// within the retry window. `Closed` is a connection dropped mid-handshake.
+priv fn push_classify_tls(kind: http.TlsErrorKind) -> PushFailure {
+    match kind {
+        http.TlsErrorKind.Expired => push_failure("tls_cert_expired", false),
+        http.TlsErrorKind.UnknownCa => push_failure("tls_unknown_ca", false),
+        http.TlsErrorKind.HostnameMismatch => push_failure("tls_hostname_mismatch", false),
+        http.TlsErrorKind.BadCert => push_failure("tls_bad_cert", false),
+        http.TlsErrorKind.Disabled => push_failure("tls_disabled", false),
+        http.TlsErrorKind.Protocol => push_failure("tls_protocol", false),
+        http.TlsErrorKind.Handshake => push_failure("tls_handshake", false),
+        http.TlsErrorKind.Closed => push_failure("tls_closed", true),
+    }
+}
+
+// `http.ClientError.is_retryable` is not used: it never retries an in-flight POST,
+// while a lost push is worse than a repeated one (the notification tag dedupes).
+priv fn push_classify_error(err: http.ClientError) -> PushFailure {
+    match err {
+        http.ClientError.Request { kind, .. } => match kind {
+            http.RequestError.InvalidUrl { .. } => push_failure("invalid_url", false),
+            http.RequestError.InvalidHeader { .. } => push_failure("invalid_header", false),
+            http.RequestError.Insecure => push_failure("insecure_scheme", false),
+            http.RequestError.PrivateAddress { .. } => push_failure("private_address", false),
+            http.RequestError.Downgrade { .. }
+                | http.RequestError.BadRedirect { .. }
+                | http.RequestError.TooManyRedirects { .. } =>
+                push_failure("redirect_refused", false),
+            http.RequestError.Tls { kind: tls_kind, .. } => push_classify_tls(tls_kind),
+            http.RequestError.Cancelled => push_failure("cancelled", false),
+            http.RequestError.Connect { .. } => push_failure("connect", true),
+            http.RequestError.Dns { .. } => push_failure("dns", true),
+            http.RequestError.Timeout { .. } => push_failure("timeout", true),
+            http.RequestError.Transport { .. } => push_failure("transport", true),
+            http.RequestError.BodyRead { .. } => push_failure("body_read", true),
+        },
+        http.ClientError.Response { status, kind, .. } => match kind {
+            http.ResponseError.Status => push_classify_status(status),
+            http.ResponseError.BodyTooLarge { .. } => push_failure("response_too_large", false),
+            http.ResponseError.Decode { .. }
+                | http.ResponseError.Malformed { .. } =>
+                push_failure("response_malformed", false),
+        },
+    }
+}
+
+priv fn push_classify_status(status: u16) -> PushFailure {
+    if status >= 300u16 && status <= 399u16 {
+        return push_failure("redirect_refused", false)
+    }
+    push_failure(
+        "http_status_$status",
+        status == 429u16 || (status >= 500u16 && status <= 599u16),
+    )
+}
+
+priv fn push_attempt(req: http.ClientRequest) -> PushAttempt needs { http.Client } {
+    let result: Result<http.ClientResponse, http.ClientError> =
+        try http.Client.execute(req)
+    match result {
+        .Ok(resp) => {
+            if resp.status >= 200u16 && resp.status <= 299u16 {
+                return PushAttempt.Delivered
+            }
+            if resp.status == 404u16 || resp.status == 410u16 {
+                return PushAttempt.Gone
+            }
+            PushAttempt.Failed { failure: push_classify_status(resp.status) }
+        },
+        .Err(err) => PushAttempt.Failed { failure: push_classify_error(err) },
+    }
+}
+
 // Deliver a single PushJob synchronously with RFC 8292 Authorization, TTL/Urgency/
-// Content-Encoding headers, RFC 8291 encrypted body, 404/410 pruning, and retries on
-// 429/5xx or transport error with delays `retry_delays_ms`.
+// Content-Encoding headers, RFC 8291 encrypted body, 404/410 pruning, and retries
+// with delays `retry_delays_ms` on 429/5xx and transient transport errors. The
+// endpoint is validated again here, so a subscription stored by an older version
+// or allowed by a since-removed `push.allowed_hosts` entry is never contacted.
 pub fn push_deliver_job(
     state: std.sync.Shared<std.sync.Mutex<PushState>>,
     job: PushJob,
@@ -404,6 +547,7 @@ pub fn push_deliver_job(
                         .Some(kp) => .Some(PushAuthMaterial {
                             key: kp,
                             contact: st.contact.clone(),
+                            allowed_hosts: st.allowed_hosts.clone(),
                         }),
                         .None => .None,
                     }
@@ -414,16 +558,22 @@ pub fn push_deliver_job(
         .Some(m) => m,
         .None => return false,
     }
+    defer { std.crypto.Wipe.wipe_in_place(mut material.key.private_key) }
+
+    let allowed: Result<(), SangriaError> =
+        try push_validate_endpoint(job.endpoint, material.allowed_hosts)
+    if allowed is .Err(_) {
+        push_log_failure("endpoint_not_allowed", 0u64)
+        return false
+    }
 
     let plain: Vec<u8> = std.bytes.of_str(job.payload_json)
     let encrypted_res: Result<Vec<u8>, SangriaError> =
         try push_encrypt_for_subscription(job.p256dh, job.auth, plain.view_of())
     let encrypted: Vec<u8> = match encrypted_res {
         .Ok(v) => v,
-        .Err(err) => {
-            std.sys.Stdio.eprintln(
-                "sangria push: encryption failed (${err.code})",
-            )
+        .Err(_) => {
+            push_log_failure("encryption_failed", 0u64)
             return false
         },
     }
@@ -436,16 +586,12 @@ pub fn push_deliver_job(
     )
     let auth_header: str = match auth_res {
         .Ok(v) => v,
-        .Err(err) => {
-            std.sys.Stdio.eprintln(
-                "sangria push: signing failed (${err.code})",
-            )
+        .Err(_) => {
+            push_log_failure("signing_failed", 0u64)
             return false
         },
     }
 
-    let max_attempts: u64 =
-        std.u64.saturating_add(1u64, retry_delays_ms.len())
     let attempt: u64 = 0u64
     loop {
         let request_res: Result<http.ClientRequest, SangriaError> =
@@ -456,70 +602,34 @@ pub fn push_deliver_job(
             )
         let req: http.ClientRequest = match request_res {
             .Ok(r) => r,
-            .Err(err) => {
-                std.sys.Stdio.eprintln(
-                    "sangria push: request build failed (${err.code})",
-                )
+            .Err(_) => {
+                push_log_failure("request_build_failed", attempt)
                 return false
             },
         }
-        let response_res: Result<http.ClientResponse, http.ClientError> =
-            try http.Client.execute(req)
-        match response_res {
-            .Ok(resp) => {
-                let status: u16 = resp.status
-                if status == 200u16 || status == 201u16 || status == 202u16 {
-                    return true
-                }
-                if status == 404u16 || status == 410u16 {
-                    push_prune_subscription(state, job.endpoint)
-                    return false
-                }
-                let retryable: bool =
-                    status == 429u16 || (status >= 500u16 && status <= 599u16)
-                if !retryable {
-                    std.sys.Stdio.eprintln(
-                        "sangria push: delivery rejected, status $status",
-                    )
-                    return false
-                }
-                let next_attempt: u64 =
-                    std.u64.saturating_add(attempt, 1u64)
-                if next_attempt >= max_attempts {
-                    std.sys.Stdio.eprintln(
-                        "sangria push: delivery failed after retries, status $status",
-                    )
-                    return false
-                }
-                let delay_ms: u64 =
-                    retry_delays_ms.get_cloned(attempt) ?? 0u64
-                if delay_ms > 0u64 {
-                    std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
-                }
-                attempt = next_attempt
+        let failure: PushFailure = match push_attempt(req) {
+            PushAttempt.Delivered => return true,
+            PushAttempt.Gone => {
+                push_prune_subscription(state, job.endpoint)
+                return false
             },
-            .Err(err) => {
-                let next_attempt: u64 =
-                    std.u64.saturating_add(attempt, 1u64)
-                let status_opt: Option<u16> = http.ClientError.status(err)
-                if next_attempt >= max_attempts {
-                    match status_opt {
-                        .Some(status) => std.sys.Stdio.eprintln(
-                            "sangria push: delivery failed after retries, status $status",
-                        ),
-                        .None => std.sys.Stdio.eprintln(
-                            "sangria push: delivery failed after retries, transport error",
-                        ),
-                    }
-                    return false
-                }
-                let delay_ms: u64 =
-                    retry_delays_ms.get_cloned(attempt) ?? 0u64
-                if delay_ms > 0u64 {
-                    std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
-                }
-                attempt = next_attempt
+            PushAttempt.Failed { failure: f } => f,
+        }
+        let delay_opt: Option<u64> = if failure.retryable {
+            retry_delays_ms.get_cloned(attempt)
+        } else {
+            .None
+        }
+        attempt = std.u64.saturating_add(attempt, 1u64)
+        let delay_ms: u64 = match delay_opt {
+            .Some(ms) => ms,
+            .None => {
+                push_log_failure(failure.category, attempt)
+                return false
             },
+        }
+        if delay_ms > 0u64 {
+            std.sys.Clock.sleep(std.time.millis(delay_ms.to_i64()))
         }
     }
 }

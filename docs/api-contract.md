@@ -17,7 +17,7 @@ Contents: 1 Conventions · 2 Objects · 3 Endpoints · 4 Event stream · 5 Error
 - IDs are positive integers below 2^53, unique per object type, never reused.
 - Every non-GET request must send `Content-Type: application/json` (an empty body is sent as `{}`). See SEC-2 and SEC-3 for `Host` and `Origin` rules.
 - Unknown fields in requests are ignored. Clients must ignore unknown fields in responses and unknown event names.
-- Success codes: `200` with a body, `201` for a created object, `204` with no body. Errors: section 5.
+- Success codes: `200` with a body, `201` for a created object, `202` for an accepted asynchronous action, `204` with no body. Errors: section 5.
 
 ---
 
@@ -207,9 +207,54 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 
 | Method and path | Request | Response |
 |---|---|---|
-| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `endpoint` must be an `https://` URL, else `422 bad_subscription`. At most 50 subscriptions; the oldest is dropped beyond that. `404 push_disabled` when push is off. |
+| `POST /api/push/subscribe` | `{ "endpoint": "https://…", "keys": { "p256dh": "…", "auth": "…" } }` (exactly the browser's `PushSubscription.toJSON()` shape) | `204`. Idempotent on `endpoint`. `422 bad_subscription` when the endpoint, a key or the subscription count breaks the rules below. `404 push_disabled` when push is off. |
 | `POST /api/push/unsubscribe` | `{ "endpoint": "https://…" }` | `204` (idempotent) |
 | `POST /api/push/test` | `{ "endpoint": "https://…" }` | `202`. Queues one test message (section 7) to that subscription. `404 subscription_not_found`. |
+
+**Subscription rules (SSRF protection).** `POST /api/push/subscribe` stores nothing and
+returns `422 bad_subscription` unless all of these hold. The message never repeats the
+endpoint or a key.
+
+- `endpoint` is at most 2048 bytes of visible ASCII with no backslash and starts with
+  `https://` (any letter case).
+- The authority has no `@` (no credentials) and no port other than `:443`.
+- The host is a DNS name of at least two labels and at most 253 bytes. Each label is 1–63
+  letters, digits or hyphens and does not start or end with a hyphen. The last label starts
+  with a letter. This refuses every IPv4 spelling (dotted, short, decimal, octal, hex),
+  IPv6 literals, a trailing dot and non-ASCII names. `localhost` and `*.localhost` are refused.
+- The host is on the push service allowlist, compared without regard to case:
+  - `fcm.googleapis.com`
+  - `android.googleapis.com`
+  - `*.push.services.mozilla.com`
+  - `*.push.apple.com`
+  - `*.notify.windows.com`
+  - every `push.allowed_hosts` entry (section 8)
+- `keys.p256dh` is base64url of a valid 65-byte uncompressed P-256 point (at most 88
+  characters) and `keys.auth` is base64url of 16 bytes (at most 24 characters). Trailing `=`
+  padding is accepted.
+- At most 50 subscriptions are stored. A new endpoint beyond that is refused; no existing
+  subscription is dropped. Subscribing a known endpoint again always refreshes it.
+
+A plain rule matches that exact host only. A `*.` rule matches one or more labels before the
+suffix, on a label boundary: `*.push.apple.com` matches `web.push.apple.com` but not
+`push.apple.com` or `evilpush.apple.com`.
+
+**Recovering from a full list.** Subscriptions of devices that stopped using Sangria without
+turning notifications off stay until their push service answers `404` or `410`. If new devices
+are refused because 50 are stored, the operator can free slots in one of two ways. Both need
+the list in `<data>/push.json`; no API returns it. A low `added_at_ms` marks a subscription
+that has not been refreshed for a long time.
+
+- With the daemon running, send `POST /api/push/unsubscribe` with the `endpoint` of each stale
+  entry. This also works while push is disabled.
+- Stop the daemon, remove the stale entries from `subscriptions` in `push.json`, keep the file
+  valid JSON with mode `0600`, and start the daemon. Do not edit the file while the daemon
+  runs: its next save overwrites the change.
+
+A device removed by mistake must turn notifications off and on again in the app.
+
+The endpoint rules are checked again before every delivery, so a stored subscription whose
+host is no longer allowed is kept but never contacted.
 
 ### 3.6 Static files
 
@@ -251,14 +296,40 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 
 | Status | Codes |
 |---|---|
-| 400 | `bad_json` (body is not valid JSON), `bad_request` |
+| 400 | `bad_json` (body is not valid JSON), `bad_request`, `bad_path` (invalid static path) |
 | 403 | `forbidden_host`, `forbidden_origin`, `bad_content_type`, `dir_not_readable`, `dir_not_writable` |
 | 404 | `not_found`, `download_not_found`, `probe_not_found`, `location_not_found`, `dir_not_found`, `subscription_not_found`, `push_disabled` |
+| 405 | `bad_request` (defined path with an unsupported method) |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
 | 413 | `body_too_large` (over 256 KiB) |
 | 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable` |
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
+
+Request guard rules enforced before any handler runs:
+
+- `Host` must be `127.0.0.1`, `localhost`, a name ending in `.ts.net`, or an
+  entry in `server.allowed_hosts` (port ignored). Otherwise HTTP 403
+  `forbidden_host`.
+- Every state-changing request (any method other than `GET` or `HEAD`) must
+  carry `Content-Type: application/json` (parameters such as `charset` are
+  allowed). Otherwise HTTP 403 `bad_content_type`.
+- When an `Origin` header is present, its host must equal the request's
+  `Host` host. This is enforced on every state-changing request and on
+  `GET`/`HEAD` requests whose path is `/api` or starts with `/api/` (for
+  example `/api/events`, `/api/state` and `/api/fs/list`). `Origin: null` and
+  malformed `Origin` values fail closed. Otherwise HTTP 403
+  `forbidden_origin`. Static `GET`/`HEAD` requests outside `/api/*` ignore
+  `Origin` so page navigation still works.
+- A declared request body over 262,144 bytes (256 KiB) returns HTTP 413
+  `body_too_large`; an invalid `Content-Length` returns HTTP 400
+  `bad_request`.
+
+Some malformed framing is refused by the embedded `http` server before the
+request guard or the response `on_send` hook runs. Those responses are plain
+text and do not use the JSON error envelope or carry security headers: an
+invalid `Content-Length` returns `400`, an HTTP/1.1 request with no `Host`
+returns `400`, and a chunked request body over the 256 KiB cap returns `413`.
 
 ### 5.2 Error object on a failed download or probe
 
@@ -314,13 +385,33 @@ Decrypted payload (JSON, at most 1000 bytes; `title` and `body` are truncated to
 
 Service worker behaviour: on `push`, always show a notification with `title`, `body`, `tag` = `"download-" + download_id` (so a retry replaces the earlier one) and the app icon. On `notificationclick`, focus an open app window and navigate it to `url`, or open a new window at `url`.
 
-Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete the subscription. `429` or `5xx` → retry up to 3 times with back-off (2 s, 10 s, 60 s), then drop the message. Any other status → log and drop.
+Sender behaviour: any `2xx` response → done. `404` or `410` → delete the subscription. `429` or `5xx` → retry up to 3 times with back-off (5 s, 15 s, 60 s), then drop the message. Any other status → log and drop. Redirects are never followed.
+
+Transport errors: connection, DNS, timeout, body-read and dropped-connection errors are
+retried like `5xx`. These are final after one attempt: a certificate that is expired, not yet
+valid, from an unknown CA, for another host or otherwise invalid; any other TLS handshake or
+protocol failure; a host that resolves to a private or other non-global address; a cleartext
+or invalid URL; a redirect; and a response over 64 KiB or malformed.
+
+Every message dropped for a reason other than `404` or `410` logs exactly one line,
+`sangria push: delivery failed category=<category> attempts=<n>`. `attempts` is the number of
+requests made. The line never contains the endpoint, a key or the error detail. Categories:
+
+- Before any request (`attempts=0`): `queue_full` (256 messages are already waiting),
+  `queue_closed` (the daemon is stopping), `endpoint_not_allowed`, `encryption_failed`,
+  `signing_failed`, `request_build_failed`.
+- Certificate and TLS: `tls_cert_expired` (also not yet valid), `tls_unknown_ca`,
+  `tls_hostname_mismatch`, `tls_bad_cert`, `tls_disabled`, `tls_protocol`, `tls_handshake`,
+  `tls_closed`.
+- Request and transport: `invalid_url`, `invalid_header`, `insecure_scheme`, `private_address`,
+  `redirect_refused`, `cancelled`, `connect`, `dns`, `timeout`, `transport`, `body_read`.
+- Response: `http_status_<code>`, `response_too_large`, `response_malformed`.
 
 ---
 
 ## 8. Configuration file
 
-`${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is optional. Unknown keys are an error (to catch typos).
+`${XDG_CONFIG_HOME:-$HOME/.config}/sangria/config.toml`. Every key is optional. Unknown keys are an error by default (to catch typos). During a downgrade, pass `--allow-unknown-config` (to `sangria`, `sangria serve`, or `sangria doctor`) or set `SANGRIA_ALLOW_UNKNOWN_CONFIG=1` to skip unknown sections and keys with a stderr warning while still rejecting syntax errors, wrong types, and invalid values for known keys.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -330,14 +421,46 @@ Sender behaviour: response `201`/`200`/`202` → done. `404` or `410` → delete
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest are queued |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
-| `aria2.extra_options` | array of strings | `[]` | Extra `key=value` lines appended to the generated aria2 configuration |
+| `aria2.extra_options` | array of strings | `[]` | Validated extra `key=value` lines emitted before Sangria-managed aria2 directives |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
+| `push.allowed_hosts` | array of strings | `[]` | Extra push service hosts, added to the built-in list |
 
-A leading `~/` in path values is expanded to the home directory. Environment overrides for development and tests: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`.
+`push.allowed_hosts` is for self-hosted push services such as UnifiedPush. Each entry is a DNS
+host name (`push.example.org`) or a `*.` wildcard over a suffix of at least two labels
+(`*.up.example.org`), matched as described in section 3.5 and stored in lower case. An entry
+with a scheme, port, path, credentials, spaces or IP address, a single label, `*`, `*.com` or a
+`*` anywhere else fails with `bad_config` naming the one-based `push.allowed_hosts[N]` entry.
+An entry only extends the host list: the service must still use HTTPS on port 443 with a
+certificate the system trusts, and resolve to public addresses only. A push service on a LAN
+or tailnet address cannot be used.
+
+`aria2.extra_options` entries are validated strictly. Each entry is trimmed and must be
+`key=value` with a non-empty key made of ASCII letters, digits, and `-`; keys are normalized
+to lowercase. Empty entries, embedded `\n`, `\r`, NUL or other control bytes, missing `=`,
+and invalid keys fail with `bad_config` naming the one-based `aria2.extra_options[N]`
+entry and its escaped key when present. The diagnostic omits the option value.
+Keys must be on the allowlist of safe aria2 options, covering transfer, proxy, TLS, network,
+and BitTorrent tuning (for example `max-tries`, `retry-wait`, `timeout`, `connect-timeout`,
+`max-download-limit`, `max-upload-limit`, `user-agent`, `header`, `referer`, proxy options,
+`check-certificate`, `ca-certificate`, `disable-ipv6`, `async-dns`, `bt-*`, `seed-ratio`,
+`disk-cache`, `piece-length`, `continue`, `follow-torrent`, `listen-port`, and
+`dht-listen-port`). Sangria-managed keys are rejected with a clear reason: `enable-rpc`,
+`rpc-*`, `dir`, `save-session`, `save-session-interval`, `input-file`, `stop-with-process`,
+`console-log-level`, `log-level`, `max-concurrent-downloads`, `max-connection-per-server`,
+`split`, `min-split-size`, `auto-file-renaming`, `allow-overwrite`, `file-allocation`,
+`follow-metalink`, `seed-time`, `enable-dht`, `dht-file-path`, `max-download-result`,
+`summary-interval`, and `show-console-readout`. Hook keys (`on-download-*`, `on-bt-*`) and
+unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`, `help`,
+`version`, `torrent-file`, `metalink-file`, `show-files`, `gid`, `out`, `index-out`,
+`select-file`, `checksum`, `pause`, `dry-run`) are rejected. Any other key fails with
+`unknown or unsupported option '<key>'`. Allowlisted options are written before Sangria's
+security-critical managed directives in `<data>/aria2.conf` so managed values win.
+
+A leading `~/` in path values is expanded to the home directory. Environment overrides for development, tests, and downgrades: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`, `SANGRIA_ALLOW_UNKNOWN_CONFIG=1`.
 
 ---
 
@@ -345,9 +468,15 @@ A leading `~/` in path values is expanded to the home directory. Environment ove
 
 ### 9.1 Generated aria2 configuration
 
-Written to `<data>/aria2.conf` (mode 0600) on every engine start; aria2c is started as `aria2c --conf-path=<data>/aria2.conf --stop-with-process=<daemon pid>`.
+Sangria writes `<data>/aria2.conf` (mode 0600) on every engine start and runs
+`aria2c --conf-path=<data>/aria2.conf --stop-with-process=<daemon pid>`.
+The first two lines set defaults that `aria2.extra_options` can override.
+Sangria manages all directives after the extra options.
 
 ```
+continue=true
+follow-torrent=false
+<aria2.extra_options lines>
 enable-rpc=true
 rpc-listen-all=false
 rpc-listen-port=<aria2.rpc_port>
@@ -357,7 +486,6 @@ dir=<default location path>
 save-session=<data>/aria2.session
 save-session-interval=30
 input-file=<data>/aria2.session        # only when the file exists
-continue=true
 max-concurrent-downloads=<aria2.max_concurrent_downloads>
 max-connection-per-server=<aria2.connections_per_download>
 split=<aria2.connections_per_download>
@@ -365,15 +493,14 @@ min-split-size=8M
 auto-file-renaming=true
 allow-overwrite=false
 file-allocation=none
-follow-torrent=false
 follow-metalink=false
 seed-time=<torrent.seed_minutes>
 enable-dht=true
 dht-file-path=<data>/dht.dat
 max-download-result=200
 console-log-level=warn
+show-console-readout=false
 summary-interval=0
-<aria2.extra_options lines>
 ```
 
 ### 9.2 RPC

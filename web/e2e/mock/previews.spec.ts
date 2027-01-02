@@ -184,7 +184,7 @@ test.describe('previews and location chips with mock daemon', () => {
     const card = dialog.locator('.preview-card');
     await expect(card).toHaveCount(1);
     await expect(card).toHaveAttribute('aria-busy', 'true');
-    await expect(card).toContainText('Looking up file details…');
+    await expect(card).toContainText('Checking link…');
     await expect(card).toContainText('HTTP');
     await expect(card).toContainText('slow.test');
 
@@ -204,7 +204,7 @@ test.describe('previews and location chips with mock daemon', () => {
 
     const startButton = card.getByRole('button', { name: 'Start download' });
     await nameInput.fill('bad/name.iso');
-    await expect(card.locator('.field__error')).toContainText('A file name cannot contain / or \\');
+    await expect(card.locator('.field__error')).toContainText('A file name can’t contain / or \\');
     await expect(startButton).toBeDisabled();
 
     await nameInput.fill('renamed-file.iso');
@@ -290,7 +290,7 @@ test.describe('previews and location chips with mock daemon', () => {
     const duplicateCard = duplicateDialog.locator('.preview-card');
     await expect(duplicateCard).not.toHaveAttribute('aria-busy', 'true', { timeout: 4000 });
     await expect(duplicateCard.locator('.notice[data-tone="warning"]')).toContainText(
-      'This link is already in your list and not finished. You can still start it again.',
+      'Already in your list and not finished.',
     );
     await expect(duplicateCard.getByRole('button', { name: 'Start download' })).toBeEnabled();
     expect(errors).toEqual([]);
@@ -355,7 +355,7 @@ test.describe('previews and location chips with mock daemon', () => {
     await expect(card).toHaveCount(1);
     await expect(card).not.toHaveAttribute('aria-busy', 'true', { timeout: 4000 });
     await expect(card).toHaveAttribute('data-state', 'failed');
-    await expect(card.locator('.tile[data-tone="danger"]')).toBeVisible();
+    await expect(card.locator('.glyph[data-tone="danger"]')).toBeVisible();
     await expect(card.locator('.preview-card__link')).toHaveText(
       'https://notfound.test/missing.zip',
     );
@@ -380,9 +380,9 @@ test.describe('previews and location chips with mock daemon', () => {
 
     await card.getByRole('button', { name: 'Start anyway' }).click();
     await expect(
-      card.locator('.notice[data-tone="danger"]').filter({ hasText: 'Sangria cannot save to' }),
+      card.locator('.notice[data-tone="danger"]').filter({ hasText: 'Can’t save to' }),
     ).toContainText(
-      'Sangria cannot save to /home/sam/Downloads. The folder is missing or not writable. Choose another location.',
+      'Can’t save to /home/sam/Downloads. The folder is missing or not writable. Choose another location.',
     );
     await expect(dialog).toBeVisible();
 
@@ -413,7 +413,7 @@ test.describe('previews and location chips with mock daemon', () => {
     await expect(dialog.locator('.invalid-list__item')).toContainText('Line 2: Not a link');
     await dialog.getByRole('button', { name: 'Show preview' }).click();
 
-    await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
     await expect(dialog.locator('.add-preview__probe')).toHaveCount(2);
     const skipped = dialog.locator('.add-preview__skipped');
     await expect(skipped).toContainText('Not added');
@@ -451,7 +451,7 @@ test.describe('previews and location chips with mock daemon', () => {
     await expect(dialog.locator('.folder-footer__path')).toHaveText('/home/sam/Videos');
     await dialog.getByRole('button', { name: 'Use this folder' }).click();
 
-    await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
     await expect(page.locator('.folder-browser')).toHaveCount(0);
     const oneOffChip = shared.getByRole('radio', { name: '/home/sam/Videos' });
     await expect(oneOffChip).toBeVisible();
@@ -484,7 +484,7 @@ test.describe('previews and location chips with mock daemon', () => {
     await expect(
       page.locator('.toast').filter({ hasText: 'Location “Videos 2026” saved' }),
     ).toBeVisible();
-    await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
     const savedChip = shared.getByRole('radio', { name: 'Videos 2026' });
     await expect(savedChip).toHaveAttribute('aria-checked', 'true');
     await expect(secondCard).toContainText('Videos 2026');

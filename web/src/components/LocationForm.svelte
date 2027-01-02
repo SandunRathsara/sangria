@@ -290,7 +290,7 @@
     margin-bottom: var(--space-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .field__row {
     align-items: flex-start;

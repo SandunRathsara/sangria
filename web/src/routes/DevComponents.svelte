@@ -57,7 +57,7 @@
     if (value === 'system') root.removeAttribute('data-theme');
     else root.dataset.theme = value;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', value === 'light' ? '#fbf5f3' : '#140b0f');
+    if (meta) meta.setAttribute('content', value === 'light' ? '#ffffff' : '#111113');
   }
 
   let inputValue = $state('toolkit-2.4.zip');
@@ -365,7 +365,7 @@
     <section>
       <h2 class="dev-section-title">Notice</h2>
       <div class="dev-stack">
-        <Notice title={t('loc.onlyTitle')} detail={t('loc.onlyBody')} />
+        <Notice detail={t('loc.onlyBody')} />
         <Notice tone="warning" title={t('settings.notifyBlocked')} />
         <Notice tone="danger" title={t('toast.actionFailed')} detail={t('dlError.access_denied')} />
       </div>
@@ -381,13 +381,11 @@
           actionLabel={t('header.add')}
           actionVariant="primary"
           actionIcon="plus"
-          actionClass="empty-state__add"
           onaction={() => (actionMessage = 'EmptyState: Add download')}
         />
         <EmptyState
           icon="no-results"
           title={t('empty.searchTitle', { query: 'fedora' })}
-          body={t('empty.searchBody')}
           actionLabel={t('empty.searchAction')}
           onaction={() => (actionMessage = 'EmptyState: Clear search')}
         />

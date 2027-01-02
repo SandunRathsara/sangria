@@ -5,6 +5,82 @@ All notable changes to Sangria are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- `SECURITY.md` and `docs/threat-model.md` covering disclosure policy,
+  supported versions, trust boundaries, SEC-1..12 traceability, and Web Push
+  crypto/TLS audit notes (#6, #7).
+- `docs/compatibility.md` freezing the v1 public surface (HTTP routes, error
+  codes, SSE events, `config.toml` keys, `schema: 1` state files, CLI, and
+  installer variables) alongside API snapshot tests and a recorded `v0.2.0`
+  client replay suite in CI (#3).
+- Committed `v0.1.0` and `v0.2.0` release state fixtures under
+  `fixtures/state/` with automated load/migration tests in CI (#4).
+- Downgrade escape hatch for newer config files: pass `--allow-unknown-config`
+  to `sangria`, `sangria serve`, or `sangria doctor`, or set
+  `SANGRIA_ALLOW_UNKNOWN_CONFIG=1`, to skip unknown sections/keys with stderr
+  warnings while still rejecting syntax and type errors (#4).
+- `install.sh --rollback` to revert `current` to the previous healthy version
+  and restart the service, plus automatic revert on failed upgrade health
+  checks and expanded containerized upgrade/interrupt/rollback drills (#4).
+- Optional `push.allowed_hosts` array in `config.toml` for self-hosted Web
+  Push endpoints (such as UnifiedPush) alongside the built-in browser push
+  provider allowlist (#8).
+- Automated route security matrix tests sweeping all `SangriaExchange` routes
+  against Host, Origin, Content-Type, body-limit, and response-header checks
+  (#6).
+
+### Changed
+
+- Calmer, denser interface. Downloads are rows in one divided list instead of
+  cards, so a desktop window shows about twelve at once. Surfaces are neutral
+  greys; wine is kept for the main action and the running progress bar (#1).
+- The progress bar is thin and flat. The gradient, moving sheen and glow are
+  gone, and queued downloads no longer show an empty bar (#2).
+- Row actions appear on hover and keyboard focus with a mouse. They stay
+  visible on touch screens, where every control is at least 44 px (#1).
+- **Add download** is in the header on phones too, so it no longer covers the
+  buttons of a row (#1).
+- Why a download failed is always shown in full, on its own line (#1).
+- Inter and JetBrains Mono are bundled with the app. Nothing is loaded from
+  other servers (#1).
+- The header and the browser tab use a flat version of the logo. The
+  installed app keeps its detailed icon (#2).
+- Shorter wording across the app (#1).
+- Cross-origin `Origin` headers on `GET` / `HEAD` `/api/*` requests are now
+  validated against `Host` and rejected with `403 forbidden_origin` when
+  mismatched; requests without an `Origin` header remain allowed (#6).
+- `aria2.extra_options` is strictly validated against an allowlist (rejecting
+  newlines/control chars, Sangria-managed keys, hooks, and unsafe directives)
+  and rendered before managed directives in `aria2.conf`; `aria2c` stderr is
+  captured and surfaced in logs and `sangria doctor`; runtime RPC option
+  mutations verify their applied values (#5).
+- `POST /api/push/subscribe` enforces strict HTTPS endpoint hygiene (no
+  userinfo, IP literals, localhost, non-443 ports, URLs over 2048 bytes, or
+  unlisted hosts) against the built-in push provider allowlist plus
+  `push.allowed_hosts`, and non-retryable TLS/SSRF delivery errors no longer
+  retry (#7, #8).
+- `schema: 1` state files now tolerate additive unknown JSON fields without
+  quarantining files as `.corrupt` on downgrade (#4).
+- CLI argument parsing is strict: `sangria serve`, `sangria doctor`, and
+  `sangria version` (`--version`, `-V`) reject unexpected flags or extra
+  arguments with usage on stderr and exit code `2` (#4).
+
+### Fixed
+
+- The header fits on screens 320 px wide (#1).
+- Clicking anywhere on a row, including its status line, opens the download
+  (#1).
+- Web Push VAPID/ECE/sender review fixes including specific transport/TLS
+  error diagnostics and non-blocking accept handling (#7).
+
+### Removed
+
+- The static HTML design mockups. `npm run screens` in `web/` now takes the
+  documentation screenshots from the real app (#1).
+
 ## [0.2.0] - 2026-12-30
 
 ### Changed
@@ -70,5 +146,6 @@ Initial release.
 - Automated gates (`scripts/check.sh`), end-to-end harness (`scripts/e2e.sh`),
   contract fixtures, and CI/release workflows.
 
+[0.3.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.3.0
 [0.2.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.2.0
 [0.1.0]: https://github.com/SandunRathsara/sangria/releases/tag/v0.1.0

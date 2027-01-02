@@ -238,15 +238,15 @@
 >
   <div class="preview-card__head">
     {#if probe.status === 'failed'}
-      <span class="tile" data-tone="danger">
+      <span class="glyph" data-tone="danger">
         <Icon name="error" />
       </span>
     {:else if probe.kind === 'magnet'}
-      <span class="tile" data-tone="accent">
+      <span class="glyph">
         <Icon name="magnet" />
       </span>
     {:else}
-      <span class="tile" data-tone={probe.status === 'ready' ? 'accent' : undefined}>
+      <span class="glyph">
         <Icon name={probe.kind === 'ftp' ? 'ftp' : 'http'} />
       </span>
     {/if}
@@ -330,7 +330,11 @@
         {@render locationPicker()}
         {@render startErrorNotice()}
         <div class="preview-card__actions">
-          <Button variant="primary" busy={starting} onclick={() => onStart(null)}>
+          <Button
+            variant={batchMode ? 'secondary' : 'primary'}
+            busy={starting}
+            onclick={() => onStart(null)}
+          >
             {t('preview.startAnyway')}
           </Button>
         </div>
@@ -387,8 +391,7 @@
     {@render startErrorNotice()}
     <div class="preview-card__actions">
       <Button
-        variant="primary"
-        icon="loc-download"
+        variant={batchMode ? 'secondary' : 'primary'}
         busy={starting}
         disabled={startDisabled}
         onclick={emitStart}
@@ -404,7 +407,12 @@
       <Button variant="secondary" busy={starting} onclick={() => onStart(null)}>
         {t('preview.startAnyway')}
       </Button>
-      <Button variant="primary" icon="retry" busy={retrying} onclick={onRetry}>
+      <Button
+        variant={batchMode ? 'secondary' : 'primary'}
+        icon="retry"
+        busy={retrying}
+        onclick={onRetry}
+      >
         {t('common.retry')}
       </Button>
     </div>
@@ -412,39 +420,35 @@
 </article>
 
 <style>
-  .preview-card {
-    padding: var(--space-4);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    background: var(--color-surface-2);
-  }
   .preview-card__head {
     display: flex;
     align-items: flex-start;
     gap: var(--space-3);
+  }
+  .preview-card__head > .glyph {
+    margin-top: 2px;
   }
   .preview-card__text {
     flex: 1;
     min-width: 0;
   }
   .preview-card__name {
-    font-weight: var(--weight-semibold);
-    line-height: var(--leading-sm);
+    font-weight: var(--weight-medium);
+    line-height: var(--leading-md);
     overflow-wrap: anywhere;
   }
   .preview-card__facts {
-    margin-top: var(--space-1);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
     color: var(--color-text-2);
   }
   .preview-card__size {
-    font-weight: var(--weight-semibold);
     color: var(--color-text);
   }
   .preview-card__head-actions {
     display: flex;
-    margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) 0 calc(-1 * var(--space-2));
+    margin: calc((var(--leading-md) - var(--size-control-sm)) / 2) calc(-1 * var(--space-2)) 0
+      calc(-1 * var(--space-2));
   }
   .preview-card__link {
     margin-top: var(--space-1);
@@ -459,23 +463,12 @@
   .preview-card > .save-to {
     margin-top: var(--space-4);
   }
-  .preview-card > :global(.notice) {
-    background: var(--color-surface-3);
-  }
-  .preview-card > :global(.notice[data-tone='danger']) {
-    background: var(--color-danger-soft);
-  }
-  .preview-card > :global(.notice[data-tone='warning']) {
-    background: var(--color-warning-soft);
-  }
   .preview-card__actions {
     display: flex;
     flex-wrap: wrap;
+    justify-content: flex-end;
     gap: var(--space-2);
     margin-top: var(--space-4);
-  }
-  .preview-card__actions > :global(.button) {
-    flex: 1;
   }
   .preview-card__probe {
     display: flex;
@@ -489,9 +482,7 @@
     font-variant-numeric: tabular-nums;
   }
   .preview-files {
-    border-radius: var(--radius-md);
-    background: var(--color-surface-3);
-    padding: var(--space-1) var(--space-3);
+    border-top: 1px solid var(--color-border);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
@@ -500,6 +491,7 @@
     justify-content: space-between;
     gap: var(--space-3);
     padding: var(--space-2) 0;
+    border-bottom: 1px solid var(--color-border);
   }
   .preview-files__name {
     min-width: 0;
@@ -515,7 +507,7 @@
     margin-bottom: var(--space-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .save-to--compact {
     display: flex;
@@ -555,5 +547,10 @@
   }
   .field__row :global(.button) {
     flex: none;
+  }
+  @media (max-width: 639.98px) {
+    .preview-card__actions > :global(.button) {
+      flex: 1;
+    }
   }
 </style>

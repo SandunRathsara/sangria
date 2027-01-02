@@ -1,0 +1,2309 @@
+namespace sangria
+
+// WP-COMPAT: v1 API snapshot validator, additive-only compatibility gate,
+// SSE event snapshot check, and recorded v0.2.x client replay.
+
+@derive(std.Json, std.Eq)
+priv struct CompatFieldSpec {
+    pub name: str,
+    @std.Json(rename: "type")
+    pub kind: str,
+}
+
+@derive(std.Json, std.Eq)
+priv struct CompatTypeSpec {
+    pub name: str,
+    pub fields: Vec<CompatFieldSpec>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct CompatRouteSpec {
+    pub method: str,
+    pub path: str,
+    pub status: u16,
+    pub response: Option<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct CompatEnumSpec {
+    pub name: str,
+    pub values: Vec<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct CompatErrorPair {
+    pub code: str,
+    pub status: u16,
+}
+
+@derive(std.Json, std.Eq)
+priv struct CompatSseSpec {
+    pub event: str,
+    pub payload: str,
+}
+
+@derive(std.Json, std.Eq)
+priv struct V1ApiSnapshot {
+    pub schema: u64,
+    pub api_version: str,
+    pub error_envelope: str,
+    pub enums: Vec<CompatEnumSpec>,
+    pub types: Vec<CompatTypeSpec>,
+    pub routes: Vec<CompatRouteSpec>,
+    pub sse_events: Vec<CompatSseSpec>,
+    pub http_errors: Vec<CompatErrorPair>,
+    pub download_error_codes: Vec<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct ReplayStep {
+    pub name: str,
+    pub method: str,
+    pub path: str,
+    pub content_type: Option<str>,
+    pub body: Option<str>,
+    pub expected_status: u16,
+    pub response_type: Option<str>,
+    pub expected_fields: Vec<str>,
+}
+
+@derive(std.Json, std.Eq)
+priv struct V02ClientReplay {
+    pub schema: u64,
+    pub client_version: str,
+    pub host: str,
+    pub steps: Vec<ReplayStep>,
+}
+
+@derive(std.Json)
+priv struct CompatHttpErrorFixture {
+    pub status: u16,
+    pub body: ApiErrorEnvelope,
+}
+
+@derive(std.Json)
+priv struct CompatDownloadErrorFixture {
+    pub code: str,
+    pub message: str,
+    pub aria2_code: Option<i64>,
+}
+
+@derive(std.Json)
+priv struct CompatErrorsFixture {
+    pub http_errors: Vec<CompatHttpErrorFixture>,
+    pub download_errors: Vec<CompatDownloadErrorFixture>,
+}
+
+priv fn compat_load_snapshot() -> V1ApiSnapshot
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw: str = std.sys.Fs.read_text("../fixtures/v1_api_snapshot.json")?
+    std.json.decode<V1ApiSnapshot>(raw)?
+}
+
+priv fn compat_load_replay() -> V02ClientReplay
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let raw: str = std.sys.Fs.read_text("../fixtures/v02_client_replay.json")?
+    std.json.decode<V02ClientReplay>(raw)?
+}
+
+priv fn compat_contains_str(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compat_find_type(
+    snapshot: V1ApiSnapshot,
+    name: str,
+) -> Option<CompatTypeSpec> {
+    for spec in snapshot.types {
+        if spec.name == name {
+            return .Some(spec.clone())
+        }
+    }
+    .None
+}
+
+priv fn compat_find_enum(
+    snapshot: V1ApiSnapshot,
+    name: str,
+) -> Option<CompatEnumSpec> {
+    for spec in snapshot.enums {
+        if spec.name == name {
+            return .Some(spec.clone())
+        }
+    }
+    .None
+}
+
+priv fn compat_expected_enums() -> Vec<CompatEnumSpec> {
+    let out: Vec<CompatEnumSpec> = Vec.new<CompatEnumSpec>()
+    out.push(CompatEnumSpec {
+        name: "EngineState",
+        values: ["starting", "running", "restarting", "unavailable"],
+    })
+    out.push(CompatEnumSpec {
+        name: "DownloadKind",
+        values: ["http", "ftp", "magnet"],
+    })
+    out.push(CompatEnumSpec {
+        name: "DownloadStatus",
+        values: [
+            "queued",
+            "preparing",
+            "downloading",
+            "paused",
+            "completed",
+            "failed",
+        ],
+    })
+    out.push(CompatEnumSpec {
+        name: "ProbeStatus",
+        values: ["probing", "ready", "failed"],
+    })
+    out.push(CompatEnumSpec {
+        name: "LocationIcon",
+        values: [
+            "folder",
+            "download",
+            "film",
+            "tv",
+            "music",
+            "image",
+            "book",
+            "document",
+            "package",
+            "game",
+            "archive",
+            "drive",
+        ],
+    })
+    out.push(CompatEnumSpec {
+        name: "LinkRejectReason",
+        values: ["not_a_link", "unsupported_scheme", "bad_magnet"],
+    })
+    out.push(CompatEnumSpec {
+        name: "FsShortcutKind",
+        values: ["home", "location", "volume"],
+    })
+    out.push(CompatEnumSpec {
+        name: "ApiErrorCode",
+        values: [
+            "bad_json",
+            "bad_request",
+            "forbidden_host",
+            "forbidden_origin",
+            "bad_content_type",
+            "dir_not_readable",
+            "dir_not_writable",
+            "not_found",
+            "download_not_found",
+            "probe_not_found",
+            "location_not_found",
+            "dir_not_found",
+            "subscription_not_found",
+            "push_disabled",
+            "bad_status",
+            "probe_not_failed",
+            "name_taken",
+            "last_location",
+            "already_exists",
+            "body_too_large",
+            "missing_parameter",
+            "too_many_links",
+            "bad_name",
+            "bad_icon",
+            "bad_path",
+            "bad_order",
+            "bad_subscription",
+            "dir_unavailable",
+            "internal",
+            "engine_unavailable",
+        ],
+    })
+    out.push(CompatEnumSpec {
+        name: "DownloadErrorCode",
+        values: [
+            "not_found",
+            "timed_out",
+            "network",
+            "access_denied",
+            "bad_response",
+            "no_space",
+            "file_error",
+            "bad_link",
+            "interrupted",
+            "probe_timeout",
+            "unknown",
+        ],
+    })
+    out
+}
+
+priv fn compat_check_frozen_enums(snapshot: V1ApiSnapshot) -> Option<str> {
+    for expected in compat_expected_enums() {
+        match compat_find_enum(snapshot, expected.name) {
+            .None => return .Some("snapshot enum '${expected.name}' is missing"),
+            .Some(actual) => {
+                for value in expected.values {
+                    if !compat_contains_str(actual.values, value) {
+                        return .Some(
+                            "snapshot enum '${expected.name}' lost frozen value '$value'",
+                        )
+                    }
+                }
+                if expected.name == "LocationIcon" {
+                    for value in actual.values {
+                        if !is_valid_location_icon(value) {
+                            return .Some(
+                                "daemon rejected frozen LocationIcon value '$value'",
+                            )
+                        }
+                    }
+                }
+            },
+        }
+    }
+    .None
+}
+
+priv fn compat_expected_http_errors() -> Vec<CompatErrorPair> {
+    let out: Vec<CompatErrorPair> = Vec.new<CompatErrorPair>()
+    out.push(CompatErrorPair { code: "bad_json", status: 400u16 })
+    out.push(CompatErrorPair { code: "bad_request", status: 400u16 })
+    out.push(CompatErrorPair { code: "bad_path", status: 400u16 })
+    out.push(CompatErrorPair { code: "forbidden_host", status: 403u16 })
+    out.push(CompatErrorPair { code: "forbidden_origin", status: 403u16 })
+    out.push(CompatErrorPair { code: "bad_content_type", status: 403u16 })
+    out.push(CompatErrorPair { code: "dir_not_readable", status: 403u16 })
+    out.push(CompatErrorPair { code: "dir_not_writable", status: 403u16 })
+    out.push(CompatErrorPair { code: "not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "download_not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "probe_not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "location_not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "dir_not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "subscription_not_found", status: 404u16 })
+    out.push(CompatErrorPair { code: "push_disabled", status: 404u16 })
+    out.push(CompatErrorPair { code: "bad_request", status: 405u16 })
+    out.push(CompatErrorPair { code: "bad_status", status: 409u16 })
+    out.push(CompatErrorPair { code: "probe_not_failed", status: 409u16 })
+    out.push(CompatErrorPair { code: "name_taken", status: 409u16 })
+    out.push(CompatErrorPair { code: "last_location", status: 409u16 })
+    out.push(CompatErrorPair { code: "already_exists", status: 409u16 })
+    out.push(CompatErrorPair { code: "body_too_large", status: 413u16 })
+    out.push(CompatErrorPair { code: "missing_parameter", status: 422u16 })
+    out.push(CompatErrorPair { code: "too_many_links", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_name", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_icon", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_path", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_order", status: 422u16 })
+    out.push(CompatErrorPair { code: "bad_subscription", status: 422u16 })
+    out.push(CompatErrorPair { code: "dir_unavailable", status: 422u16 })
+    out.push(CompatErrorPair { code: "internal", status: 500u16 })
+    out.push(CompatErrorPair { code: "engine_unavailable", status: 503u16 })
+    out
+}
+
+priv fn compat_error_pair_exists(
+    pairs: Vec<CompatErrorPair>,
+    code: str,
+    status: u16,
+) -> bool {
+    for pair in pairs {
+        if pair.code == code && pair.status == status {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compat_check_frozen_http_errors(snapshot: V1ApiSnapshot) -> Option<str> {
+    for expected in compat_expected_http_errors() {
+        if !compat_error_pair_exists(
+            snapshot.http_errors,
+            expected.code,
+            expected.status,
+        ) {
+            return .Some(
+                "snapshot lost HTTP error pair ${expected.status} ${expected.code}",
+            )
+        }
+    }
+    .None
+}
+
+priv fn compat_kind_label(kind: std.json.Kind) -> str {
+    match kind {
+        .Null => "null",
+        .Bool => "boolean",
+        .Number => "number",
+        .Str => "string",
+        .Array => "array",
+        .Object => "object",
+    }
+}
+
+priv fn compat_get(
+    value: std.json.Value,
+    key: str,
+) -> Option<std.json.Value> {
+    let fetched: Result<std.json.Value, std.NotFound> =
+        try value.get(key)
+    match fetched {
+        .Ok(found) => .Some(found),
+        .Err(std.NotFound { .. }) => .None,
+    }
+}
+
+priv fn compat_at(
+    value: std.json.Value,
+    index: u64,
+) -> Option<std.json.Value> {
+    let total: u64 = value.len()
+    if index >= total {
+        return .None
+    }
+    let fetched: Result<std.json.Value, std.NotFound> =
+        try value.at(index)
+    match fetched {
+        .Ok(found) => .Some(found),
+        .Err(std.NotFound { .. }) => .None,
+    }
+}
+
+priv fn compat_ref_after_colon(
+    desc: str,
+    prefix: str,
+) -> Option<str> {
+    if !desc.starts_with(prefix) {
+        return .None
+    }
+    let start: u64 = prefix.len()
+    if start >= desc.len() {
+        return .None
+    }
+    if !desc.is_char_boundary(start) {
+        return .None
+    }
+    .Some(desc[start..desc.len()].clone())
+}
+
+priv fn compat_validate_named(
+    snapshot: V1ApiSnapshot,
+    name: str,
+    value: std.json.Value,
+) -> Option<str> {
+    let spec_opt: Option<CompatTypeSpec> = compat_find_type(snapshot, name)
+    let spec: CompatTypeSpec = match spec_opt {
+        .Some(found) => found,
+        .None => return .Some("snapshot type '$name' is missing"),
+    }
+    let kind: std.json.Kind = value.kind()
+    if kind != .Object {
+        return .Some(
+            "$name: expected object, got ${compat_kind_label(kind)}",
+        )
+    }
+    for field in spec.fields {
+        match compat_get(value, field.name) {
+            .None => {
+                return .Some(
+                    "$name: missing required key '${field.name}'",
+                )
+            },
+            .Some(field_value) => {
+                let err: Option<str> = compat_validate_field(
+                    snapshot,
+                    name,
+                    field.name,
+                    field.kind,
+                    field_value,
+                )
+                if err is .Some(message) {
+                    return .Some(message)
+                }
+            },
+        }
+    }
+    .None
+}
+
+priv fn compat_validate_field(
+    snapshot: V1ApiSnapshot,
+    owner: str,
+    field_name: str,
+    desc: str,
+    value: std.json.Value,
+) -> Option<str> {
+    let label: str = "$owner.$field_name"
+    let kind: std.json.Kind = value.kind()
+    let got: str = compat_kind_label(kind)
+    if desc == "string" {
+        if kind != .Str {
+            return .Some("$label: expected string, got $got")
+        }
+        return .None
+    }
+    if desc == "number" {
+        if kind != .Number {
+            return .Some("$label: expected number, got $got")
+        }
+        return .None
+    }
+    if desc == "boolean" {
+        if kind != .Bool {
+            return .Some("$label: expected boolean, got $got")
+        }
+        return .None
+    }
+    if desc == "nullable_string" {
+        if kind == .Null || kind == .Str {
+            return .None
+        }
+        return .Some("$label: expected string or null, got $got")
+    }
+    if desc == "nullable_number" {
+        if kind == .Null || kind == .Number {
+            return .None
+        }
+        return .Some("$label: expected number or null, got $got")
+    }
+    if compat_ref_after_colon(desc, "enum:") is .Some(enum_name) {
+        if kind != .Str {
+            return .Some("$label: expected enum:$enum_name string, got $got")
+        }
+        let enum_opt: Option<CompatEnumSpec> = compat_find_enum(snapshot, enum_name)
+        let spec: CompatEnumSpec = match enum_opt {
+            .Some(found) => found,
+            .None => return .Some("$label: unknown enum '$enum_name'"),
+        }
+        match value.as_str() {
+            .Some(text) => {
+                if compat_contains_str(spec.values, text) {
+                    return .None
+                }
+                return .Some(
+                    "$label: value '$text' is not in frozen enum:$enum_name",
+                )
+            },
+            .None => return .Some("$label: expected string enum value"),
+        }
+    }
+    if compat_ref_after_colon(desc, "object:") is .Some(ref_name) {
+        if kind != .Object {
+            return .Some("$label: expected object:$ref_name, got $got")
+        }
+        return compat_validate_named(snapshot, ref_name, value)
+    }
+    if compat_ref_after_colon(desc, "array:") is .Some(ref_name) {
+        if kind != .Array {
+            return .Some("$label: expected array:$ref_name, got $got")
+        }
+        let total: u64 = value.len()
+        let index: u64 = 0u64
+        while index < total {
+            match compat_at(value, index) {
+                .Some(element) => {
+                    let err: Option<str> = compat_validate_named(
+                        snapshot,
+                        ref_name,
+                        element,
+                    )
+                    if err is .Some(message) {
+                        return .Some(message)
+                    }
+                },
+                .None => {
+                    return .Some("$label: missing array element $index")
+                },
+            }
+            index = index + 1u64
+        }
+        return .None
+    }
+    if compat_ref_after_colon(desc, "nullable_object:") is .Some(ref_name) {
+        if kind == .Null {
+            return .None
+        }
+        if kind != .Object {
+            return .Some(
+                "$label: expected object:$ref_name or null, got $got",
+            )
+        }
+        return compat_validate_named(snapshot, ref_name, value)
+    }
+    .Some("$label: unknown schema type '$desc'")
+}
+
+priv fn compat_field_desc_valid(
+    snapshot: V1ApiSnapshot,
+    desc: str,
+) -> Option<str> {
+    if desc == "string"
+        || desc == "number"
+        || desc == "boolean"
+        || desc == "nullable_string"
+        || desc == "nullable_number"
+    {
+        return .None
+    }
+    if compat_ref_after_colon(desc, "enum:") is .Some(enum_name) {
+        if compat_find_enum(snapshot, enum_name).is_none() {
+            return .Some("unknown enum reference '$enum_name'")
+        }
+        return .None
+    }
+    if compat_ref_after_colon(desc, "object:") is .Some(ref_name) {
+        if compat_find_type(snapshot, ref_name).is_none() {
+            return .Some("unknown type reference '$ref_name'")
+        }
+        return .None
+    }
+    if compat_ref_after_colon(desc, "array:") is .Some(ref_name) {
+        if compat_find_type(snapshot, ref_name).is_none() {
+            return .Some("unknown type reference '$ref_name'")
+        }
+        return .None
+    }
+    if compat_ref_after_colon(desc, "nullable_object:") is .Some(ref_name) {
+        if compat_find_type(snapshot, ref_name).is_none() {
+            return .Some("unknown type reference '$ref_name'")
+        }
+        return .None
+    }
+    .Some("unknown type descriptor '$desc'")
+}
+
+priv fn compat_validate_snapshot(snapshot: V1ApiSnapshot) -> Option<str> {
+    if snapshot.schema != 1u64 {
+        return .Some("snapshot schema must be 1")
+    }
+    if snapshot.api_version != "v1" {
+        return .Some("snapshot api_version must be v1")
+    }
+    if compat_find_type(snapshot, snapshot.error_envelope).is_none() {
+        return .Some("error envelope type is missing")
+    }
+    if snapshot.routes.len() != 27u64 {
+        return .Some("snapshot must declare 27 /api routes")
+    }
+    if snapshot.sse_events.len() != 7u64 {
+        return .Some("snapshot must declare 7 SSE events")
+    }
+    if compat_check_frozen_enums(snapshot) is .Some(err) {
+        return .Some(err)
+    }
+    if compat_check_frozen_http_errors(snapshot) is .Some(err) {
+        return .Some(err)
+    }
+    for enum_spec in snapshot.enums {
+        if enum_spec.values.is_empty() {
+            return .Some("enum '${enum_spec.name}' has no values")
+        }
+        let idx: u64 = 0u64
+        while idx < enum_spec.values.len() {
+            let left_opt: Option<str> =
+                enum_spec.values.get_cloned(idx)
+            let left: str = match left_opt {
+                .Some(value) => value,
+                .None => return .Some("enum value lookup failed"),
+            }
+            let next: u64 = idx + 1u64
+            while next < enum_spec.values.len() {
+                let right_opt: Option<str> =
+                    enum_spec.values.get_cloned(next)
+                match right_opt {
+                    .Some(right) => {
+                        if left == right {
+                            return .Some(
+                                "enum '${enum_spec.name}' has duplicate value '$left'",
+                            )
+                        }
+                    },
+                    .None => return .Some("enum value lookup failed"),
+                }
+                next = next + 1u64
+            }
+            idx = idx + 1u64
+        }
+    }
+    for spec in snapshot.types {
+        if spec.fields.is_empty() {
+            return .Some("type '${spec.name}' has no fields")
+        }
+        for field in spec.fields {
+            if compat_field_desc_valid(snapshot, field.kind) is .Some(err) {
+                return .Some("${spec.name}.${field.name}: $err")
+            }
+        }
+    }
+    for route in snapshot.routes {
+        if !route.path.starts_with("/api/") {
+            return .Some("route path is not under /api: ${route.path}")
+        }
+        if route.method != "GET"
+            && route.method != "POST"
+            && route.method != "PUT"
+            && route.method != "PATCH"
+            && route.method != "DELETE"
+        {
+            return .Some("route method is not supported: ${route.method}")
+        }
+        if route.response is .Some(resp) {
+            if resp != "sse" && compat_find_type(snapshot, resp).is_none() {
+                return .Some(
+                    "${route.method} ${route.path}: unknown response type '$resp'",
+                )
+            }
+        }
+    }
+    for event in snapshot.sse_events {
+        if compat_find_type(snapshot, event.payload).is_none() {
+            return .Some(
+                "SSE event '${event.event}': unknown payload type '${event.payload}'",
+            )
+        }
+    }
+    .None
+}
+
+priv fn compat_validate_json(
+    snapshot: V1ApiSnapshot,
+    type_name: str,
+    json_text: str,
+) -> Option<str> {
+    let parsed: std.json.Value = std.json.Value.parse(json_text) catch {
+        std.json.Bad { .. } => return .Some("payload is not valid JSON"),
+    }
+    compat_validate_named(snapshot, type_name, parsed)
+}
+
+priv fn compat_state_payload(
+    include_engine_state: bool,
+    downloads_as_object: bool,
+    extra_fields: bool,
+) -> str {
+    let parts: Vec<str> = Vec.new<str>()
+    parts.push("{\"server\":{\"version\":\"1.0.0\",\"host_name\":\"h\",")
+    parts.push("\"engine\":{")
+    if include_engine_state {
+        parts.push("\"state\":\"running\",")
+    }
+    parts.push("\"version\":null}")
+    if extra_fields {
+        parts.push(",\"new_server_field\":true")
+    }
+    parts.push(",\"push\":{\"enabled\":false,\"public_key\":null},")
+    parts.push("\"home_dir\":\"/h\",\"speed_bps\":0,\"active_count\":0,")
+    parts.push("\"completed_total\":0,\"failed_total\":0},")
+    parts.push("\"downloads\":")
+    if downloads_as_object {
+        parts.push("{}")
+    } else {
+        parts.push("[]")
+    }
+    parts.push(",\"locations\":[],\"probes\":[]")
+    if extra_fields {
+        parts.push(",\"new_section\":1")
+    }
+    parts.push("}")
+    std.text.join(parts, "")
+}
+
+priv fn compat_check_json(
+    res: http.TestRes,
+    snapshot: V1ApiSnapshot,
+    expected_status: u16,
+    type_name: str,
+) needs { std.sys.Stdio } fails { std.Malformed } {
+    assert res.status == expected_status
+    let body: str = res.body_text()?
+    let err: Option<str> = compat_validate_json(snapshot, type_name, body)
+    if err is .Some(message) {
+        std.sys.Stdio.eprintln(
+            "v1 API snapshot violation for $type_name: $message",
+        )
+    }
+    assert err.is_none()
+}
+
+priv fn compat_check_no_content(
+    res: http.TestRes,
+    expected_status: u16,
+) fails { std.Malformed } {
+    assert res.status == expected_status
+    assert res.body_text()?.is_empty()
+}
+
+priv fn compat_method_req(
+    method: str,
+    path: str,
+    host: str,
+) -> http.TestReq {
+    let req: http.TestReq = match method {
+        "POST" => http.TestReq.post(path),
+        "PUT" => http.TestReq.put(path),
+        "PATCH" => http.TestReq.patch(path),
+        "DELETE" => http.TestReq.delete(path),
+        _ => http.TestReq.get(path),
+    }
+    req.host(host)
+}
+
+priv fn compat_check_route_response(
+    res: http.TestRes,
+    snapshot: V1ApiSnapshot,
+    route: CompatRouteSpec,
+) needs { std.sys.Stdio } fails { std.Malformed } {
+    if res.status != route.status {
+        std.sys.Stdio.eprintln(
+            "route ${route.method} ${route.path}: expected ${route.status}, got ${res.status}",
+        )
+    }
+    assert res.status == route.status
+    match route.response {
+        .None => {
+            assert res.body_text()?.is_empty()
+        },
+        .Some(type_name) => {
+            if type_name == "sse" {
+                let content_type: str = match res.content_type() {
+                    .Some(value) => value.to_owned(),
+                    .None => "",
+                }
+                if !content_type.starts_with("text/event-stream") {
+                    std.sys.Stdio.eprintln(
+                        "SSE content type mismatch for ${route.path}: '$content_type'",
+                    )
+                }
+                assert content_type.starts_with("text/event-stream")
+            } else {
+                let body: str = res.body_text()?
+                let err: Option<str> =
+                    compat_validate_json(snapshot, type_name, body)
+                if err is .Some(message) {
+                    std.sys.Stdio.eprintln(
+                        "route ${route.method} ${route.path} ($type_name): $message",
+                    )
+                }
+                assert err.is_none()
+            }
+        },
+    }
+}
+
+priv fn compat_expect_error(
+    res: http.TestRes,
+    snapshot: V1ApiSnapshot,
+    expected_code: str,
+    expected_status: u16,
+) needs { std.sys.Stdio } fails { std.Malformed } {
+    if res.status != expected_status {
+        std.sys.Stdio.eprintln(
+            "expected error status $expected_status, got ${res.status}",
+        )
+    }
+    assert res.status == expected_status
+    let body: str = res.body_text()?
+    let env: ApiErrorEnvelope = std.json.decode<ApiErrorEnvelope>(body) catch {
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("error body is not ApiErrorEnvelope")
+            ApiErrorEnvelope {
+                error: ApiErrorDetail { code: "", message: "" },
+            }
+        },
+    }
+    if env.error.code != expected_code {
+        std.sys.Stdio.eprintln(
+            "expected error code $expected_code, got ${env.error.code}",
+        )
+    }
+    assert env.error.code == expected_code
+    assert compat_error_pair_exists(
+        snapshot.http_errors,
+        expected_code,
+        expected_status,
+    )
+    let shape_err: Option<str> =
+        compat_validate_json(snapshot, "ApiErrorEnvelope", body)
+    assert shape_err.is_none()
+}
+
+priv fn compat_bare_request(target: str) -> http.Request {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(target)
+    let target_len: u32 = target.len().to_u32()
+    let head: http.RequestHead = http.RequestHead {
+        method: http.Method.Get,
+        target: std.bytes.Span { off: 0u32, len: target_len },
+        path_len: target_len,
+        minor: 1u8,
+        headers: std.bytes.Span { off: 0u32, len: 0u32 },
+        header_count: 0u32,
+        content_length: 0u64,
+        chunked: false,
+        keep_alive: true,
+    }
+    let wire: http.WireRequest = http.WireRequest {
+        head,
+        body: std.bytes.Span { off: 0u32, len: 0u32 },
+        trailers: std.bytes.Span { off: 0u32, len: 0u32 },
+    }
+    http.Request.from_wire(wire, move rx)
+}
+
+priv fn compat_response_error_code(resp: http.Response) -> str {
+    match resp.body {
+        http.Body.Text(raw) => {
+            let env: ApiErrorEnvelope =
+                std.json.decode<ApiErrorEnvelope>(raw) catch {
+                std.json.Bad { .. } => return "",
+            }
+            env.error.code.clone()
+        },
+        _ => "",
+    }
+}
+
+priv fn compat_many_links_text() -> str {
+    let text: str = ""
+    let index: u64 = 0u64
+    while index < 51u64 {
+        text.push("https://example.test/x\n")
+        index = index + 1u64
+    }
+    text
+}
+
+priv fn compat_push_endpoint() -> str {
+    "https://fcm.googleapis.com/fcm/send/example-v02-token"
+}
+
+priv fn compat_push_p256dh() -> str {
+    let key: str = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm"
+    key.push("4bjyPjs7Vd8pZGH6SRpkNtoIAiw4")
+    key
+}
+
+priv fn compat_push_auth() -> str {
+    "BTBZMqHH6r4Tts7J_aSIgg"
+}
+
+priv layer CompatPush(
+    subs: std.sync.Shared<std.sync.Mutex<Vec<PushSubscribeRequest>>>,
+): Push {
+    fn config() -> PushInfo {
+        PushInfo {
+            enabled: true,
+            public_key: .Some("COMPAT_PUBLIC_KEY"),
+        }
+    }
+
+    fn subscribe(
+        req: PushSubscribeRequest,
+        _now_ms: u64,
+    ) fails { SangriaError } {
+        push_validate_endpoint(req.endpoint, Vec.new<str>())?
+        push_validate_keys(req.keys.p256dh, req.keys.auth)?
+        std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, ()>(
+            subs,
+            |mut items: Vec<PushSubscribeRequest>| {
+                let exists: bool = false
+                for item in items {
+                    if item.endpoint == req.endpoint {
+                        exists = true
+                    }
+                }
+                if !exists {
+                    items.push(req.clone())
+                }
+            },
+        )
+    }
+
+    fn unsubscribe(_endpoint: str) fails { SangriaError } {
+        std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, ()>(
+            subs,
+            |mut items: Vec<PushSubscribeRequest>| {
+                let kept: Vec<PushSubscribeRequest> =
+                    Vec.new<PushSubscribeRequest>()
+                for item in items {
+                    if item.endpoint != _endpoint {
+                        kept.push(item.clone())
+                    }
+                }
+                items = kept
+            },
+        )
+    }
+
+    fn test_push(endpoint: str) fails { SangriaError } {
+        let found: bool =
+            std.sync.Shared.with_mutex<Vec<PushSubscribeRequest>, bool>(
+                subs,
+                |mut items: Vec<PushSubscribeRequest>| -> bool {
+                    let present: bool = false
+                    for item in items {
+                        if item.endpoint == endpoint {
+                            present = true
+                        }
+                    }
+                    present
+                },
+            )
+        if !found {
+            fail sangria_error(
+                404u16,
+                "subscription_not_found",
+                "Push subscription not found.",
+            )
+        }
+    }
+
+    fn notify(_download: Download) {}
+}
+
+priv fn compat_replay_req(step: ReplayStep, host: str) -> http.TestReq {
+    let req: http.TestReq = match step.method {
+        "GET" => http.TestReq.get(step.path),
+        "POST" => http.TestReq.post(step.path),
+        "PUT" => http.TestReq.put(step.path),
+        "PATCH" => http.TestReq.patch(step.path),
+        "DELETE" => http.TestReq.delete(step.path),
+        _ => http.TestReq.get(step.path),
+    }
+    let req: http.TestReq = req.host(host)
+    let req: http.TestReq = match step.content_type {
+        .Some(ct) => req.header("Content-Type", ct),
+        .None => req,
+    }
+    let req: http.TestReq = match step.body {
+        .Some(body) => req.body_text(body),
+        .None => req,
+    }
+    req
+}
+
+priv fn compat_sample_server() -> ServerInfo {
+    ServerInfo {
+        version: VERSION.clone(),
+        host_name: "compat-host",
+        engine: EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        },
+        push: PushInfo {
+            enabled: true,
+            public_key: .Some("COMPAT_PUBLIC_KEY"),
+        },
+        home_dir: "/home/u",
+        speed_bps: 1024u64,
+        active_count: 1u64,
+        completed_total: 2u64,
+        failed_total: 1u64,
+    }
+}
+
+priv fn compat_sample_location(
+    id: u64,
+    name: str,
+    path: str,
+    position: u64,
+) -> Location {
+    Location {
+        id,
+        name: name.clone(),
+        path: path.clone(),
+        icon: "download",
+        is_default: position == 0u64,
+        position,
+        available: true,
+    }
+}
+
+priv fn compat_sample_download(id: u64) -> Download {
+    Download {
+        id,
+        kind: "http",
+        source: "https://example.test/files/sample.iso",
+        name: "sample.iso",
+        dir: "/home/u/Downloads",
+        path: .Some("/home/u/Downloads/sample.iso"),
+        location_id: .Some(1u64),
+        location_name: "Downloads",
+        status: "downloading",
+        total_bytes: .Some(4096u64),
+        completed_bytes: 2048u64,
+        speed_bps: 512u64,
+        eta_seconds: .Some(4u64),
+        connections: 4u64,
+        seeders: .None,
+        file_count: 1u64,
+        error: .None,
+        added_at_ms: 1000u64,
+        started_at_ms: .Some(1000u64),
+        finished_at_ms: .None,
+    }
+}
+
+priv fn compat_sample_probe(id: u64) -> Probe {
+    let files: Vec<ProbeFile> = Vec.new<ProbeFile>()
+    files.push(ProbeFile {
+        path: "Sample/sample.iso",
+        total_bytes: 4096u64,
+    })
+    Probe {
+        id,
+        status: "ready",
+        kind: "magnet",
+        source: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Sample",
+        host: .None,
+        name: "Sample",
+        total_bytes: .Some(4096u64),
+        file_count: 1u64,
+        files,
+        peers: .Some(3u64),
+        started_at_ms: 1000u64,
+        error: .None,
+        duplicate_of: .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fixture validation, self-check, and negative compatibility tests
+// ---------------------------------------------------------------------------
+
+test "v1 snapshot self-checks and validates existing contract fixtures" {
+    provide { std.sys.Host } {
+        let snapshot: V1ApiSnapshot = compat_load_snapshot()?
+        assert compat_validate_snapshot(snapshot).is_none()
+        assert snapshot.http_errors.len() == 32u64
+        assert snapshot.download_error_codes.len() == 11u64
+        assert compat_check_frozen_enums(snapshot).is_none()
+        assert compat_check_frozen_http_errors(snapshot).is_none()
+
+        compat_check_fixture_type(snapshot, "health.json", "HealthResponse")?
+        compat_check_fixture_type(snapshot, "server.json", "ServerInfo")?
+        compat_check_fixture_type(snapshot, "location.json", "Location")?
+        compat_check_fixture_type(snapshot, "fs_list.json", "FsListResponse")?
+        compat_check_fixture_type(
+            snapshot,
+            "download.queued.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download.preparing.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download.downloading.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download.paused.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download.completed.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download.failed.json",
+            "Download",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "download_detail.torrent.json",
+            "DownloadDetail",
+        )?
+        compat_check_fixture_type(
+            snapshot,
+            "probe.probing.json",
+            "Probe",
+        )?
+        compat_check_fixture_type(snapshot, "probe.ready.json", "Probe")?
+        compat_check_fixture_type(snapshot, "probe.failed.json", "Probe")?
+        compat_check_fixture_type(snapshot, "state.json", "StateSnapshot")?
+
+        let errors_raw: str =
+            std.sys.Fs.read_text("../fixtures/errors.json")?
+        let errors: CompatErrorsFixture =
+            std.json.decode<CompatErrorsFixture>(errors_raw)?
+        assert errors.http_errors.len() == 32u64
+        assert errors.download_errors.len() == 11u64
+        assert snapshot.http_errors.len() == errors.http_errors.len()
+        let expected_pairs: Vec<CompatErrorPair> =
+            compat_expected_http_errors()
+        assert expected_pairs.len() == 32u64
+        for expected in expected_pairs {
+            assert compat_error_pair_exists(
+                snapshot.http_errors,
+                expected.code,
+                expected.status,
+            )
+            let code: str = expected.code.clone()
+            assert compat_fixture_has_error_pair(
+                errors.http_errors,
+                code,
+                expected.status,
+            )
+        }
+        for item in errors.http_errors {
+            let encoded: str = std.json.encode(item.body)
+            let err: Option<str> =
+                compat_validate_json(snapshot, "ApiErrorEnvelope", encoded)
+            assert err.is_none()
+            assert compat_error_pair_exists(
+                snapshot.http_errors,
+                item.body.error.code,
+                item.status,
+            )
+        }
+        for pair in snapshot.http_errors {
+            assert compat_fixture_has_error_pair(
+                errors.http_errors,
+                pair.code,
+                pair.status,
+            )
+        }
+        let download_enum_opt: Option<CompatEnumSpec> =
+            compat_find_enum(snapshot, "DownloadErrorCode")
+        let download_enum: CompatEnumSpec = match download_enum_opt {
+            .Some(found) => found,
+            .None => {
+                assert false
+                CompatEnumSpec { name: "", values: Vec.new<str>() }
+            },
+        }
+        for item in errors.download_errors {
+            assert compat_contains_str(
+                snapshot.download_error_codes,
+                item.code,
+            )
+            assert compat_contains_str(download_enum.values, item.code)
+        }
+    }
+}
+
+priv fn compat_fixture_has_error_pair(
+    items: Vec<CompatHttpErrorFixture>,
+    code: str,
+    status: u16,
+) -> bool {
+    for item in items {
+        if item.status == status && item.body.error.code == code {
+            return true
+        }
+    }
+    false
+}
+
+priv fn compat_check_fixture_type(
+    snapshot: V1ApiSnapshot,
+    file_name: str,
+    type_name: str,
+) needs { std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let path: str = "../fixtures/$file_name"
+    let raw: str = std.sys.Fs.read_text(path)?
+    let err: Option<str> = compat_validate_json(snapshot, type_name, raw)
+    if err is .Some(message) {
+        std.sys.Stdio.eprintln("$file_name ($type_name): $message")
+    }
+    assert err.is_none()
+}
+
+test "v1 snapshot validator rejects removals renames retypes and accepts additive fields" {
+    provide { std.sys.Host } {
+        let snapshot: V1ApiSnapshot = compat_load_snapshot()?
+        assert compat_validate_snapshot(snapshot).is_none()
+
+        let health_valid: str =
+            "{\"ok\":true,\"version\":\"1.0.0\",\"engine_state\":\"running\"}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_valid,
+        ).is_none()
+
+        let health_additive: str =
+            "{\"ok\":true,\"version\":\"1.0.0\",\"engine_state\":\"running\",\"extra_field\":123}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_additive,
+        ).is_none()
+
+        let health_removed: str =
+            "{\"ok\":true,\"version\":\"1.0.0\"}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_removed,
+        ).is_some()
+
+        let health_renamed: str =
+            "{\"ok\":true,\"ver\":\"1.0.0\",\"engine_state\":\"running\"}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_renamed,
+        ).is_some()
+
+        let health_retyped: str =
+            "{\"ok\":true,\"version\":7,\"engine_state\":\"running\"}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_retyped,
+        ).is_some()
+
+        let health_bad_enum: str =
+            "{\"ok\":true,\"version\":\"1.0.0\",\"engine_state\":\"sleeping\"}"
+        assert compat_validate_json(
+            snapshot,
+            "HealthResponse",
+            health_bad_enum,
+        ).is_some()
+
+        let state_valid: str =
+            compat_state_payload(true, false, false)
+        assert compat_validate_json(
+            snapshot,
+            "StateSnapshot",
+            state_valid,
+        ).is_none()
+
+        let state_nested_removed: str =
+            compat_state_payload(false, false, false)
+        assert compat_validate_json(
+            snapshot,
+            "StateSnapshot",
+            state_nested_removed,
+        ).is_some()
+
+        let state_nested_retyped: str =
+            compat_state_payload(true, true, false)
+        assert compat_validate_json(
+            snapshot,
+            "StateSnapshot",
+            state_nested_retyped,
+        ).is_some()
+
+        let state_additive: str =
+            compat_state_payload(true, false, true)
+        assert compat_validate_json(
+            snapshot,
+            "StateSnapshot",
+            state_additive,
+        ).is_none()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SSE event serialization against the v1 snapshot
+// ---------------------------------------------------------------------------
+
+test "v1 snapshot covers every SSE event serialization payload" {
+    provide { std.sys.Host } {
+        let snapshot: V1ApiSnapshot = compat_load_snapshot()?
+        assert compat_validate_snapshot(snapshot).is_none()
+
+        let server: ServerInfo = compat_sample_server()
+        let download: Download = compat_sample_download(42u64)
+        let probe: Probe = compat_sample_probe(7u64)
+        let locations: Vec<Location> = Vec.new<Location>()
+        locations.push(compat_sample_location(
+            1u64,
+            "Downloads",
+            "/home/u/Downloads",
+            0u64,
+        ))
+        let downloads: Vec<Download> = Vec.new<Download>()
+        downloads.push(download.clone())
+        downloads.push(compat_sample_download(43u64))
+        let probes: Vec<Probe> = Vec.new<Probe>()
+        probes.push(probe.clone())
+        let state: StateSnapshot = StateSnapshot {
+            server: server.clone(),
+            downloads,
+            locations: locations.clone(),
+            probes,
+        }
+
+        let frames: Vec<http.SseFrame> = Vec.new<http.SseFrame>()
+        frames.push(sse_frame_for_event(SseEvent.State(state)))
+        frames.push(sse_frame_for_event(SseEvent.Download(download)))
+        frames.push(sse_frame_for_event(SseEvent.DownloadRemoved(42u64)))
+        frames.push(sse_frame_for_event(SseEvent.Probe(probe)))
+        frames.push(sse_frame_for_event(SseEvent.ProbeRemoved(7u64)))
+        frames.push(sse_frame_for_event(SseEvent.Locations(locations)))
+        frames.push(sse_frame_for_event(SseEvent.Server(server)))
+        assert frames.len() == 7u64
+        for frame in frames {
+            assert frame.id == ""
+        }
+
+        for spec in snapshot.sse_events {
+            let found: Option<http.SseFrame> = .None
+            for frame in frames {
+                if frame.event == spec.event {
+                    found = .Some(frame.clone())
+                }
+            }
+            match found {
+                .Some(frame) => {
+                    let err: Option<str> = compat_validate_json(
+                        snapshot,
+                        spec.payload,
+                        frame.data,
+                    )
+                    if err is .Some(message) {
+                        std.sys.Stdio.eprintln(
+                            "SSE event '${spec.event}' violation: $message",
+                        )
+                    }
+                    assert err.is_none()
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Live route + payload compatibility sweep against SangriaExchange
+// ---------------------------------------------------------------------------
+
+test "v1 snapshot matches live exchange routes and payloads" {
+    provide { std.sys.Host } {
+        let snapshot: V1ApiSnapshot = compat_load_snapshot()?
+        assert compat_validate_snapshot(snapshot).is_none()
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.Fs.make_dir_all("/data/probe")?
+        std.sys.Fs.make_dir_all("/home/u/Downloads")?
+        std.sys.Fs.make_dir_all("/home/u/Videos")?
+        std.sys.write_text(
+            "/web/index.html",
+            "<!doctype html><title>Sangria</title>",
+        )?
+        std.sys.write_text("/web/assets/app.js", "console.log('ok');")?
+
+        let fake_state = fake_aria2_new()
+        let active_sources: std.sync.Shared<
+            std.sync.Mutex<Vec<ActiveSource>>
+        > = std.sync.Shared.new_mutex<Vec<ActiveSource>>(
+            Vec.new<ActiveSource>(),
+        )
+        let active_for_probes = active_sources.share()
+        let probes_st = probes_state_new()
+        let engine_st: std.sync.Shared<
+            std.sync.Mutex<EngineState>
+        > = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        let push_subs: std.sync.Shared<
+            std.sync.Mutex<Vec<PushSubscribeRequest>>
+        > = std.sync.Shared.new_mutex<Vec<PushSubscribeRequest>>([])
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+        defer push_subs.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live(
+                    "/home/u",
+                    "/home/u/Downloads",
+                    "u",
+                ),
+                Probes.Live(
+                    probes_st,
+                    "/data/probe",
+                    "/home/u/Downloads",
+                    active_for_probes,
+                ),
+                CompatPush(push_subs),
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let router: http.Router = http.compile_exchange()?
+                        let total: u64 = http.Router.len(router)
+                        assert total >= snapshot.routes.len() + 2u64
+
+                        let srv: http.TestServer = http.TestServer.new()?
+                        let host: str = "127.0.0.1:7264"
+                        let checked: u64 = 0u64
+
+                        for route in snapshot.routes {
+                            let key: str =
+                                "${route.method} ${route.path}"
+                            let recognized: bool = true
+                            let req: http.TestReq =
+                                compat_method_req(route.method, route.path, host)
+                            if key == "GET /api/health" {
+                                req = http.TestReq.get("/api/health").host(host)
+                            } else if key == "GET /api/state" {
+                                req = http.TestReq.get("/api/state").host(host)
+                            } else if key == "GET /api/events" {
+                                req = http.TestReq.get("/api/events").host(host)
+                            } else if key == "POST /api/probes" {
+                                req = http.TestReq.post("/api/probes")
+                                    .host(host)
+                                    .json(CreateProbesRequest {
+                                        text: "https://e.test/a\nhttps://e.test/b\nnot a link",
+                                    })
+                            } else if key == "GET /api/probes/{id}" {
+                                fake_aria2_complete(
+                                    fake_state,
+                                    "gid-1",
+                                    4096u64,
+                                    "/data/probe/a",
+                                )
+                                fake_aria2_fail(
+                                    fake_state,
+                                    "gid-2",
+                                    3i64,
+                                    "HTTP 404",
+                                )
+                                let jobs: Aria2AllJobs = Aria2.tell_all()?
+                                Probes.tick(jobs, 2000u64)
+                                req = http.TestReq.get("/api/probes/1").host(host)
+                            } else if key == "POST /api/probes/{id}/retry" {
+                                req = http.TestReq.post("/api/probes/2/retry")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "DELETE /api/probes/{id}" {
+                                req = http.TestReq.delete("/api/probes/2")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "POST /api/downloads" {
+                                req = http.TestReq.post("/api/downloads")
+                                    .host(host)
+                                    .json(StartDownloadRequest {
+                                        probe_id: 1u64,
+                                        location_id: .Some(1u64),
+                                        dir: .None,
+                                        name: .None,
+                                    })
+                            } else if key == "GET /api/downloads" {
+                                req = http.TestReq.get("/api/downloads").host(host)
+                            } else if key == "POST /api/downloads/pause-all" {
+                                req = http.TestReq.post("/api/downloads/pause-all")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "POST /api/downloads/resume-all" {
+                                req = http.TestReq.post("/api/downloads/resume-all")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "POST /api/downloads/clear-finished" {
+                                req = http.TestReq.post(
+                                    "/api/downloads/clear-finished",
+                                )
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "GET /api/downloads/{id}" {
+                                req = http.TestReq.get("/api/downloads/1").host(host)
+                            } else if key == "POST /api/downloads/{id}/pause" {
+                                req = http.TestReq.post("/api/downloads/1/pause")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "POST /api/downloads/{id}/resume" {
+                                req = http.TestReq.post("/api/downloads/1/resume")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "POST /api/downloads/{id}/retry" {
+                                fake_aria2_fail(
+                                    fake_state,
+                                    "gid-4",
+                                    3i64,
+                                    "HTTP 404",
+                                )
+                                let jobs: Aria2AllJobs = Aria2.tell_all()?
+                                Engine.tick(jobs, 3000u64)
+                                req = http.TestReq.post("/api/downloads/1/retry")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "DELETE /api/downloads/{id}" {
+                                req = http.TestReq.delete(
+                                    "/api/downloads/1?delete_files=false",
+                                )
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "GET /api/locations" {
+                                req = http.TestReq.get("/api/locations").host(host)
+                            } else if key == "POST /api/locations" {
+                                req = http.TestReq.post("/api/locations")
+                                    .host(host)
+                                    .json(CreateLocationRequest {
+                                        name: "Videos",
+                                        path: "/home/u/Videos",
+                                        icon: "folder",
+                                        is_default: false,
+                                    })
+                            } else if key == "PUT /api/locations/order" {
+                                req = http.TestReq.put("/api/locations/order")
+                                    .host(host)
+                                    .json(ReorderLocationsRequest {
+                                        ids: [2u64, 1u64],
+                                    })
+                            } else if key == "PATCH /api/locations/{id}" {
+                                req = http.TestReq.patch("/api/locations/2")
+                                    .host(host)
+                                    .json(UpdateLocationRequest {
+                                        name: .Some("Movies"),
+                                    })
+                            } else if key == "DELETE /api/locations/{id}" {
+                                req = http.TestReq.delete("/api/locations/2")
+                                    .host(host)
+                                    .body_json("{}")
+                            } else if key == "GET /api/fs/list" {
+                                req = http.TestReq.get(
+                                    "/api/fs/list?path=%2Fhome%2Fu&hidden=false",
+                                ).host(host)
+                            } else if key == "POST /api/fs/mkdir" {
+                                req = http.TestReq.post("/api/fs/mkdir")
+                                    .host(host)
+                                    .json(MkdirRequest {
+                                        parent: "/home/u",
+                                        name: "NewFolder",
+                                    })
+                            } else if key == "POST /api/push/subscribe" {
+                                req = http.TestReq.post("/api/push/subscribe")
+                                    .host(host)
+                                    .json(PushSubscribeRequest {
+                                        endpoint: compat_push_endpoint(),
+                                        keys: PushKeys {
+                                            p256dh: compat_push_p256dh(),
+                                            auth: compat_push_auth(),
+                                        },
+                                    })
+                            } else if key == "POST /api/push/test" {
+                                req = http.TestReq.post("/api/push/test")
+                                    .host(host)
+                                    .json(PushEndpointRequest {
+                                        endpoint: compat_push_endpoint(),
+                                    })
+                            } else if key == "POST /api/push/unsubscribe" {
+                                req = http.TestReq.post("/api/push/unsubscribe")
+                                    .host(host)
+                                    .json(PushEndpointRequest {
+                                        endpoint: compat_push_endpoint(),
+                                    })
+                            } else {
+                                recognized = false
+                            }
+                            if !recognized {
+                                std.sys.Stdio.eprintln(
+                                    "unrecognized snapshot route: $key",
+                                )
+                            }
+                            assert recognized
+                            let res: http.TestRes = srv.call(req)
+                            compat_check_route_response(
+                                res,
+                                snapshot,
+                                route,
+                            )?
+                            checked = checked + 1u64
+                        }
+                        assert checked == snapshot.routes.len()
+
+                        // Error code/status pairs enforced against live daemon responses.
+                        let err_res = srv.call(
+                            http.TestReq.get("/api/does-not-exist").host(host),
+                        )
+                        compat_expect_error(
+                            err_res,
+                            snapshot,
+                            "not_found",
+                            404u16,
+                        )?
+
+                        let bad_host = srv.call(
+                            http.TestReq.get("/api/health").host("evil.example"),
+                        )
+                        compat_expect_error(
+                            bad_host,
+                            snapshot,
+                            "forbidden_host",
+                            403u16,
+                        )?
+
+                        let bad_origin = srv.call(
+                            http.TestReq.get("/api/health")
+                                .host(host)
+                                .header("Origin", "https://evil.example"),
+                        )
+                        compat_expect_error(
+                            bad_origin,
+                            snapshot,
+                            "forbidden_origin",
+                            403u16,
+                        )?
+
+                        let bad_ct = srv.call(
+                            http.TestReq.post("/api/probes")
+                                .host(host)
+                                .body_text("{}"),
+                        )
+                        compat_expect_error(
+                            bad_ct,
+                            snapshot,
+                            "bad_content_type",
+                            403u16,
+                        )?
+
+                        let bad_json = srv.call(
+                            http.TestReq.post("/api/probes")
+                                .host(host)
+                                .body_json("{"),
+                        )
+                        compat_expect_error(
+                            bad_json,
+                            snapshot,
+                            "bad_json",
+                            400u16,
+                        )?
+
+                        let bad_request = srv.call(
+                            http.TestReq.get("/api/downloads?limit=abc")
+                                .host(host),
+                        )
+                        compat_expect_error(
+                            bad_request,
+                            snapshot,
+                            "bad_request",
+                            400u16,
+                        )?
+
+                        let bad_static_req: http.Request =
+                            compat_bare_request("/foo\\bar")
+                        let bad_static_resp: http.Response =
+                            serve_static_or_spa(
+                                "/web",
+                                "/foo\\bar",
+                                bad_static_req,
+                            )
+                        assert bad_static_resp.status == 400u16
+                        assert compat_response_error_code(
+                            bad_static_resp,
+                        ) == "bad_path"
+                        assert compat_error_pair_exists(
+                            snapshot.http_errors,
+                            "bad_path",
+                            400u16,
+                        )
+
+                        let wrong_method = srv.call(
+                            http.TestReq.post("/api/health")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            wrong_method,
+                            snapshot,
+                            "bad_request",
+                            405u16,
+                        )?
+
+                        let missing_download = srv.call(
+                            http.TestReq.get("/api/downloads/999").host(host),
+                        )
+                        compat_expect_error(
+                            missing_download,
+                            snapshot,
+                            "download_not_found",
+                            404u16,
+                        )?
+
+                        let missing_pause = srv.call(
+                            http.TestReq.post("/api/downloads/999/pause")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            missing_pause,
+                            snapshot,
+                            "download_not_found",
+                            404u16,
+                        )?
+
+                        let missing_delete = srv.call(
+                            http.TestReq.delete(
+                                "/api/downloads/999?delete_files=false",
+                            )
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            missing_delete,
+                            snapshot,
+                            "download_not_found",
+                            404u16,
+                        )?
+
+                        let missing_probe = srv.call(
+                            http.TestReq.get("/api/probes/999").host(host),
+                        )
+                        compat_expect_error(
+                            missing_probe,
+                            snapshot,
+                            "probe_not_found",
+                            404u16,
+                        )?
+
+                        let missing_probe_retry = srv.call(
+                            http.TestReq.post("/api/probes/999/retry")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            missing_probe_retry,
+                            snapshot,
+                            "probe_not_found",
+                            404u16,
+                        )?
+
+                        let missing_location_patch = srv.call(
+                            http.TestReq.patch("/api/locations/999")
+                                .host(host)
+                                .json(UpdateLocationRequest {
+                                    name: .Some("X"),
+                                }),
+                        )
+                        compat_expect_error(
+                            missing_location_patch,
+                            snapshot,
+                            "location_not_found",
+                            404u16,
+                        )?
+
+                        let missing_location_delete = srv.call(
+                            http.TestReq.delete("/api/locations/999")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            missing_location_delete,
+                            snapshot,
+                            "location_not_found",
+                            404u16,
+                        )?
+
+                        let missing_dir = srv.call(
+                            http.TestReq.get(
+                                "/api/fs/list?path=%2Fhome%2Fu%2Fmissing",
+                            ).host(host),
+                        )
+                        compat_expect_error(
+                            missing_dir,
+                            snapshot,
+                            "dir_not_found",
+                            404u16,
+                        )?
+
+                        let missing_mkdir_parent = srv.call(
+                            http.TestReq.post("/api/fs/mkdir")
+                                .host(host)
+                                .json(MkdirRequest {
+                                    parent: "/home/u/missing",
+                                    name: "X",
+                                }),
+                        )
+                        compat_expect_error(
+                            missing_mkdir_parent,
+                            snapshot,
+                            "dir_not_found",
+                            404u16,
+                        )?
+
+                        let bad_fs_path = srv.call(
+                            http.TestReq.get("/api/fs/list?path=relative")
+                                .host(host),
+                        )
+                        compat_expect_error(
+                            bad_fs_path,
+                            snapshot,
+                            "bad_path",
+                            422u16,
+                        )?
+
+                        let bad_fs_name = srv.call(
+                            http.TestReq.post("/api/fs/mkdir")
+                                .host(host)
+                                .json(MkdirRequest {
+                                    parent: "/home/u",
+                                    name: "bad/name",
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_fs_name,
+                            snapshot,
+                            "bad_name",
+                            422u16,
+                        )?
+
+                        let mkdir_exists = srv.call(
+                            http.TestReq.post("/api/fs/mkdir")
+                                .host(host)
+                                .json(MkdirRequest {
+                                    parent: "/home/u",
+                                    name: "NewFolder",
+                                }),
+                        )
+                        compat_expect_error(
+                            mkdir_exists,
+                            snapshot,
+                            "already_exists",
+                            409u16,
+                        )?
+
+                        let bad_loc_name = srv.call(
+                            http.TestReq.post("/api/locations")
+                                .host(host)
+                                .json(CreateLocationRequest {
+                                    name: "   ",
+                                    path: "/home/u/Videos",
+                                    icon: "folder",
+                                    is_default: false,
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_loc_name,
+                            snapshot,
+                            "bad_name",
+                            422u16,
+                        )?
+
+                        let name_taken = srv.call(
+                            http.TestReq.post("/api/locations")
+                                .host(host)
+                                .json(CreateLocationRequest {
+                                    name: "Downloads",
+                                    path: "/home/u/Downloads",
+                                    icon: "download",
+                                    is_default: false,
+                                }),
+                        )
+                        compat_expect_error(
+                            name_taken,
+                            snapshot,
+                            "name_taken",
+                            409u16,
+                        )?
+
+                        let bad_icon = srv.call(
+                            http.TestReq.post("/api/locations")
+                                .host(host)
+                                .json(CreateLocationRequest {
+                                    name: "BadIcon",
+                                    path: "/home/u/Videos",
+                                    icon: "bogus",
+                                    is_default: false,
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_icon,
+                            snapshot,
+                            "bad_icon",
+                            422u16,
+                        )?
+
+                        let dir_unavailable = srv.call(
+                            http.TestReq.post("/api/locations")
+                                .host(host)
+                                .json(CreateLocationRequest {
+                                    name: "MissingDir",
+                                    path: "/home/u/missing-dir",
+                                    icon: "folder",
+                                    is_default: false,
+                                }),
+                        )
+                        compat_expect_error(
+                            dir_unavailable,
+                            snapshot,
+                            "dir_unavailable",
+                            422u16,
+                        )?
+
+                        let last_location = srv.call(
+                            http.TestReq.delete("/api/locations/1")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            last_location,
+                            snapshot,
+                            "last_location",
+                            409u16,
+                        )?
+
+                        let bad_order = srv.call(
+                            http.TestReq.put("/api/locations/order")
+                                .host(host)
+                                .json(ReorderLocationsRequest {
+                                    ids: [1u64, 1u64],
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_order,
+                            snapshot,
+                            "bad_order",
+                            422u16,
+                        )?
+
+                        let body_too_large = srv.call(
+                            http.TestReq.get("/api/health")
+                                .host(host)
+                                .header("Content-Length", "262145"),
+                        )
+                        compat_expect_error(
+                            body_too_large,
+                            snapshot,
+                            "body_too_large",
+                            413u16,
+                        )?
+
+                        let missing_parameter = srv.call(
+                            http.TestReq.delete("/api/downloads/999")
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            missing_parameter,
+                            snapshot,
+                            "missing_parameter",
+                            422u16,
+                        )?
+
+                        let bad_subscription_url = srv.call(
+                            http.TestReq.post("/api/push/subscribe")
+                                .host(host)
+                                .json(PushSubscribeRequest {
+                                    endpoint: "http://fcm.googleapis.com/x",
+                                    keys: PushKeys {
+                                        p256dh: compat_push_p256dh(),
+                                        auth: compat_push_auth(),
+                                    },
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_subscription_url,
+                            snapshot,
+                            "bad_subscription",
+                            422u16,
+                        )?
+
+                        let bad_subscription_keys = srv.call(
+                            http.TestReq.post("/api/push/subscribe")
+                                .host(host)
+                                .json(PushSubscribeRequest {
+                                    endpoint: compat_push_endpoint(),
+                                    keys: PushKeys {
+                                        p256dh: "bad-key",
+                                        auth: "bad-key",
+                                    },
+                                }),
+                        )
+                        compat_expect_error(
+                            bad_subscription_keys,
+                            snapshot,
+                            "bad_subscription",
+                            422u16,
+                        )?
+
+                        let missing_subscription = srv.call(
+                            http.TestReq.post("/api/push/test")
+                                .host(host)
+                                .json(PushEndpointRequest {
+                                    endpoint: compat_push_endpoint(),
+                                }),
+                        )
+                        compat_expect_error(
+                            missing_subscription,
+                            snapshot,
+                            "subscription_not_found",
+                            404u16,
+                        )?
+
+                        let too_many_links = srv.call(
+                            http.TestReq.post("/api/probes")
+                                .host(host)
+                                .json(CreateProbesRequest {
+                                    text: compat_many_links_text(),
+                                }),
+                        )
+                        compat_expect_error(
+                            too_many_links,
+                            snapshot,
+                            "too_many_links",
+                            422u16,
+                        )?
+
+                        // 409 bad_status: retry a queued download.
+                        let new_probe_res = srv.call(
+                            http.TestReq.post("/api/probes")
+                                .host(host)
+                                .json(CreateProbesRequest {
+                                    text: "https://example.test/c",
+                                }),
+                        )
+                        assert new_probe_res.status == 200u16
+                        let new_probe_body: str = new_probe_res.body_text()?
+                        let new_probe_env: CreateProbesResponse =
+                            std.json.decode<CreateProbesResponse>(
+                                new_probe_body,
+                            ) catch {
+                            std.json.Bad { .. } => {
+                                assert false
+                                CreateProbesResponse {
+                                    probes: Vec.new<Probe>(),
+                                    rejected: Vec.new<RejectedLink>(),
+                                }
+                            },
+                        }
+                        let new_probe_id: u64 =
+                            new_probe_env.probes.get(0u64)?.id
+                        let err_download_res = srv.call(
+                            http.TestReq.post("/api/downloads")
+                                .host(host)
+                                .json(StartDownloadRequest {
+                                    probe_id: new_probe_id,
+                                    location_id: .Some(1u64),
+                                    dir: .None,
+                                    name: .None,
+                                }),
+                        )
+                        assert err_download_res.status == 201u16
+                        let err_download_body: str =
+                            err_download_res.body_text()?
+                        let err_download: Download =
+                            std.json.decode<Download>(
+                                err_download_body,
+                            ) catch {
+                            std.json.Bad { .. } => {
+                                assert false
+                                compat_sample_download(0u64)
+                            },
+                        }
+                        let retry_path: str =
+                            "/api/downloads/${err_download.id}/retry"
+                        let bad_status = srv.call(
+                            http.TestReq.post(retry_path)
+                                .host(host)
+                                .body_json("{}"),
+                        )
+                        compat_expect_error(
+                            bad_status,
+                            snapshot,
+                            "bad_status",
+                            409u16,
+                        )?
+
+                        // Push disabled through a Push.Off exchange.
+                        provide { Push.Off } {
+                            provide { SangriaExchange("/web", extra_hosts) } {
+                                let off_srv: http.TestServer =
+                                    http.TestServer.new()?
+                                let off_res = off_srv.call(
+                                    http.TestReq.post("/api/push/subscribe")
+                                        .host(host)
+                                        .json(PushSubscribeRequest {
+                                            endpoint: compat_push_endpoint(),
+                                            keys: PushKeys {
+                                                p256dh: compat_push_p256dh(),
+                                                auth: compat_push_auth(),
+                                            },
+                                        }),
+                                )
+                                compat_expect_error(
+                                    off_res,
+                                    snapshot,
+                                    "push_disabled",
+                                    404u16,
+                                )?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recorded v0.2.x old-client replay against an upgraded daemon
+// ---------------------------------------------------------------------------
+
+test "v02 client replay succeeds against live exchange" {
+    provide { std.sys.Host } {
+        let snapshot: V1ApiSnapshot = compat_load_snapshot()?
+        let replay: V02ClientReplay = compat_load_replay()?
+        assert replay.schema == 1u64
+        assert replay.client_version == "0.2.0"
+        assert replay.steps.len() >= 17u64
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Clock.Test,
+        std.sys.Random.Fixed,
+    } {
+        std.sys.Fs.make_dir_all("/web/assets")?
+        std.sys.Fs.make_dir_all("/data/probe")?
+        std.sys.Fs.make_dir_all("/home/u/Downloads")?
+        std.sys.Fs.make_dir_all("/home/u/Videos")?
+        std.sys.write_text(
+            "/web/index.html",
+            "<!doctype html><title>Sangria</title>",
+        )?
+        std.sys.write_text("/web/assets/app.js", "console.log('ok');")?
+
+        let fake_state = fake_aria2_new()
+        let active_sources: std.sync.Shared<
+            std.sync.Mutex<Vec<ActiveSource>>
+        > = std.sync.Shared.new_mutex<Vec<ActiveSource>>(
+            Vec.new<ActiveSource>(),
+        )
+        let active_for_probes = active_sources.share()
+        let probes_st = probes_state_new()
+        let engine_st: std.sync.Shared<
+            std.sync.Mutex<EngineState>
+        > = engine_state_new(
+            DownloadsFile {
+                schema: SCHEMA_VERSION,
+                next_id: 1u64,
+                downloads: Vec.new<StoredDownload>(),
+            },
+            "test-host",
+            "/home/u",
+        )
+        let push_subs: std.sync.Shared<
+            std.sync.Mutex<Vec<PushSubscribeRequest>>
+        > = std.sync.Shared.new_mutex<Vec<PushSubscribeRequest>>([])
+        defer fake_state.release_mutex()
+        defer active_sources.release_mutex()
+        defer active_for_probes.release_mutex()
+        defer probes_st.release_mutex()
+        defer engine_st.release_mutex()
+        defer push_subs.release_mutex()
+
+        let sup_info: EngineInfo = EngineInfo {
+            state: "running",
+            version: .Some("1.37.0"),
+        }
+        let extra_hosts: Vec<str> = Vec.new<str>()
+
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(fake_state),
+            Supervisor.Fixed(sup_info),
+            http.SseHub.Memory(http.SseHubConfig {}),
+        } {
+            provide {
+                Events.Sse,
+                Locations.Live(
+                    "/home/u",
+                    "/home/u/Downloads",
+                    "u",
+                ),
+                Probes.Live(
+                    probes_st,
+                    "/data/probe",
+                    "/home/u/Downloads",
+                    active_for_probes,
+                ),
+                CompatPush(push_subs),
+            } {
+                provide { Engine.Live(engine_st, active_sources) } {
+                    provide { SangriaExchange("/web", extra_hosts) } {
+                        let srv: http.TestServer = http.TestServer.new()?
+                        for step in replay.steps {
+                            let req: http.TestReq =
+                                compat_replay_req(step, replay.host)
+                            let res: http.TestRes = srv.call(req)
+                            let label: str = step.name.clone()
+                            if res.status != step.expected_status {
+                                let message: str =
+                                    "v0.2 '${label}' status ${step.expected_status} != ${res.status}"
+                                std.sys.Stdio.eprintln(message)
+                            }
+                            assert res.status == step.expected_status
+                            match step.response_type {
+                                .Some(type_name) => {
+                                    let body: str = res.body_text()?
+                                    let err: Option<str> =
+                                        compat_validate_json(
+                                            snapshot,
+                                            type_name,
+                                            body,
+                                        )
+                                    if err is .Some(message) {
+                                        let detail: str =
+                                            "v0.2 '${label}' payload: $message"
+                                        std.sys.Stdio.eprintln(detail)
+                                    }
+                                    assert err.is_none()
+                                    let parsed: std.json.Value =
+                                        std.json.Value.parse(body) catch {
+                                        std.json.Bad { .. } => {
+                                            assert false
+                                            std.json.Value.Null
+                                        },
+                                    }
+                                    for field_name in step.expected_fields {
+                                        assert compat_get(
+                                            parsed,
+                                            field_name,
+                                        ).is_some()
+                                    }
+                                },
+                                .None => {
+                                    assert res.body_text()?.is_empty()
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
+}

@@ -1,7 +1,7 @@
 {
   "name": "sangria-web",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,7 +11,8 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "screens": "node scripts/capture-screens.mjs"
   },
   "dependencies": {
     "svelte": "^5.0.0"

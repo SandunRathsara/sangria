@@ -49,16 +49,16 @@
   .input {
     width: 100%;
     min-width: 0;
-    min-height: var(--size-touch);
-    padding: var(--space-2) var(--space-3);
-    background: var(--color-surface-2);
+    min-height: var(--size-control);
+    padding: var(--space-1) var(--space-2);
+    background: var(--color-bg);
     border: 1px solid var(--color-border-strong);
     border-radius: var(--radius-md);
-    font-size: var(--text-md);
+    font-size: var(--text-input);
     line-height: var(--leading-md);
   }
   .input::placeholder {
-    color: var(--color-text-3);
+    color: var(--color-text-2);
     opacity: 1;
   }
   .input:focus-visible {

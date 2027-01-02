@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "next_id": 3,
+  "locations": [
+    {
+      "id": 1,
+      "name": "Downloads",
+      "path": "/home/fixture/Downloads",
+      "icon": "download",
+      "is_default": true,
+      "position": 0
+    },
+    {
+      "id": 2,
+      "name": "Media",
+      "path": "/home/fixture/Media",
+      "icon": "film",
+      "is_default": false,
+      "position": 1
+    }
+  ]
+}

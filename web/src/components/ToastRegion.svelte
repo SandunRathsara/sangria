@@ -42,7 +42,7 @@
     z-index: var(--z-toast);
     left: calc(var(--space-4) + var(--safe-left));
     right: calc(var(--space-4) + var(--safe-right));
-    bottom: calc(var(--size-fab) + var(--space-8) + var(--safe-bottom));
+    bottom: calc(var(--space-4) + var(--safe-bottom));
     display: grid;
     gap: var(--space-2);
     pointer-events: none;

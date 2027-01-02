@@ -67,7 +67,7 @@ test('at2_paste_preview_start_progress_complete_and_detail', async ({ page }) =>
   await expect(detail.locator('.detail__name')).toHaveText('small.bin');
   await expect(detail.locator('.status-label')).toContainText('Completed');
   await expect(detail.locator('.detail__percent')).toHaveText('100%');
-  await expect(detail.getByRole('heading', { name: 'Source link' })).toBeVisible();
+  await expect(detail.getByRole('heading', { name: 'Source' })).toBeVisible();
   await expect(detail.getByRole('heading', { name: 'Saved to' })).toBeVisible();
   const rows = detail.locator('.copy-row__value');
   await expect(rows).toHaveCount(2);
@@ -189,7 +189,7 @@ test('at5_batch_paste_with_invalid_line_starts_valid_links', async ({ page }) =>
   await expect(invalid).toContainText('not-a-valid-link');
 
   await dialog.getByRole('button', { name: 'Show preview' }).click();
-  await expect(dialog.getByRole('heading', { name: 'Preview' })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
   await expect(dialog.locator('.add-preview__probe')).toHaveCount(2);
   await expect(dialog.locator('.dialog__footer-text')).toHaveText('2 of 2 ready', {
     timeout: 20_000,
@@ -216,7 +216,7 @@ test('at7_locations_folder_browser_mkdir_save_and_download_into_new_location', a
   await page.setViewportSize({ width: 1280, height: 900 });
 
   await page.goto(`${env.daemonUrl}/locations`);
-  await expect(page.getByRole('heading', { name: 'Download locations' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Locations' })).toBeVisible();
   await page.getByRole('button', { name: 'Add location' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('heading', { name: 'Add location' })).toBeVisible();

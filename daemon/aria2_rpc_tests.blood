@@ -67,6 +67,62 @@ priv fn last_request_header(name: str) -> Option<str> needs { http.ClientStubCtr
     }
 }
 
+// Wraps Client.Stub and replays a scripted response body for each request.
+priv layer T30SequenceClient(
+    replies: std.sync.Shared<std.sync.Mutex<Vec<str>>>,
+): http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(
+        req: http.ClientRequest,
+    ) -> http.OpenedResponse fails { http.ClientError } {
+        let next_body: Option<str> =
+            std.sync.Shared.with_mutex<Vec<str>, Option<str>>(
+                replies,
+                |mut q: Vec<str>| -> Option<str> {
+                    if q.is_empty() {
+                        return .None
+                    }
+                    let body: str = q.remove(0u64) catch {
+                        std.NotFound { .. } => return .None,
+                    }
+                    .Some(body)
+                },
+            )
+        let body: str = match next_body {
+            .Some(v) => v,
+            .None => fail http.ClientError.Request {
+                method: req.method,
+                url: req.url.clone(),
+                kind: http.RequestError.Transport {
+                    detail: "scripted replies exhausted",
+                },
+            },
+        }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post("/jsonrpc", 200u16, body)
+        http.Client.open(req)?
+    }
+
+    fn read_body(
+        mut handle: http.BodyHandle,
+        max_bytes: u64,
+    ) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+
+    fn close_body(
+        move handle: http.BodyHandle,
+    ) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+
+    fn execute_all(
+        reqs: [http.ClientRequest],
+        max_in_flight: u64,
+    ) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        http.Client.execute_all(reqs, max_in_flight)
+    }
+}
+
 priv fn assert_map(
     aria2_code: Option<i64>,
     expected_code: str,
@@ -267,7 +323,7 @@ test "rpc_tell_all_multicall_with_real_t05_json" {
         std.sync.Shared.new_mutex<str>(secret.clone())
     defer secret_box.release_mutex()
     let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
-    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on_post(
             "/jsonrpc",
@@ -412,7 +468,7 @@ test "rpc_all_methods_with_stub" {
         std.sync.Shared.new_mutex<str>(secret.clone())
     defer secret_box.release_mutex()
     let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
-    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
         provide { Aria2.Rpc(19999u16, secret_box) } {
             http.ClientStubCtrl.clear_routes()
             http.ClientStubCtrl.on_post(
@@ -581,14 +637,17 @@ test "rpc_all_methods_with_stub" {
             http.ClientStubCtrl.on_post(
                 "/jsonrpc",
                 200u16,
-                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"dir\":\"/new-dir\"}]]}",
             )
             let change_options: Vec<Aria2Option> = [
                 Aria2Option { key: "dir", value: "/new-dir" },
             ]
             Aria2.change_option("g1", change_options)?
             let raw_change: str = last_request_text()
-            assert raw_change.contains("\"method\":\"aria2.changeOption\"")
+            assert body_is_valid_json(raw_change)
+            assert raw_change.contains("\"method\":\"system.multicall\"")
+            assert raw_change.contains("\"methodName\":\"aria2.changeOption\"")
+            assert raw_change.contains("\"methodName\":\"aria2.getOption\"")
             assert raw_change.contains("\"g1\"")
             assert raw_change.contains("{\"dir\":\"/new-dir\"}")
 
@@ -635,13 +694,251 @@ test "rpc_all_methods_with_stub" {
     }
 }
 
+test "rpc_change_option_detects_silent_no_op_and_missing_options" {
+    let secret: str = "change-option-secret-987"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"dir\":\"/old\"}]]}",
+            )
+            let requested: Vec<Aria2Option> = [
+                Aria2Option { key: "dir", value: "/new" },
+            ]
+            let ignored_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option("g1", requested)?
+            }
+            match ignored_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option 'dir'")
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"max-tries\":\"5\"}]]}",
+            )
+            let missing_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option(
+                    "g1",
+                    [Aria2Option { key: "retry-wait", value: "10" }],
+                )?
+            }
+            match missing_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option 'retry-wait'")
+                },
+            }
+
+            let ok_reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],"
+            ok_reply.push("[{\"max-tries\":\"5\",\"retry-wait\":\"10\"}]]}")
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, ok_reply)
+            let mismatch_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option(
+                    "g1",
+                    [
+                        Aria2Option { key: "max-tries", value: "5" },
+                        Aria2Option { key: "retry-wait", value: "99" },
+                    ],
+                )?
+            }
+            match mismatch_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option")
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, ok_reply)
+            Aria2.change_option(
+                "g1",
+                [
+                    Aria2Option { key: "Max-Tries", value: "5" },
+                    Aria2Option { key: "retry-wait", value: "10" },
+                ],
+            )?
+
+            http.ClientStubCtrl.clear_routes()
+            let subcall_err: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":["
+            subcall_err.push("{\"code\":1,\"message\":\"Unauthorized token:$secret\"},")
+            subcall_err.push("[\"OK\"]]}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, subcall_err)
+            let subcall_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option(
+                    "g1",
+                    [Aria2Option { key: "max-tries", value: "5" }],
+                )?
+            }
+            match subcall_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"]]}",
+            )
+            let short_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option(
+                    "g1",
+                    [Aria2Option { key: "max-tries", value: "5" }],
+                )?
+            }
+            match short_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => assert err.code == "engine_unavailable",
+            }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_change_option_normalizes_size_and_integer_values" {
+    let secret: str = "normalize-secret-555"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            let reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],"
+            reply.push("[{\"max-download-limit\":\"1048576\",")
+            reply.push("\"max-upload-limit\":\"102400\",")
+            reply.push("\"max-tries\":\"7\"}]]}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, reply)
+            Aria2.change_option(
+                "g1",
+                [
+                    Aria2Option { key: "max-download-limit", value: "1M" },
+                    Aria2Option { key: "max-upload-limit", value: "100K" },
+                    Aria2Option { key: "max-tries", value: "07" },
+                ],
+            )?
+            assert http.ClientStubCtrl.request_count() == 1u64
+
+            http.ClientStubCtrl.clear_routes()
+            let overflow_reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],"
+            overflow_reply.push("[{\"max-download-limit\":\"999999999999999999999999\"}]]}")
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                overflow_reply,
+            )
+            let overflow_outcome: Result<(), SangriaError> = try {
+                Aria2.change_option(
+                    "g1",
+                    [Aria2Option {
+                        key: "max-download-limit",
+                        value: "999999999999999999999999999999M",
+                    }],
+                )?
+            }
+            match overflow_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option")
+                },
+            }
+        }
+    }
+}
+
+test "rpc_change_option_retries_stale_readback_until_updated" {
+    let secret: str = "retry-retry-secret-555"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let replies: Vec<str> = Vec.new<str>()
+    replies.push(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"dir\":\"/old\"}]]}",
+    )
+    replies.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"dir\":\"/new\"}}")
+    let queue = std.sync.Shared.new_mutex<Vec<str>>(replies)
+    defer queue.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub_cfg) } {
+        provide { T30SequenceClient(queue) } {
+            provide { http.Call.FromClient } {
+                provide { std.sys.Clock.Fixed } {
+                    provide { Aria2.Rpc(19999u16, secret_box) } {
+                        Aria2.change_option(
+                            "g1",
+                            [Aria2Option { key: "dir", value: "/new" }],
+                        )?
+                        assert http.ClientStubCtrl.request_count() >= 2u64
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "rpc_change_option_fails_when_every_get_option_object_is_stale" {
+    let secret_box = std.sync.Shared.new_mutex<str>("retry-secret")
+    defer secret_box.release_mutex()
+    let replies: Vec<str> = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":[[\"OK\"],[{\"dir\":\"/old\"}]]}",
+    ]
+    for _ in 0u64..5u64 {
+        replies.push("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"dir\":\"/old\"}}")
+    }
+    let queue = std.sync.Shared.new_mutex<Vec<str>>(replies)
+    defer queue.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), T30SequenceClient(queue) } {
+        provide { http.Call.FromClient, Aria2.Rpc(19999u16, secret_box) } {
+            let result: Result<(), SangriaError> = try Aria2.change_option(
+                "g1", [Aria2Option { key: "dir", value: "/new" }],
+            )
+            match result {
+                .Ok(()) => assert false,
+                .Err(err) => {
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option 'dir'")
+                },
+            }
+            assert http.ClientStubCtrl.request_count() == 6u64
+            assert last_request_text().contains("\"method\":\"aria2.getOption\"")
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
 test "rpc_error_and_malformed_numbers_never_trap_and_never_leak_secret" {
     let secret: str = "SUPER-SECRET-TOKEN-98765"
     let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
         std.sync.Shared.new_mutex<str>(secret.clone())
     defer secret_box.release_mutex()
     let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
-    provide { http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
         provide { Aria2.Rpc(19999u16, secret_box) } {
             http.ClientStubCtrl.clear_routes()
             let rpc_err: str =

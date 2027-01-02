@@ -47,7 +47,7 @@
     display: flex;
     align-items: center;
     gap: var(--space-4);
-    min-height: var(--size-touch);
+    min-height: var(--size-control);
   }
   .switch-row__text {
     flex: 1;
@@ -59,30 +59,32 @@
     color: var(--color-text-2);
   }
   .switch {
+    --track-width: 2rem;
+    --track-height: 1.125rem;
     flex: none;
     position: relative;
-    width: 3.25rem;
-    height: var(--size-touch);
+    width: var(--track-width);
+    height: var(--size-control);
+    border-radius: var(--radius-sm);
   }
   .switch::before {
     content: '';
     position: absolute;
-    inset: 0.375rem 0;
-    border-radius: var(--radius-full);
-    background: var(--color-surface-3);
-    border: 2px solid var(--color-border-strong);
-    transition:
-      background-color var(--duration-base) var(--ease-out),
-      border-color var(--duration-base) var(--ease-out);
+    left: 0;
+    right: 0;
+    top: calc(50% - var(--track-height) / 2);
+    height: var(--track-height);
+    border-radius: calc(var(--track-height) / 2);
+    border: 1px solid var(--color-border-strong);
+    transition: background-color var(--duration-base) var(--ease-out);
   }
   .switch::after {
     content: '';
     position: absolute;
-    left: 0.375rem;
-    top: 50%;
-    width: 1.25rem;
-    height: 1.25rem;
-    margin-top: -0.625rem;
+    left: 3px;
+    top: calc(50% - var(--track-height) / 2 + 3px);
+    width: calc(var(--track-height) - 6px);
+    height: calc(var(--track-height) - 6px);
     border-radius: 50%;
     background: var(--color-text-2);
     transition:
@@ -90,15 +92,21 @@
       background-color var(--duration-base) var(--ease-out);
   }
   .switch[aria-checked='true']::before {
-    background: var(--color-accent);
-    border-color: var(--color-accent-text);
+    background: var(--color-text);
+    border-color: var(--color-text);
   }
   .switch[aria-checked='true']::after {
-    transform: translateX(1.25rem);
-    background: var(--color-on-accent);
+    transform: translateX(calc(var(--track-width) - var(--track-height)));
+    background: var(--color-bg);
   }
   .switch:disabled {
     opacity: 0.45;
     cursor: not-allowed;
+  }
+  @media (pointer: coarse) {
+    .switch {
+      --track-width: 2.75rem;
+      --track-height: 1.625rem;
+    }
   }
 </style>

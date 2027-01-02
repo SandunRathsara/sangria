@@ -140,6 +140,57 @@ test "add_advance_pause_unpause_complete_and_remove_result" {
     }
 }
 
+test "change_option_applies_dir_and_reports_ignored_options" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let gid: str = Aria2.add_uri(
+            ["https://example.test/file.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        Aria2.change_option(
+            gid,
+            [Aria2Option { key: "dir", value: "/new-dir" }],
+        )?
+        let moved: Aria2Job = Aria2.tell_status(gid)?
+        assert moved.dir == "/new-dir"
+        let recorded: Vec<Aria2Option> =
+            std.sync.Shared.with_mutex<FakeAria2State, Vec<Aria2Option>>(
+                state,
+                |mut st: FakeAria2State| -> Vec<Aria2Option> {
+                    st.last_change_options.clone()
+                },
+            )
+        assert recorded.len() == 1u64
+        assert recorded.get(0u64)?.key == "dir"
+        assert recorded.get(0u64)?.value == "/new-dir"
+
+        let ignored: Vec<str> = ["Max-Tries"]
+        fake_aria2_set_ignored_change_options(state, ignored)
+        let outcome: Result<(), SangriaError> = try {
+            Aria2.change_option(
+                gid,
+                [
+                    Aria2Option { key: "dir", value: "/third" },
+                    Aria2Option { key: "max-tries", value: "5" },
+                ],
+            )?
+        }
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 503u16
+                assert err.code == "engine_unavailable"
+                assert err.message.contains("did not apply option 'max-tries'")
+            },
+        }
+        let unchanged: Aria2Job = Aria2.tell_status(gid)?
+        assert unchanged.dir == "/new-dir"
+    }
+}
+
 test "fail_job_records_error_code_and_message" {
     let state = fake_aria2_new()
     let engine_state = state.share()

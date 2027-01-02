@@ -479,14 +479,14 @@
                   onkeydown={handleNewKeydown}
                 />
                 <Button
-                  variant="primary"
+                  variant="secondary"
                   disabled={disabled || creating}
                   busy={creating}
                   onclick={() => void createFolder()}
                 >
                   {t('folder.create')}
                 </Button>
-                <Button variant="secondary" disabled={creating} onclick={closeNew}>
+                <Button variant="ghost" disabled={creating} onclick={closeNew}>
                   {t('common.cancel')}
                 </Button>
               </div>
@@ -600,13 +600,14 @@
     margin-bottom: var(--space-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .folder-shortcuts__list {
     display: flex;
     gap: var(--space-2);
     overflow-x: auto;
     margin: 0 calc(-1 * var(--space-5));
+    width: auto;
     padding: 2px var(--space-5);
     scrollbar-width: none;
   }
@@ -614,10 +615,9 @@
     display: inline-flex;
     align-items: center;
     gap: var(--space-2);
-    min-height: var(--size-touch);
-    padding: 0 var(--space-3);
+    min-height: var(--size-control);
+    padding: 0 var(--space-2);
     border-radius: var(--radius-md);
-    background: var(--color-surface-2);
     font-size: var(--text-sm);
     white-space: nowrap;
   }
@@ -629,24 +629,17 @@
     color: var(--color-text-2);
   }
   .folder-shortcuts__item[aria-current='true'] {
-    background: var(--color-accent-soft);
-    color: var(--color-text);
+    background: var(--color-surface-3);
   }
   .folder-shortcuts__item[aria-current='true'] :global(.icon) {
-    color: var(--color-accent-text);
+    color: var(--color-text);
   }
   .folder-pane {
     min-width: 0;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    overflow: hidden;
   }
   .folder-pane__bar {
     display: flex;
     align-items: center;
-    background: var(--color-surface-2);
-    border-bottom: 1px solid var(--color-border);
-    padding-right: var(--space-2);
   }
   .breadcrumbs {
     flex: 1;
@@ -668,8 +661,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: var(--size-touch);
-    min-height: var(--size-touch);
+    min-width: var(--size-control);
+    min-height: var(--size-control);
     padding: 0 var(--space-2);
     border-radius: var(--radius-sm);
     font-size: var(--text-sm);
@@ -681,14 +674,14 @@
   }
   .breadcrumbs__link[aria-current='true'] {
     color: var(--color-text);
-    font-weight: var(--weight-semibold);
+    font-weight: var(--weight-medium);
   }
   .folder-pane__tools {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-2);
-    padding: 0 var(--space-3) 0 0;
+    padding-bottom: var(--space-1);
     border-bottom: 1px solid var(--color-border);
   }
   .folder-pane__hidden {
@@ -722,8 +715,9 @@
     align-items: center;
     gap: var(--space-3);
     width: 100%;
-    min-height: var(--size-touch);
-    padding: 0 var(--space-3) 0 var(--space-4);
+    min-height: var(--size-control);
+    padding: 0 var(--space-2);
+    border-radius: var(--radius-sm);
     text-align: left;
     font-size: var(--text-md);
   }
@@ -732,7 +726,7 @@
     cursor: not-allowed;
   }
   .folder-list__item > :global(.icon:first-child) {
-    color: var(--color-accent-text);
+    color: var(--color-text-2);
   }
   .folder-list__item > :global(.icon:last-child) {
     color: var(--color-text-3);
@@ -757,9 +751,8 @@
     padding: 0 var(--space-5);
   }
   .folder-new {
-    padding: var(--space-3) var(--space-4) var(--space-4);
+    padding: var(--space-3) 0;
     border-bottom: 1px solid var(--color-border);
-    background: var(--color-surface-2);
   }
   .folder-new .field__row {
     align-items: flex-start;
@@ -780,7 +773,7 @@
   .folder-footer__label {
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
-    color: var(--color-text-3);
+    color: var(--color-text-2);
   }
   .folder-footer__path {
     overflow-wrap: anywhere;
@@ -803,7 +796,9 @@
     color: var(--color-danger);
   }
   .dialog__footer.folder-footer {
-    padding: var(--space-3) var(--space-5) var(--space-4);
+    margin: 0 calc(-1 * var(--space-5));
+    width: auto;
+    padding: var(--space-3) var(--space-5) 0;
     border-top: 1px solid var(--color-border);
   }
   @media (hover: hover) {
@@ -815,22 +810,24 @@
   }
   @media (min-width: 640px) {
     .folder-browser {
-      grid-template-columns: 11.5rem minmax(0, 1fr);
-      align-items: start;
+      grid-template-columns: 10rem minmax(0, 1fr);
     }
     .folder-browser__path {
       grid-column: 1 / -1;
     }
+    .folder-shortcuts {
+      padding-right: var(--space-4);
+      border-right: 1px solid var(--color-border);
+    }
     .folder-shortcuts__list {
       flex-direction: column;
-      gap: var(--space-1);
+      gap: 0;
       margin: 0;
       padding: 0;
       overflow: visible;
     }
     .folder-shortcuts__item {
       width: 100%;
-      background: transparent;
     }
     .folder-footer {
       flex-direction: row;

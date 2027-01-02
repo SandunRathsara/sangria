@@ -49,8 +49,8 @@
   .list-toolbar {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: var(--space-3) var(--space-2);
-    margin-bottom: var(--space-5);
+    gap: var(--space-1) var(--space-2);
+    margin: var(--space-2) 0;
     position: relative;
   }
   @media (min-width: 640px) {

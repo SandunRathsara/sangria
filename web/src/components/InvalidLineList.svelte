@@ -32,19 +32,17 @@
   .invalid-list {
     margin-top: var(--space-2);
     display: grid;
-    gap: var(--space-1);
+    gap: var(--space-2);
   }
   .invalid-list__item {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 0 var(--space-3);
-    padding: var(--space-3);
-    border-radius: var(--radius-md);
-    background: var(--color-danger-soft);
+    gap: 0 var(--space-2);
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
   .invalid-list__item :global(.icon) {
+    margin-top: 1px;
     color: var(--color-danger);
     grid-row: span 2;
   }

@@ -20,6 +20,12 @@ const ICON_SPECS = [
   { file: 'icon-maskable-512.png', size: 512 },
 ];
 
+// SIL OFL 1.1, condition 2: every copy of a font carries its licence text.
+const FONT_LICENSES = [
+  { font: /^inter-.*\.woff2$/, file: 'licenses/LICENSE-Inter.txt' },
+  { font: /^jetbrains-mono-.*\.woff2$/, file: 'licenses/LICENSE-JetBrains-Mono.txt' },
+];
+
 /**
  * @param {string} dir
  * @param {string} base
@@ -133,8 +139,26 @@ export function buildPwa(options = {}) {
   };
 }
 
+/**
+ * Fail if a shipped font has no licence text beside it, or is not known here.
+ * @param {string} distDir
+ */
+export function validateFontLicenses(distDir) {
+  const fonts = walkFiles(path.join(distDir, 'assets')).filter((file) => file.endsWith('.woff2'));
+  for (const font of fonts) {
+    const entry = FONT_LICENSES.find((candidate) => candidate.font.test(font));
+    if (!entry) throw new Error(`no licence is registered for the font ${font}`);
+    const licensePath = path.join(distDir, entry.file);
+    const text = fs.existsSync(licensePath) ? fs.readFileSync(licensePath, 'utf8') : '';
+    if (!/^Copyright /m.test(text) || !text.includes('SIL OPEN FONT LICENSE Version 1.1')) {
+      throw new Error(`missing or incomplete font licence: dist/${entry.file}`);
+    }
+  }
+}
+
 /** @param {string} distDir */
 function validateBuild(distDir) {
+  validateFontLicenses(distDir);
   for (const spec of ICON_SPECS) {
     const iconPath = path.join(distDir, 'icons', spec.file);
     if (!fs.existsSync(iconPath)) {

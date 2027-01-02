@@ -241,9 +241,7 @@ test.describe('downloads list with mock daemon', () => {
     await expect(page.locator('.empty-state__title')).toHaveText(
       'No downloads match “zzzz-no-match”',
     );
-    await expect(page.locator('.empty-state__body')).toHaveText(
-      'Check the spelling or search in all downloads.',
-    );
+    await expect(page.locator('.empty-state__body')).toHaveCount(0);
     await page.locator('.empty-state').getByRole('button', { name: 'Clear search' }).click();
     await expect(search).toHaveValue('');
     await expect(page.locator('.download-card')).toHaveCount(141);
@@ -253,9 +251,11 @@ test.describe('downloads list with mock daemon', () => {
     await expect(page.locator('.list-toolbar')).toHaveCount(0);
     await expect(page.locator('.empty-state__title')).toHaveText('No downloads yet');
     await expect(page.locator('.empty-state__body')).toHaveText(
-      'Paste a link and Sangria downloads the file to homeserver, even after you close this app.',
+      'Paste a link to save a file to homeserver.',
     );
-    await expect(page.locator('.empty-state__add')).toBeVisible();
+    await expect(
+      page.locator('.empty-state').getByRole('button', { name: 'Add download' }),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });
@@ -300,7 +300,7 @@ test.describe('downloads list with mock daemon', () => {
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toBeVisible();
     await expect(dialog).toContainText('Clear finished downloads?');
-    await expect(dialog).toContainText('137 completed and failed downloads');
+    await expect(dialog).toContainText('137 finished downloads');
     await expect(dialog).toContainText('homeserver');
     await dialog.getByRole('button', { name: 'Clear finished' }).click();
     await expect(dialog).toBeHidden();
@@ -312,7 +312,7 @@ test.describe('downloads list with mock daemon', () => {
 
     await tab(page, 'Failed').click();
     await expect(page.locator('.empty-state__title')).toHaveText('No failed downloads');
-    await page.locator('.empty-state').getByRole('button', { name: 'Show all downloads' }).click();
+    await page.locator('.empty-state').getByRole('button', { name: 'Show all' }).click();
     await expect(tab(page, 'All')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.download-card')).toHaveCount(4);
 

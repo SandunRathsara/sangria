@@ -35,14 +35,13 @@
   import { downloadsStore } from '../lib/stores/downloads.svelte';
   import { toastsStore } from '../lib/stores/toasts.svelte';
 
-  type BarState =
-    'queued' | 'preparing' | 'downloading' | 'unknown' | 'paused' | 'completed' | 'failed';
+  type BarState = 'preparing' | 'downloading' | 'unknown' | 'paused' | 'completed' | 'failed';
 
   interface HeroView {
     mode: 'phrase' | 'percent';
     percentText: string;
     bytesText: string;
-    barState: BarState;
+    barState: BarState | null;
     barValue: number | null;
     barValueText: string;
     progressLabel: string;
@@ -230,9 +229,6 @@
 
   const kindMeta = $derived(dl ? (KIND_META[dl.kind] ?? KIND_META.http) : KIND_META.http);
   const kindLabel = $derived(t(kindMeta.labelKey));
-  const tileTone = $derived(
-    dl && (dl.status === 'downloading' || dl.status === 'preparing') ? 'accent' : undefined,
-  );
 
   const hero = $derived.by<HeroView | null>(() => {
     if (!dl) return null;
@@ -285,6 +281,18 @@
       };
     }
 
+    if (status === 'queued' && completed === 0) {
+      return {
+        mode: 'phrase',
+        percentText: t('progress.queued'),
+        bytesText: totalKnown ? formatBytes(total) : t('size.unknown'),
+        barState: null,
+        barValue: null,
+        barValueText: '',
+        progressLabel,
+      };
+    }
+
     const percent = formatPercent(completed, total, status, true);
     const percentText = percent.endsWith('%') ? percent.slice(0, -1) : percent;
     const bytesText = totalKnown
@@ -294,10 +302,10 @@
         })
       : t('progress.bytesUnknown', { done: formatBytes(completed) });
     const wholePercent = formatPercent(completed, total, status);
-    let barState: BarState = 'downloading';
+    let barState: BarState | null = 'downloading';
     if (status === 'failed') barState = 'failed';
     else if (status === 'paused') barState = 'paused';
-    else if (status === 'queued') barState = 'queued';
+    else if (status === 'queued') barState = null;
     return {
       mode: 'percent',
       percentText,
@@ -422,7 +430,7 @@
 {:else if dl && hero}
   <article class="detail" data-status={dl.status}>
     <div class="detail__head">
-      <span class="tile" data-tone={tileTone} role="img" aria-label={kindLabel}>
+      <span class="glyph" role="img" aria-label={kindLabel}>
         <Icon name={kindMeta.icon} />
       </span>
       <div>
@@ -436,17 +444,19 @@
         {#if hero.mode === 'phrase'}
           <p class="detail__percent detail__hero-phrase">{hero.percentText}</p>
         {:else}
-          <p class="detail__percent">{hero.percentText}<small>%</small></p>
+          <p class="detail__percent">{hero.percentText}%</p>
         {/if}
         <p class="detail__bytes">{hero.bytesText}</p>
       </div>
-      <ProgressBar
-        state={hero.barState}
-        value={hero.barValue}
-        size="lg"
-        label={hero.progressLabel}
-        valueText={hero.barValueText}
-      />
+      {#if hero.barState !== null}
+        <ProgressBar
+          state={hero.barState}
+          value={hero.barValue}
+          size="lg"
+          label={hero.progressLabel}
+          valueText={hero.barValueText}
+        />
+      {/if}
     </div>
 
     {#if figures.length > 0}
@@ -466,7 +476,7 @@
       </div>
     {/if}
 
-    <div class={`detail__actions${dl.status === 'completed' ? ' detail__actions--single' : ''}`}>
+    <div class="detail__actions">
       {#if dl.status === 'completed'}
         <Button
           variant="danger-quiet"
@@ -496,7 +506,7 @@
         </Button>
       {:else if dl.status === 'failed'}
         <Button
-          variant="primary"
+          variant="secondary"
           icon="retry"
           busy={busyAction === 'retry'}
           disabled={actionsDisabled}
@@ -586,6 +596,9 @@
     gap: var(--space-3);
     align-items: flex-start;
   }
+  .detail__head > .glyph {
+    margin-top: var(--space-1);
+  }
   .detail__name {
     font-size: var(--text-lg);
     line-height: var(--leading-lg);
@@ -593,82 +606,69 @@
     overflow-wrap: anywhere;
   }
   .detail__status {
-    margin-top: var(--space-1);
     font-size: var(--text-sm);
+    line-height: var(--leading-sm);
   }
   .detail__hero {
-    margin-top: var(--space-5);
+    margin-top: var(--space-4);
   }
   .detail__hero-line {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
     gap: var(--space-3);
-    margin-bottom: var(--space-3);
+    margin-bottom: var(--space-2);
     font-variant-numeric: tabular-nums;
   }
   .detail__percent {
-    font-size: var(--text-display);
-    line-height: var(--leading-display);
-    font-weight: var(--weight-bold);
-    letter-spacing: -0.03em;
-  }
-  .detail__percent small {
     font-size: var(--text-xl);
+    line-height: var(--leading-xl);
     font-weight: var(--weight-semibold);
-    letter-spacing: 0;
-    color: var(--color-text-2);
-    margin-left: 0.1em;
   }
   .detail__hero-phrase {
-    font-size: var(--text-lg);
-    line-height: var(--leading-lg);
-    font-weight: var(--weight-semibold);
-    letter-spacing: 0;
+    font-size: var(--text-md);
+    line-height: var(--leading-md);
+    font-weight: var(--weight-medium);
   }
   .detail__bytes {
     color: var(--color-text-2);
     font-size: var(--text-sm);
-    text-align: right;
+    line-height: var(--leading-sm);
   }
   .figures {
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+  }
+  .figures > div {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(5rem, 1fr));
-    gap: var(--space-3);
-    margin-top: var(--space-5);
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+    gap: var(--space-4);
+    padding: var(--space-1) 0;
   }
   .figures__label {
-    font-size: var(--text-xs);
-    line-height: var(--leading-xs);
-    color: var(--color-text-3);
+    color: var(--color-text-2);
   }
   .figures__value {
-    white-space: nowrap;
-    font-weight: var(--weight-semibold);
     font-variant-numeric: tabular-nums;
   }
   .detail__actions {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
+    display: flex;
     gap: var(--space-2);
-    margin-top: var(--space-5);
-  }
-  .detail__actions--single {
-    grid-template-columns: 1fr;
+    margin-top: var(--space-4);
   }
   .detail__section {
-    margin-top: var(--space-5);
-    padding-top: var(--space-5);
+    margin-top: var(--space-4);
+    padding-top: var(--space-4);
     border-top: 1px solid var(--color-border);
   }
   .detail__section-title {
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
-    font-weight: var(--weight-semibold);
-    margin-bottom: var(--space-2);
-    color: var(--color-text);
+    font-weight: var(--weight-medium);
+    color: var(--color-text-2);
   }
   :global(.copy-row + .detail__section-title) {
-    margin-top: var(--space-4);
+    margin-top: var(--space-2);
   }
 </style>
