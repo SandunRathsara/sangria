@@ -1,0 +1,330 @@
+namespace sangria
+
+// POSIX `df -Pk` parsing and live disk-space lookups (api-contract §3.3, DMN-7).
+
+@derive(Copy, std.Eq)
+priv struct DfSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+priv fn df_is_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8
+}
+
+priv fn df_token_spans(line: str) -> Vec<DfSpan> {
+    let spans: Vec<DfSpan> = Vec.new<DfSpan>()
+    let n: u64 = line.len()
+    let pos: u64 = 0u64
+    while pos < n {
+        while pos < n && df_is_space(line.byte(pos)) {
+            pos = pos + 1u64
+        }
+        if pos >= n {
+            break
+        }
+        let start: u64 = pos
+        while pos < n && !df_is_space(line.byte(pos)) {
+            pos = pos + 1u64
+        }
+        spans.push(DfSpan { start, end: pos })
+    }
+    spans
+}
+
+priv fn df_span_text(line: str, span: DfSpan) -> Option<str> {
+    if span.start > span.end || span.end > line.len() {
+        return .None
+    }
+    if !line.is_char_boundary(span.start) || !line.is_char_boundary(span.end) {
+        return .None
+    }
+    .Some(line[span.start..span.end].clone())
+}
+
+priv fn df_span_rest(line: str, start: u64) -> Option<str> {
+    if start > line.len() || !line.is_char_boundary(start) {
+        return .None
+    }
+    .Some(line[start..line.len()].trim())
+}
+
+priv fn df_parse_u64_field(text: str) -> Option<u64> {
+    if text.is_empty() {
+        return .None
+    }
+    let n: u64 = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b: u8 = text.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return .None
+        }
+        i = i + 1u64
+    }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    parsed
+}
+
+priv fn df_capacity_valid(text: str) -> bool {
+    let n: u64 = text.len()
+    if n < 2u64 {
+        return false
+    }
+    if text.byte(n - 1u64) != 37u8 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n - 1u64 {
+        let b: u8 = text.byte(i)
+        if b < 48u8 || b > 57u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn df_span_is_number(line: str, spans: Vec<DfSpan>, index: u64) -> bool {
+    let span: DfSpan = match spans.get_cloned(index) {
+        .Some(s) => s,
+        .None => return false,
+    }
+    match df_span_text(line, span) {
+        .Some(text) => df_parse_u64_field(text).is_some(),
+        .None => false,
+    }
+}
+
+priv fn df_span_is_capacity(line: str, spans: Vec<DfSpan>, index: u64) -> bool {
+    let span: DfSpan = match spans.get_cloned(index) {
+        .Some(s) => s,
+        .None => return false,
+    }
+    match df_span_text(line, span) {
+        .Some(text) => df_capacity_valid(text),
+        .None => false,
+    }
+}
+
+priv fn df_find_data_offset(
+    line: str,
+    spans: Vec<DfSpan>,
+    min_offset: u64,
+) -> Option<u64> {
+    let count: u64 = spans.len()
+    if count < 5u64 {
+        return .None
+    }
+    let last_start: u64 = count - 5u64
+    if min_offset > last_start {
+        return .None
+    }
+    let i: u64 = min_offset
+    while i <= last_start {
+        if df_span_is_number(line, spans, i)
+            && df_span_is_number(line, spans, i + 1u64)
+            && df_span_is_number(line, spans, i + 2u64)
+            && df_span_is_capacity(line, spans, i + 3u64)
+        {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+priv fn df_parse_error(detail: str) -> SangriaError {
+    sangria_error(500u16, "internal", "cannot parse df output: $detail")
+}
+
+priv fn df_info_from_spans(
+    line: str,
+    spans: Vec<DfSpan>,
+    offset: u64,
+) -> Result<DiskSpaceInfo, SangriaError> {
+    let blocks_index: u64 = offset
+    let used_index: u64 = offset + 1u64
+    let avail_index: u64 = offset + 2u64
+    let cap_index: u64 = offset + 3u64
+    let mount_index: u64 = offset + 4u64
+
+    let blocks_span: DfSpan = match spans.get_cloned(blocks_index) {
+        .Some(s) => s,
+        .None => return .Err(df_parse_error("missing 1024-blocks column")),
+    }
+    let used_span: DfSpan = match spans.get_cloned(used_index) {
+        .Some(s) => s,
+        .None => return .Err(df_parse_error("missing used column")),
+    }
+    let avail_span: DfSpan = match spans.get_cloned(avail_index) {
+        .Some(s) => s,
+        .None => return .Err(df_parse_error("missing available column")),
+    }
+    let cap_span: DfSpan = match spans.get_cloned(cap_index) {
+        .Some(s) => s,
+        .None => return .Err(df_parse_error("missing capacity column")),
+    }
+    let mount_span: DfSpan = match spans.get_cloned(mount_index) {
+        .Some(s) => s,
+        .None => return .Err(df_parse_error("missing mount column")),
+    }
+
+    let blocks_text: str = match df_span_text(line, blocks_span) {
+        .Some(t) => t,
+        .None => return .Err(df_parse_error("invalid 1024-blocks column")),
+    }
+    let used_text: str = match df_span_text(line, used_span) {
+        .Some(t) => t,
+        .None => return .Err(df_parse_error("invalid used column")),
+    }
+    let avail_text: str = match df_span_text(line, avail_span) {
+        .Some(t) => t,
+        .None => return .Err(df_parse_error("invalid available column")),
+    }
+    let cap_text: str = match df_span_text(line, cap_span) {
+        .Some(t) => t,
+        .None => return .Err(df_parse_error("invalid capacity column")),
+    }
+
+    let blocks: u64 = match df_parse_u64_field(blocks_text) {
+        .Some(v) => v,
+        .None => return .Err(df_parse_error("1024-blocks column is not a number")),
+    }
+    let _used: u64 = match df_parse_u64_field(used_text) {
+        .Some(v) => v,
+        .None => return .Err(df_parse_error("used column is not a number")),
+    }
+    let avail: u64 = match df_parse_u64_field(avail_text) {
+        .Some(v) => v,
+        .None => return .Err(df_parse_error("available column is not a number")),
+    }
+    if !df_capacity_valid(cap_text) {
+        return .Err(df_parse_error("capacity column is not a percentage"))
+    }
+    let mount_point: str = match df_span_rest(line, mount_span.start) {
+        .Some(m) => m,
+        .None => return .Err(df_parse_error("invalid mount point")),
+    }
+    if mount_point.is_empty() {
+        return .Err(df_parse_error("empty mount point"))
+    }
+    let total_bytes: u64 = try {
+        std.u64.checked_mul(blocks, 1024u64)?
+    } catch {
+        std.Overflow { .. } => {
+            return .Err(df_parse_error("1024-blocks column overflows byte count"))
+        },
+    }
+    let available_bytes: u64 = try {
+        std.u64.checked_mul(avail, 1024u64)?
+    } catch {
+        std.Overflow { .. } => {
+            return .Err(df_parse_error("available column overflows byte count"))
+        },
+    }
+    .Ok(DiskSpaceInfo {
+        mount_point,
+        available_bytes,
+        total_bytes,
+    })
+}
+
+pub fn parse_df_pk_output(stdout: str) -> Result<DiskSpaceInfo, SangriaError> {
+    let lines: Vec<str> = stdout.lines()
+    let count: u64 = lines.len()
+    let index: u64 = 0u64
+    let header_found: bool = false
+    while index < count {
+        let line: str = match lines.get_cloned(index) {
+            .Some(l) => l,
+            .None => break,
+        }
+        index = index + 1u64
+        let trimmed: str = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        header_found = true
+        break
+    }
+    if !header_found {
+        return .Err(df_parse_error("empty df output"))
+    }
+
+    let pending: bool = false
+    while index < count {
+        let line: str = match lines.get_cloned(index) {
+            .Some(l) => l,
+            .None => break,
+        }
+        index = index + 1u64
+        if line.trim().is_empty() {
+            continue
+        }
+        let spans: Vec<DfSpan> = df_token_spans(line)
+        if pending {
+            match df_find_data_offset(line, spans, 0u64) {
+                .Some(offset) => return df_info_from_spans(line, spans, offset),
+                .None => {
+                    return .Err(df_parse_error("incomplete wrapped filesystem row"))
+                },
+            }
+        } else {
+            match df_find_data_offset(line, spans, 1u64) {
+                .Some(offset) => return df_info_from_spans(line, spans, offset),
+                .None => {
+                    // A line without the numeric/percent columns is a wrapped
+                    // filesystem source name (possibly containing spaces).
+                    pending = true
+                },
+            }
+        }
+    }
+    if pending {
+        return .Err(df_parse_error("wrapped filesystem row has no data"))
+    }
+    .Err(df_parse_error("no data row"))
+}
+
+pub layer DiskSpace.Live: DiskSpace needs { std.sys.Process } {
+    fn stat_dir(dir: str) -> DiskSpaceInfo fails { SangriaError } {
+        let cmd: std.sys.Command = std.sys.command("df")
+        std.sys.arg(mut cmd, "-Pk")
+        std.sys.arg(mut cmd, dir)
+        std.sys.timeout(mut cmd, 3_000_000_000u64)
+        let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
+            err => fail sangria_error(500u16, "internal", "cannot run df for $dir: $err"),
+        }
+        if out.timed_out {
+            fail sangria_error(500u16, "internal", "df timed out for $dir")
+        }
+        match out.status {
+            std.sys.Exit.Code { code } => {
+                if code != 0u8 {
+                    fail sangria_error(
+                        500u16,
+                        "internal",
+                        "df failed for $dir (exit $code)",
+                    )
+                }
+            },
+            std.sys.Exit.Signal { number } => {
+                fail sangria_error(
+                    500u16,
+                    "internal",
+                    "df was killed for $dir (signal $number)",
+                )
+            },
+            std.sys.Exit.Unknown => {
+                fail sangria_error(500u16, "internal", "df failed for $dir")
+            },
+        }
+        parse_df_pk_output(out.stdout)?
+    }
+}
