@@ -90,6 +90,55 @@ priv fn df_capacity_valid(text: str) -> bool {
     true
 }
 
+priv fn df_span_is_number(line: str, spans: Vec<DfSpan>, index: u64) -> bool {
+    let span: DfSpan = match spans.get_cloned(index) {
+        .Some(s) => s,
+        .None => return false,
+    }
+    match df_span_text(line, span) {
+        .Some(text) => df_parse_u64_field(text).is_some(),
+        .None => false,
+    }
+}
+
+priv fn df_span_is_capacity(line: str, spans: Vec<DfSpan>, index: u64) -> bool {
+    let span: DfSpan = match spans.get_cloned(index) {
+        .Some(s) => s,
+        .None => return false,
+    }
+    match df_span_text(line, span) {
+        .Some(text) => df_capacity_valid(text),
+        .None => false,
+    }
+}
+
+priv fn df_find_data_offset(
+    line: str,
+    spans: Vec<DfSpan>,
+    min_offset: u64,
+) -> Option<u64> {
+    let count: u64 = spans.len()
+    if count < 5u64 {
+        return .None
+    }
+    let last_start: u64 = count - 5u64
+    if min_offset > last_start {
+        return .None
+    }
+    let i: u64 = min_offset
+    while i <= last_start {
+        if df_span_is_number(line, spans, i)
+            && df_span_is_number(line, spans, i + 1u64)
+            && df_span_is_number(line, spans, i + 2u64)
+            && df_span_is_capacity(line, spans, i + 3u64)
+        {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
 priv fn df_parse_error(detail: str) -> SangriaError {
     sangria_error(500u16, "internal", "cannot parse df output: $detail")
 }
@@ -165,8 +214,20 @@ priv fn df_info_from_spans(
     if mount_point.is_empty() {
         return .Err(df_parse_error("empty mount point"))
     }
-    let total_bytes: u64 = std.u64.saturating_mul(blocks, 1024u64)
-    let available_bytes: u64 = std.u64.saturating_mul(avail, 1024u64)
+    let total_bytes: u64 = try {
+        std.u64.checked_mul(blocks, 1024u64)?
+    } catch {
+        std.Overflow { .. } => {
+            return .Err(df_parse_error("1024-blocks column overflows byte count"))
+        },
+    }
+    let available_bytes: u64 = try {
+        std.u64.checked_mul(avail, 1024u64)?
+    } catch {
+        std.Overflow { .. } => {
+            return .Err(df_parse_error("available column overflows byte count"))
+        },
+    }
     .Ok(DiskSpaceInfo {
         mount_point,
         available_bytes,
@@ -189,9 +250,6 @@ pub fn parse_df_pk_output(stdout: str) -> Result<DiskSpaceInfo, SangriaError> {
         if trimmed.is_empty() {
             continue
         }
-        if !trimmed.starts_with("Filesystem") {
-            return .Err(df_parse_error("missing Filesystem header"))
-        }
         header_found = true
         break
     }
@@ -199,7 +257,7 @@ pub fn parse_df_pk_output(stdout: str) -> Result<DiskSpaceInfo, SangriaError> {
         return .Err(df_parse_error("empty df output"))
     }
 
-    let pending: Option<str> = .None
+    let pending: bool = false
     while index < count {
         let line: str = match lines.get_cloned(index) {
             .Some(l) => l,
@@ -210,34 +268,25 @@ pub fn parse_df_pk_output(stdout: str) -> Result<DiskSpaceInfo, SangriaError> {
             continue
         }
         let spans: Vec<DfSpan> = df_token_spans(line)
-        let span_count: u64 = spans.len()
-        match pending {
-            .None => {
-                if span_count == 1u64 {
-                    let only: DfSpan = match spans.get_cloned(0u64) {
-                        .Some(s) => s,
-                        .None => return .Err(df_parse_error("missing filesystem name")),
-                    }
-                    let name: str = match df_span_text(line, only) {
-                        .Some(t) => t,
-                        .None => return .Err(df_parse_error("invalid filesystem name")),
-                    }
-                    pending = .Some(name)
-                } else if span_count >= 6u64 {
-                    return df_info_from_spans(line, spans, 1u64)
-                } else {
-                    return .Err(df_parse_error("unexpected column count"))
-                }
-            },
-            .Some(_fs_name) => {
-                if span_count >= 5u64 {
-                    return df_info_from_spans(line, spans, 0u64)
-                }
-                return .Err(df_parse_error("incomplete wrapped filesystem row"))
-            },
+        if pending {
+            match df_find_data_offset(line, spans, 0u64) {
+                .Some(offset) => return df_info_from_spans(line, spans, offset),
+                .None => {
+                    return .Err(df_parse_error("incomplete wrapped filesystem row"))
+                },
+            }
+        } else {
+            match df_find_data_offset(line, spans, 1u64) {
+                .Some(offset) => return df_info_from_spans(line, spans, offset),
+                .None => {
+                    // A line without the numeric/percent columns is a wrapped
+                    // filesystem source name (possibly containing spaces).
+                    pending = true
+                },
+            }
         }
     }
-    if pending.is_some() {
+    if pending {
         return .Err(df_parse_error("wrapped filesystem row has no data"))
     }
     .Err(df_parse_error("no data row"))
@@ -248,6 +297,7 @@ pub layer DiskSpace.Live: DiskSpace needs { std.sys.Process } {
         let cmd: std.sys.Command = std.sys.command("df")
         std.sys.arg(mut cmd, "-Pk")
         std.sys.arg(mut cmd, dir)
+        std.sys.timeout(mut cmd, 3_000_000_000u64)
         let out: std.sys.Output = std.sys.Process.run_status(cmd) catch {
             err => fail sangria_error(500u16, "internal", "cannot run df for $dir: $err"),
         }
