@@ -6,6 +6,8 @@
   import EmptyState from '../components/EmptyState.svelte';
   import FileList from '../components/FileList.svelte';
   import Icon from '../components/Icon.svelte';
+  import IconButton from '../components/IconButton.svelte';
+  import Menu, { type MenuItem } from '../components/Menu.svelte';
   import Notice from '../components/Notice.svelte';
   import ProgressBar from '../components/ProgressBar.svelte';
   import RemoveDownloadDialog from '../components/RemoveDownloadDialog.svelte';
@@ -86,6 +88,7 @@
   let seenLiveId = $state<number | null>(null);
   let busyAction = $state<'pause' | 'resume' | 'retry' | null>(null);
   let queueBusy = $state<QueueAction | null>(null);
+  let queueMenuOpen = $state(false);
   let removeOpen = $state(false);
   let headingEl = $state<HTMLHeadingElement | undefined>();
 
@@ -397,9 +400,42 @@
           message: dl.error.message,
         })
       : undefined;
-    const hint = dl.error ? t(hintKey(dl.error.code), { host }) : null;
+    const hint = t(hintKey(dl.error?.code ?? 'unknown'), { host });
     return { title, detail: detailText, hint };
   });
+
+  const queueMenuItems = $derived.by<MenuItem[]>(() => [
+    {
+      kind: 'item',
+      id: 'top',
+      label: t('action.moveTop'),
+      icon: 'up-level',
+      disabled: actionsDisabled || queueIndex <= 0,
+      onselect: () => {
+        void runQueueAction('top');
+      },
+    },
+    {
+      kind: 'item',
+      id: 'up',
+      label: t('action.moveUp'),
+      icon: 'up',
+      disabled: actionsDisabled || queueIndex <= 0,
+      onselect: () => {
+        void runQueueAction('up');
+      },
+    },
+    {
+      kind: 'item',
+      id: 'down',
+      label: t('action.moveDown'),
+      icon: 'down',
+      disabled: actionsDisabled || queueIndex >= queueCount - 1,
+      onselect: () => {
+        void runQueueAction('down');
+      },
+    },
+  ]);
 
   const historyItems = $derived.by<DetailRowItem[]>(() => {
     if (!dl) return [];
@@ -541,12 +577,10 @@
     {#if failure}
       <div class="detail__section">
         <Notice tone="danger" title={failure.title} detail={failure.detail} />
-        {#if failure.hint}
-          <div class="detail__next-step">
-            <h3 class="detail__next-step-title">{t('detail.nextStep')}</h3>
-            <p class="detail__next-step-body">{failure.hint}</p>
-          </div>
-        {/if}
+        <div class="detail__next-step">
+          <h3 class="detail__next-step-title">{t('detail.nextStep')}</h3>
+          <p class="detail__next-step-body">{failure.hint}</p>
+        </div>
       </div>
     {/if}
 
@@ -626,39 +660,30 @@
           {t('action.remove')}
         </Button>
       {/if}
+      {#if dl.status === 'queued' && queueCount > 1}
+        <div class="detail__queue-menu">
+          <IconButton
+            icon="more"
+            label={`${t('common.more')}: ${dl.name}`}
+            expanded={queueMenuOpen}
+            haspopup="menu"
+            {disabled}
+            onclick={() => {
+              if (busyAction !== null || queueBusy !== null) return;
+              queueMenuOpen = !queueMenuOpen;
+            }}
+          />
+          <Menu
+            open={queueMenuOpen}
+            items={queueMenuItems}
+            label={t('common.more')}
+            onclose={() => {
+              queueMenuOpen = false;
+            }}
+          />
+        </div>
+      {/if}
     </div>
-
-    {#if dl.status === 'queued'}
-      <div class="detail__queue-actions">
-        <Button
-          variant="secondary"
-          icon="up-level"
-          busy={queueBusy === 'top'}
-          disabled={actionsDisabled || queueIndex <= 0}
-          onclick={() => void runQueueAction('top')}
-        >
-          {t('action.moveTop')}
-        </Button>
-        <Button
-          variant="secondary"
-          icon="up"
-          busy={queueBusy === 'up'}
-          disabled={actionsDisabled || queueIndex <= 0}
-          onclick={() => void runQueueAction('up')}
-        >
-          {t('action.moveUp')}
-        </Button>
-        <Button
-          variant="secondary"
-          icon="down"
-          busy={queueBusy === 'down'}
-          disabled={actionsDisabled || queueIndex >= queueCount - 1}
-          onclick={() => void runQueueAction('down')}
-        >
-          {t('action.moveDown')}
-        </Button>
-      </div>
-    {/if}
 
     {#if dl.file_count > 1}
       <section class="detail__section" aria-labelledby="detail-files">
@@ -775,11 +800,9 @@
     gap: var(--space-2);
     margin-top: var(--space-4);
   }
-  .detail__queue-actions {
+  .detail__queue-menu {
+    position: relative;
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2);
-    margin-top: var(--space-2);
   }
   .detail__next-step {
     margin-top: var(--space-3);

@@ -593,10 +593,12 @@ describe('Settings', () => {
     expect(input.getAttribute('aria-invalid')).toBe('true');
     expect(updateSettings).not.toHaveBeenCalled();
 
-    await fireEvent.input(input, { target: { value: 'abc' } });
-    await fireEvent.click(apply);
-    expect(screen.getByText(t('settings.bandwidthErr'))).toBeTruthy();
-    expect(updateSettings).not.toHaveBeenCalled();
+    for (const invalid of ['abc', '0x10', '1e3', '0.0000001', '']) {
+      await fireEvent.input(input, { target: { value: invalid } });
+      await fireEvent.click(apply);
+      expect(screen.getByText(t('settings.bandwidthErr')), invalid).toBeTruthy();
+      expect(updateSettings).not.toHaveBeenCalled();
+    }
 
     await fireEvent.input(input, { target: { value: '1.5' } });
     expect(screen.queryByText(t('settings.bandwidthErr'))).toBeNull();
@@ -612,6 +614,74 @@ describe('Settings', () => {
       ),
     );
     expect(container.querySelector('.field__error')).toBeNull();
+  });
+
+  it('speed_limits_custom_limit_prefills_the_input_and_shows_the_active_cap', async () => {
+    const bytes = Math.round(3.3 * 1048576);
+    serverStore.replace(
+      makeServerInfo({
+        max_overall_download_limit_bps: bytes,
+        default_download_limit_bps: 0,
+      }),
+    );
+    const { container } = render(Settings);
+    const input = screen.getByLabelText(t('settings.bandwidthCustom')) as HTMLInputElement;
+    await waitFor(() => expect(input.value).toBe('3.3'));
+    expect(container.querySelector('.settings-bandwidth__current')?.textContent?.trim()).toBe(
+      t('header.speedCap', { speed: formatSpeed(bytes) }),
+    );
+    for (const preset of [0, 1048576, 2097152, 10485760, 26214400]) {
+      expect(container.querySelector(`[data-bps="${preset}"]`)?.getAttribute('aria-pressed')).toBe(
+        'false',
+      );
+    }
+  });
+
+  it('speed_limits_controls_keep_keyboard_focus_while_saving', async () => {
+    let resolvePreset!: (info: ServerInfo) => void;
+    const presetPromise = new Promise<ServerInfo>((resolve) => {
+      resolvePreset = resolve;
+    });
+    const updateSettings = vi.spyOn(api, 'updateSettings').mockReturnValue(presetPromise);
+    const { container } = render(Settings);
+    const preset = container.querySelector('[data-bps="10485760"]') as HTMLButtonElement;
+    preset.focus();
+    await fireEvent.click(preset);
+    expect(document.activeElement).toBe(preset);
+    expect(preset.disabled).toBe(false);
+    expect(preset.getAttribute('aria-disabled')).toBe('true');
+    resolvePreset(
+      makeServerInfo({
+        max_overall_download_limit_bps: 10485760,
+        default_download_limit_bps: 0,
+      }),
+    );
+    await waitFor(() => expect(preset.getAttribute('aria-disabled')).toBeNull());
+    expect(document.activeElement).toBe(preset);
+
+    let resolveCustom!: (info: ServerInfo) => void;
+    const customPromise = new Promise<ServerInfo>((resolve) => {
+      resolveCustom = resolve;
+    });
+    updateSettings.mockReturnValueOnce(customPromise);
+    const input = screen.getByLabelText(t('settings.bandwidthCustom')) as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: '2' } });
+    const apply = screen.getByRole('button', {
+      name: t('settings.bandwidthApply'),
+    }) as HTMLButtonElement;
+    apply.focus();
+    await fireEvent.click(apply);
+    expect(document.activeElement).toBe(apply);
+    expect(apply.disabled).toBe(false);
+    expect(apply.getAttribute('aria-busy')).toBe('true');
+    resolveCustom(
+      makeServerInfo({
+        max_overall_download_limit_bps: 2 * 1048576,
+        default_download_limit_bps: 0,
+      }),
+    );
+    await waitFor(() => expect(apply.getAttribute('aria-busy')).toBeNull());
+    expect(document.activeElement).toBe(apply);
   });
 
   it('speed_limits_reset_to_config_default_sends_null', async () => {

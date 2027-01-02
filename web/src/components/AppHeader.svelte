@@ -52,7 +52,12 @@
   const activeText = $derived(t('header.active', { count: downloadingCount }));
   const addIsDisabled = $derived(addDisabled || offline || engineDown || engineState !== 'running');
   const headerClass = $derived(
-    ['app-header', variant === 'list' ? 'app-header--list' : '', className ?? '']
+    [
+      'app-header',
+      variant === 'list' ? 'app-header--list' : '',
+      variant === 'list' && speedCap > 0 ? 'app-header--capped' : '',
+      className ?? '',
+    ]
       .filter(Boolean)
       .join(' '),
   );
@@ -71,32 +76,34 @@
     <div class="app-header__inner">
       <a class="app-header__brand" href="/" onclick={(event) => handleInternalClick(event, '/')}>
         <img class="app-header__logo" src="/icon.svg" alt="" width="20" height="20" />
-        {t('app.name')}
+        <span class="app-header__wordmark">{t('app.name')}</span>
       </a>
       <div class="app-header__spacer"></div>
-      {#if offline}
-        <div class="header-stats header-stats--quiet">{t('header.offline')}</div>
-      {:else if engineDown}
-        <div class="header-stats header-stats--quiet">{t('header.engineDown')}</div>
-      {:else if showRunning}
-        <div class="header-stats">
-          <span class="header-stats__speed num" aria-label={t('header.speedLabel')}>
-            {speedText}
-          </span>
-          <span class="header-stats__active num">{activeText}</span>
-        </div>
-      {:else}
-        <div class="header-stats header-stats--quiet">{t('header.idle')}</div>
-      {/if}
-      {#if speedCap > 0}
-        <a
-          class="header-cap"
-          href="/settings"
-          onclick={(event) => handleInternalClick(event, '/settings')}
-        >
-          {capText}
-        </a>
-      {/if}
+      <div class="header-meta">
+        {#if offline}
+          <div class="header-stats header-stats--quiet">{t('header.offline')}</div>
+        {:else if engineDown}
+          <div class="header-stats header-stats--quiet">{t('header.engineDown')}</div>
+        {:else if showRunning}
+          <div class="header-stats">
+            <span class="header-stats__speed num" aria-label={t('header.speedLabel')}>
+              {speedText}
+            </span>
+            <span class="header-stats__active num">{activeText}</span>
+          </div>
+        {:else}
+          <div class="header-stats header-stats--quiet">{t('header.idle')}</div>
+        {/if}
+        {#if speedCap > 0}
+          <a
+            class="header-cap"
+            href="/settings"
+            onclick={(event) => handleInternalClick(event, '/settings')}
+          >
+            {capText}
+          </a>
+        {/if}
+      </div>
       <Button
         variant="primary"
         icon="plus"
@@ -190,6 +197,12 @@
   }
   /* Narrow: two short lines of figures, and an add button with its icon only,
      so that everything fits from 320px */
+  .header-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+  }
   .header-stats {
     display: flex;
     flex-direction: column;
@@ -236,6 +249,20 @@
       height: 1px;
       overflow: hidden;
       clip-path: inset(50%);
+    }
+    .app-header--capped .app-header__inner {
+      gap: var(--space-1);
+    }
+    .app-header--capped .app-header__wordmark {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .app-header--capped .header-cap {
+      padding: 0 var(--space-1);
     }
   }
   /* Touch: a 44px target that looks 32px */

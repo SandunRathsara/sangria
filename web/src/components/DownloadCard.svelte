@@ -339,6 +339,7 @@
 
 <li
   class="download-card"
+  data-download-id={download.id}
   data-status={download.status}
   data-selected={selected ? 'true' : undefined}
   data-stalled={download.stalled === true ? 'true' : undefined}
@@ -403,7 +404,7 @@
         <Icon name={action.busy ? 'spinner' : action.icon} spin={action.busy} />
       </button>
     {/each}
-    {#if download.status === 'queued'}
+    {#if download.status === 'queued' && queueCountValue > 1}
       <div class="download-card__queue-menu">
         <IconButton
           icon="more"
@@ -553,7 +554,7 @@
     content-visibility: visible;
   }
   .download-card[data-menu-open='true'] {
-    z-index: calc(var(--z-menu) + 1);
+    z-index: calc(var(--z-header) - 1);
   }
   .download-card[data-menu-open='true'] > .download-card__actions {
     z-index: var(--z-menu);
@@ -736,15 +737,11 @@
     .download-card > .download-card__actions {
       grid-area: 1 / 4;
       margin: 0;
-      width: calc(2 * var(--size-control-sm));
-    }
-    .download-card[data-status='queued'] > .download-card__actions,
-    .download-card[data-stalled='true'] > .download-card__actions {
       width: calc(3 * var(--size-control-sm));
     }
     .download-card__note {
       grid-area: 2 / 2 / auto / -1;
-      padding-bottom: var(--space-1);
+      padding: var(--space-2) 0 var(--space-3);
     }
 
     /* A failed row has a line of its own for the reason, which may wrap */

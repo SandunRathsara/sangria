@@ -492,6 +492,34 @@ describe('DownloadCard', () => {
     lastView.unmount();
   });
 
+  it('hides the reorder menu trigger when a queued item is the only one', () => {
+    const download = makeDownload({
+      id: 41,
+      name: 'solo-queued.iso',
+      status: 'queued',
+      queue_position: 0,
+      completed_bytes: 0,
+      total_bytes: 2 * MiB,
+      speed_bps: 0,
+      eta_seconds: null,
+    });
+    const view = render(DownloadCard, {
+      props: { download, queueIndex: 0, queueCount: 1 },
+    });
+    const card = view.container.querySelector('.download-card') as HTMLElement;
+    expect(card.querySelector('.download-card__queue-position')?.textContent).toBe(
+      t('action.queuePosition', { pos: 1 }),
+    );
+    expect(
+      within(card).queryByRole('button', { name: `${t('common.more')}: ${download.name}` }),
+    ).toBeNull();
+    expect(card.querySelector('.download-card__queue-menu')).toBeNull();
+    view.unmount();
+
+    const fallback = render(DownloadCard, { props: { download } });
+    expect(fallback.container.querySelector('.download-card__queue-menu')).toBeNull();
+  });
+
   it('wires the queued row menu to reorderQueue in Downloads', async () => {
     connectionStore.markConnected();
     serverStore.replace(makeServerInfo());
@@ -545,11 +573,11 @@ describe('DownloadCard', () => {
       },
     });
     const card = cardByName(view.container, 'queued-second.iso');
-    await fireEvent.click(
-      within(card).getByRole('button', {
-        name: `${t('common.more')}: queued-second.iso`,
-      }),
-    );
+    const menuButton = within(card).getByRole('button', {
+      name: `${t('common.more')}: queued-second.iso`,
+    });
+    menuButton.focus();
+    await fireEvent.click(menuButton);
     const menu = await screen.findByRole('menu', { name: t('common.more') });
     await fireEvent.click(within(menu).getByRole('menuitem', { name: t('action.moveUp') }));
     await waitFor(() =>
@@ -562,6 +590,65 @@ describe('DownloadCard', () => {
     await waitFor(() =>
       expect(downloadsStore.items.find((item) => item.id === 46)?.queue_position).toBe(0),
     );
+    expect(downloadsStore.items.find((item) => item.id === 40)?.queue_position).toBe(1);
+    expect(downloadsStore.items.find((item) => item.id === 47)?.queue_position).toBe(2);
+    await waitFor(() => {
+      const active = document.activeElement as HTMLElement | null;
+      expect(active?.closest('.download-card')?.getAttribute('data-download-id')).toBe('46');
+      expect(active?.getAttribute('aria-label')).toBe(`${t('common.more')}: queued-second.iso`);
+    });
+  });
+
+  it('keeps full queue bounds while a search filters the queued rows', async () => {
+    connectionStore.markConnected();
+    serverStore.replace(makeServerInfo());
+    const queued = [0, 1, 2].map((position) =>
+      makeDownload({
+        id: 50 + position,
+        name: position === 2 ? 'third.iso' : `queued-${position}.iso`,
+        status: 'queued',
+        queue_position: position,
+        completed_bytes: 0,
+        total_bytes: 2 * MiB,
+        speed_bps: 0,
+        eta_seconds: null,
+      }),
+    );
+    downloadsStore.replaceAll(queued);
+    const view = render(Downloads, {
+      props: {
+        filter: 'all',
+        onFilterChange: vi.fn(),
+        onOpenDetail: vi.fn(),
+        onAddClick: vi.fn(),
+      },
+    });
+    const search = screen.getByRole('searchbox', { name: t('search.label') });
+    await fireEvent.input(search, { target: { value: 'third' } });
+    await waitFor(() => expect(view.container.querySelectorAll('.download-card')).toHaveLength(1));
+    const card = cardByName(view.container, 'third.iso');
+    expect(card.querySelector('.download-card__queue-position')?.textContent).toBe(
+      t('action.queuePosition', { pos: 3 }),
+    );
+    await fireEvent.click(
+      within(card).getByRole('button', { name: `${t('common.more')}: third.iso` }),
+    );
+    const menu = await screen.findByRole('menu', { name: t('common.more') });
+    expect(
+      within(menu)
+        .getByRole('menuitem', { name: t('action.moveTop') })
+        .getAttribute('aria-disabled'),
+    ).toBeNull();
+    expect(
+      within(menu)
+        .getByRole('menuitem', { name: t('action.moveUp') })
+        .getAttribute('aria-disabled'),
+    ).toBeNull();
+    expect(
+      within(menu)
+        .getByRole('menuitem', { name: t('action.moveDown') })
+        .getAttribute('aria-disabled'),
+    ).toBe('true');
   });
 
   it('shows Stalled with Retry and a no-peer note for stalled torrents', async () => {
@@ -991,6 +1078,16 @@ describe('motion and CSP source constraints', () => {
     const appReduced = appCss.slice(appCss.indexOf('@media (prefers-reduced-motion: reduce)'));
     expect(appReduced).toContain('.icon--spin');
     expect(appReduced).toContain('animation: none !important');
+  });
+
+  it('keeps row menus below the header, aligns action slots, and pads stalled notes', () => {
+    const card = source('DownloadCard.svelte');
+    expect(card).toContain('z-index: calc(var(--z-header) - 1)');
+    expect(card).not.toContain('calc(var(--z-menu) + 1)');
+    expect(card).toContain('width: calc(3 * var(--size-control-sm))');
+    expect(card).not.toContain("data-status='queued'] > .download-card__actions");
+    expect(card).not.toContain("data-stalled='true'] > .download-card__actions");
+    expect(card).toContain('padding: var(--space-2) 0 var(--space-3)');
   });
 
   it('keeps the bar flat: no gradient, shadow or glow', () => {

@@ -80,6 +80,7 @@
   ];
 
   const MIB = 1024 * 1024;
+  const DECIMAL_SPEED = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
   const SPEED_PRESETS = [
     { bytes: 0, label: t('settings.bandwidthUnlimited') },
     { bytes: 1 * MIB, label: formatSpeed(1 * MIB) },
@@ -91,11 +92,31 @@
   let customSpeed = $state('');
   let customSpeedError = $state(false);
   let speedBusy = $state(false);
+  let lastSyncedSpeed = $state<number | null>(null);
 
   const currentSpeedLimit = $derived(serverStore.max_overall_download_limit_bps);
   const defaultSpeedLimit = $derived(serverStore.default_download_limit_bps);
-  const speedControlsDisabled = $derived(speedBusy || connectionStore.isStale);
+  const speedConnectionBlocked = $derived(connectionStore.isStale);
   const showResetSpeed = $derived(defaultSpeedLimit > 0 && currentSpeedLimit !== defaultSpeedLimit);
+
+  function formatMibInput(bytes: number): string {
+    const mib = bytes / MIB;
+    return String(Math.round(mib * 1_000_000) / 1_000_000);
+  }
+
+  $effect(() => {
+    const limit = currentSpeedLimit;
+    if (limit === lastSyncedSpeed) return;
+    lastSyncedSpeed = limit;
+    const isPreset = SPEED_PRESETS.some((preset) => preset.bytes === limit);
+    if (limit > 0 && !isPreset) {
+      customSpeed = formatMibInput(limit);
+      customSpeedError = false;
+    } else {
+      customSpeed = '';
+      customSpeedError = false;
+    }
+  });
 
   function handleSpeedInput(event: Event & { currentTarget: HTMLInputElement }): void {
     customSpeed = event.currentTarget.value;
@@ -119,13 +140,21 @@
   function applyCustomSpeed(): void {
     if (speedBusy || connectionStore.isStale) return;
     const raw = customSpeed.trim();
-    const value = raw === '' ? Number.NaN : Number(raw);
+    if (!DECIMAL_SPEED.test(raw)) {
+      customSpeedError = true;
+      return;
+    }
+    const value = Number(raw);
     if (!Number.isFinite(value) || value < 0) {
       customSpeedError = true;
       return;
     }
     const bps = Math.round(value * MIB);
     if (!Number.isFinite(bps) || !Number.isSafeInteger(bps)) {
+      customSpeedError = true;
+      return;
+    }
+    if (value > 0 && bps < 1) {
       customSpeedError = true;
       return;
     }
@@ -366,6 +395,11 @@
       <p class="settings-bandwidth__hint">
         {t('settings.bandwidthHint', { host: hostName })}
       </p>
+      <p class="settings-bandwidth__current num" aria-live="polite">
+        {currentSpeedLimit > 0
+          ? t('header.speedCap', { speed: formatSpeed(currentSpeedLimit) })
+          : t('settings.bandwidthUnlimited')}
+      </p>
       <div class="speed-presets" role="group" aria-label={t('settings.bandwidth')}>
         {#each SPEED_PRESETS as preset (preset.bytes)}
           <button
@@ -373,7 +407,8 @@
             type="button"
             data-bps={preset.bytes}
             aria-pressed={currentSpeedLimit === preset.bytes}
-            disabled={speedControlsDisabled}
+            aria-disabled={speedBusy ? 'true' : undefined}
+            disabled={speedConnectionBlocked}
             onclick={() => void saveSpeedLimit(preset.bytes)}
           >
             {preset.label}
@@ -392,7 +427,7 @@
               value={customSpeed}
               invalid={field.invalid}
               describedBy={field.describedBy}
-              disabled={speedControlsDisabled}
+              disabled={speedConnectionBlocked}
               oninput={handleSpeedInput}
               onkeydown={(event) => {
                 if (event.key === 'Enter') {
@@ -404,7 +439,7 @@
             <Button
               variant="secondary"
               busy={speedBusy}
-              disabled={speedControlsDisabled}
+              disabled={speedConnectionBlocked}
               onclick={applyCustomSpeed}
             >
               {t('settings.bandwidthApply')}
@@ -416,7 +451,7 @@
         <div class="settings-bandwidth__reset">
           <Button
             variant="ghost"
-            disabled={speedControlsDisabled}
+            disabled={speedConnectionBlocked}
             onclick={() => void saveSpeedLimit(null)}
           >
             {t('settings.bandwidthReset', { speed: formatSpeed(defaultSpeedLimit) })}
@@ -549,6 +584,12 @@
     font-size: var(--text-sm);
     line-height: var(--leading-sm);
   }
+  .settings-bandwidth__current {
+    color: var(--color-text);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    font-weight: var(--weight-medium);
+  }
   .speed-presets {
     display: flex;
     flex-wrap: wrap;
@@ -577,7 +618,8 @@
     border-color: var(--color-border-strong);
     color: var(--color-text);
   }
-  .speed-preset:disabled {
+  .speed-preset:disabled,
+  .speed-preset[aria-disabled='true'] {
     opacity: 0.45;
     cursor: not-allowed;
   }

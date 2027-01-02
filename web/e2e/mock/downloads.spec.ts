@@ -162,6 +162,15 @@ test.describe('downloads list with mock daemon', () => {
     await expect(queuedGroup.locator('.download-card')).toHaveCount(1);
     await expect(queuedGroup.locator('.download-card__name')).toHaveText(['queued-archive.tar.xz']);
     await expect(queuedGroup.locator('.download-card__queue-position')).toHaveText('#1 in queue');
+    await expect(queuedGroup.getByRole('button', { name: /^More actions:/ })).toHaveCount(0);
+    const actionWidths = await page
+      .locator('.download-card__actions')
+      .evaluateAll((elements) =>
+        Array.from(
+          new Set(elements.map((element) => Math.round(element.getBoundingClientRect().width))),
+        ),
+      );
+    expect(actionWidths).toHaveLength(1);
 
     const todayGroup = page.locator('.download-group').nth(2);
     const todayNames = await todayGroup.locator('.download-card__name').allTextContents();
@@ -335,7 +344,9 @@ test.describe('downloads list with mock daemon', () => {
     await expect(groups.nth(0).locator('.download-card')).toHaveCount(3);
     await expect(groups.nth(1).locator('.download-group__heading')).toHaveText('Queued');
 
-    const queuedGroup = groups.nth(1);
+    const queuedGroup = page.locator('.download-group').filter({
+      has: page.locator('.download-group__heading', { hasText: 'Queued' }),
+    });
     const names = queuedGroup.locator('.download-card__name');
     await expect(names).toHaveText([
       'queued-third.iso',
@@ -354,7 +365,33 @@ test.describe('downloads list with mock daemon', () => {
       return page.getByRole('menu', { name: 'More actions' });
     };
 
-    let menu = await openMenu('queued-third.iso');
+    const search = page.getByRole('searchbox', { name: 'Search downloads' });
+    await search.fill('queued-archive.tar.xz');
+    await expect(queuedGroup.locator('.download-card')).toHaveCount(1);
+    await expect(queuedGroup.locator('.download-card__queue-position')).toHaveText('#3 in queue');
+    let menu = await openMenu('queued-archive.tar.xz');
+    await expect(menu.getByRole('menuitem', { name: 'Move to top' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await expect(menu.getByRole('menuitem', { name: 'Move up' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await expect(menu.getByRole('menuitem', { name: 'Move down' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
+    await search.fill('');
+    await expect(names).toHaveText([
+      'queued-third.iso',
+      'queued-second.iso',
+      'queued-archive.tar.xz',
+    ]);
+
+    menu = await openMenu('queued-third.iso');
     await expect(menu.getByRole('menuitem', { name: 'Move to top' })).toHaveAttribute(
       'aria-disabled',
       'true',
@@ -371,6 +408,16 @@ test.describe('downloads list with mock daemon', () => {
     await expect(menu).toBeHidden();
 
     menu = await openMenu('queued-second.iso');
+    const zIndexes = await page.evaluate(() => {
+      const card = document.querySelector<HTMLElement>('.download-card[data-menu-open="true"]');
+      const header = document.querySelector<HTMLElement>('.app-header');
+      return {
+        card: Number(card ? getComputedStyle(card).zIndex : Number.NaN),
+        header: Number(header ? getComputedStyle(header).zIndex : Number.NaN),
+      };
+    });
+    expect(zIndexes.card).toBeGreaterThan(0);
+    expect(zIndexes.card).toBeLessThan(zIndexes.header);
     await menu.getByRole('menuitem', { name: 'Move up' }).click();
     await expect(names).toHaveText([
       'queued-second.iso',

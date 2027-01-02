@@ -757,12 +757,16 @@ describe('DownloadDetail', () => {
     const view = render(DownloadDetail, { props: { downloadId: 62 } });
     await waitFor(() => expect(requestCount(fetchMock, '/api/downloads/62')).toBeGreaterThan(0));
     const article = view.container.querySelector('article.detail') as HTMLElement;
-    const moveTop = within(article).getByRole('button', { name: t('action.moveTop') });
-    const moveUp = within(article).getByRole('button', { name: t('action.moveUp') });
-    const moveDown = within(article).getByRole('button', { name: t('action.moveDown') });
-    expect((moveTop as HTMLButtonElement).disabled).toBe(false);
-    expect((moveUp as HTMLButtonElement).disabled).toBe(false);
-    expect((moveDown as HTMLButtonElement).disabled).toBe(false);
+    await fireEvent.click(
+      within(article).getByRole('button', { name: `${t('common.more')}: ${middle.name}` }),
+    );
+    let menu = await screen.findByRole('menu', { name: t('common.more') });
+    const moveTop = within(menu).getByRole('menuitem', { name: t('action.moveTop') });
+    const moveUp = within(menu).getByRole('menuitem', { name: t('action.moveUp') });
+    const moveDown = within(menu).getByRole('menuitem', { name: t('action.moveDown') });
+    expect(moveTop.getAttribute('aria-disabled')).toBeNull();
+    expect(moveUp.getAttribute('aria-disabled')).toBeNull();
+    expect(moveDown.getAttribute('aria-disabled')).toBeNull();
     await fireEvent.click(moveUp);
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith('/api/downloads/62/queue', {
@@ -772,6 +776,34 @@ describe('DownloadDetail', () => {
       }),
     );
     view.unmount();
+    await act();
+
+    downloadsStore.replaceAll([last, first, middle]);
+    const lastDetail = makeDetail({ ...last, average_speed_bps: 0, files: [] });
+    const lastFetch = vi.fn(async (input: string) =>
+      input === '/api/downloads/63'
+        ? makeResponse(200, lastDetail)
+        : makeResponse(404, { error: { code: 'not_found', message: 'unexpected' } }),
+    );
+    vi.stubGlobal('fetch', lastFetch);
+    const lastView = render(DownloadDetail, { props: { downloadId: 63 } });
+    await waitFor(() => expect(requestCount(lastFetch, '/api/downloads/63')).toBeGreaterThan(0));
+    const lastArticle = lastView.container.querySelector('article.detail') as HTMLElement;
+    await fireEvent.click(
+      within(lastArticle).getByRole('button', { name: `${t('common.more')}: ${last.name}` }),
+    );
+    menu = await screen.findByRole('menu', { name: t('common.more') });
+    expect(
+      within(menu)
+        .getByRole('menuitem', { name: t('action.moveTop') })
+        .getAttribute('aria-disabled'),
+    ).toBeNull();
+    expect(
+      within(menu)
+        .getByRole('menuitem', { name: t('action.moveDown') })
+        .getAttribute('aria-disabled'),
+    ).toBe('true');
+    lastView.unmount();
     await act();
   });
 
@@ -821,6 +853,30 @@ describe('DownloadDetail', () => {
       view.unmount();
       await act();
     }
+  });
+
+  it('shows the unknown next step when a failed download has no error object', async () => {
+    const download = makeDownload({
+      id: 81,
+      status: 'failed',
+      completed_bytes: 0,
+      speed_bps: 0,
+      eta_seconds: null,
+      finished_at_ms: 1_700_002_000_000,
+      error: null,
+    });
+    const detail = makeDetail({ ...download, average_speed_bps: 0, files: [] });
+    downloadsStore.replaceAll([download]);
+    const fetchMock = vi.fn(async () => makeResponse(200, detail));
+    vi.stubGlobal('fetch', fetchMock);
+    const { container } = render(DownloadDetail, {
+      props: { downloadId: 81, hostName: 'wolfden' },
+    });
+    await waitFor(() => expect(container.querySelector('article.detail')).toBeTruthy());
+    expect(container.querySelector('.notice__title')?.textContent).toBe(t('dlError.unknown'));
+    const nextStep = container.querySelector('.detail__next-step');
+    expect(nextStep?.textContent).toContain(t('detail.nextStep'));
+    expect(nextStep?.textContent).toContain(t('dlHint.unknown', { host: 'wolfden' }));
   });
 
   it('renders the not-found state for a 404 response', async () => {

@@ -9,6 +9,7 @@
     heading: string;
     downloads: Download[];
     queued?: boolean;
+    queueOrder?: number[];
     selectedId?: number | null;
     disabled?: boolean;
     justChangedIds?: number[];
@@ -27,6 +28,7 @@
     heading,
     downloads,
     queued = false,
+    queueOrder = [],
     selectedId = null,
     disabled = false,
     justChangedIds = [],
@@ -39,6 +41,16 @@
     onRemove,
     onReorder,
   }: Props = $props();
+
+  const queuedTotal = $derived(
+    queued && queueOrder.length > 0 ? queueOrder.length : downloads.length,
+  );
+
+  function queueIndexFor(id: number, fallback: number): number | null {
+    if (!queued) return null;
+    const index = queueOrder.indexOf(id);
+    return index >= 0 ? index : fallback;
+  }
 </script>
 
 {#if downloads.length > 0}
@@ -53,8 +65,8 @@
           justChanged={justChangedIds.includes(download.id)}
           busyAction={busyMap[download.id] ?? null}
           {hostName}
-          queueIndex={queued ? index : null}
-          queueCount={queued ? downloads.length : 0}
+          queueIndex={queueIndexFor(download.id, index)}
+          queueCount={queued ? queuedTotal : 0}
           href={`/downloads/${download.id}`}
           {onOpen}
           {onPause}

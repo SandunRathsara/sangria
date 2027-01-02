@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import BulkActionsMenu from '../components/BulkActionsMenu.svelte';
   import Button from '../components/Button.svelte';
   import ConfirmDialog from '../components/ConfirmDialog.svelte';
@@ -183,6 +183,13 @@
   });
 
   const resultCount = $derived(downloadsStore.hasLoaded ? filtered.length : undefined);
+  const allQueuedIds = $derived(
+    downloadsStore.hasLoaded
+      ? sortQueued(downloadsStore.items.filter((item) => item.status === 'queued')).map(
+          (item) => item.id,
+        )
+      : [],
+  );
 
   const groups = $derived.by((): DownloadGroupView[] => {
     const result: DownloadGroupView[] = [];
@@ -359,7 +366,36 @@
     if (actionsDisabled) return;
     try {
       const updated = await reorderQueue(id, action);
-      downloadsStore.upsert(updated);
+      const current = sortQueued(downloadsStore.items.filter((item) => item.status === 'queued'));
+      const fromIndex = current.findIndex((item) => item.id === id);
+      if (fromIndex < 0) {
+        downloadsStore.upsert(updated);
+      } else {
+        let targetIndex = fromIndex;
+        if (action === 'top') targetIndex = 0;
+        else if (action === 'up') targetIndex = Math.max(0, fromIndex - 1);
+        else if (action === 'down') {
+          targetIndex = Math.min(current.length - 1, fromIndex + 1);
+        }
+        const reordered = [...current];
+        const [moved] = reordered.splice(fromIndex, 1);
+        if (moved) reordered.splice(targetIndex, 0, moved);
+        reordered.forEach((item, index) => {
+          const next =
+            item.id === id
+              ? { ...updated, queue_position: index }
+              : { ...item, queue_position: index };
+          downloadsStore.upsert(next);
+        });
+      }
+      await tick();
+      if (typeof document !== 'undefined') {
+        const row = document.querySelector<HTMLElement>(`.download-card[data-download-id="${id}"]`);
+        const target =
+          row?.querySelector<HTMLElement>('.download-card__queue-menu button') ??
+          row?.querySelector<HTMLElement>('a.download-card__link');
+        target?.focus();
+      }
     } catch (error) {
       reportActionError(error);
     }
@@ -567,6 +603,7 @@
             heading={group.heading}
             downloads={group.downloads}
             queued={group.queued}
+            queueOrder={allQueuedIds}
             {selectedId}
             disabled={actionsDisabled}
             {justChangedIds}
