@@ -774,6 +774,10 @@ priv fn rpc_add_torrent_error(
         || lower.contains("torrent file")
         || lower.contains("invalid torrent")
         || lower.contains("torrent metainfo")
+        || lower.contains("piece hash")
+        || lower.contains("directory traversal")
+        || lower.contains("path is empty")
+        || lower.contains("does not allow negative")
     {
         return sangria_error(
             422u16,

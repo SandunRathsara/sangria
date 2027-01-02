@@ -1132,6 +1132,31 @@ test "rpc_add_torrent_request_params_and_gid_parsing" {
                 },
             }
 
+            let bad_metainfo_msgs: Vec<str> = [
+                "Too few/many piece hash.",
+                "Detected directory traversal directive in ../x",
+                "Path is empty.",
+                "length does not allow negative integer -4",
+            ]
+            for msg in bad_metainfo_msgs {
+                http.ClientStubCtrl.clear_routes()
+                let err_body: str =
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+                err_body.push("\"message\":\"$msg\"}}")
+                http.ClientStubCtrl.on_post("/jsonrpc", 400u16, err_body)
+                let meta_outcome: Result<str, SangriaError> = try {
+                    Aria2.add_torrent("dGVzdA==", [])?
+                }
+                match meta_outcome {
+                    .Ok(_) => assert false,
+                    .Err(err) => {
+                        assert err.status == 422u16
+                        assert err.code == "bad_torrent"
+                        assert !err.message.contains(secret)
+                    },
+                }
+            }
+
             http.ClientStubCtrl.clear_routes()
             let bad_option: str =
                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
