@@ -204,7 +204,7 @@ priv fn t22_guard_request(
 priv fn t22_assert_declared_body_rejected(method: http.Method, target: str) {
     let none: Vec<str> = t22_no_extra_hosts()
     let empty: [u8] = []
-    let headers: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 307200\r\n"
+    let headers: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 262145\r\n"
     let req: http.Request = t22_guard_request(method, target, headers, empty, false)
     match check_request_guard(req, none) {
         http.ExchangeHeadVerdict.Reply(resp) => {
