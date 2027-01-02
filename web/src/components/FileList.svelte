@@ -242,7 +242,6 @@
   }
   .file-list__item--skipped {
     color: var(--color-text-2);
-    opacity: 0.65;
   }
   .file-list__skipped {
     grid-column: 1 / -1;

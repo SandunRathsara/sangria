@@ -555,6 +555,67 @@ test.describe('previews and location chips with mock daemon', () => {
     expect(errors.filter((message) => !message.includes('status of 422'))).toEqual([]);
   });
 
+  test('folder_browser_round_trip_preserves_file_selection', async ({ page }) => {
+    const errors = collectErrors(page);
+    await silenceClipboard(page);
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const downloadRequests: StartDownloadBody[] = [];
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/api/downloads')) {
+        downloadRequests.push(request.postDataJSON() as StartDownloadBody);
+      }
+    });
+
+    await page.goto(`${baseUrl}/?add=1`);
+    const dialog = page.getByRole('dialog');
+    await dialog
+      .getByLabel('Links')
+      .fill('magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=nospace');
+    await dialog.getByRole('button', { name: 'Show preview' }).click();
+
+    const card = dialog.locator('.preview-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).not.toHaveAttribute('aria-busy', 'true', { timeout: 4000 });
+    const checkboxes = card.getByRole('checkbox');
+    await expect(checkboxes).toHaveCount(3);
+    await checkboxes.nth(1).click();
+    await expect(checkboxes.nth(0)).toBeChecked();
+    await expect(checkboxes.nth(1)).not.toBeChecked();
+    await expect(checkboxes.nth(2)).toBeChecked();
+    await expect(card).toContainText(/2 of 3 selected/);
+
+    await card.getByRole('button', { name: 'Start download' }).click();
+    await expect(card.locator('.notice[data-tone="danger"]')).toContainText(/Needs/);
+    await card.getByRole('button', { name: 'Pick another location' }).click();
+    await card.getByRole('button', { name: 'Other…' }).click();
+    await expect(dialog.getByRole('heading', { name: 'Choose a folder' })).toBeVisible();
+    const browser = dialog.locator('.folder-browser');
+    await browser.getByRole('button', { name: 'Videos' }).click();
+    await expect(dialog.locator('.folder-footer__path')).toHaveText('/home/sam/Videos');
+    await dialog.getByRole('button', { name: 'Use this folder' }).click();
+
+    await expect(dialog.getByRole('heading', { name: 'Add download' })).toBeVisible();
+    const restoredCard = dialog.locator('.preview-card');
+    const restored = restoredCard.getByRole('checkbox');
+    await expect(restored).toHaveCount(3);
+    await expect(restored.nth(0)).toBeChecked();
+    await expect(restored.nth(1)).not.toBeChecked();
+    await expect(restored.nth(2)).toBeChecked();
+    await expect(restoredCard).toContainText(/2 of 3 selected/);
+
+    await restoredCard.getByRole('button', { name: 'Start download' }).click();
+    await expect(restoredCard.locator('.notice[data-tone="danger"]')).toContainText(/Needs/);
+    await restoredCard.getByRole('button', { name: 'Start anyway' }).click();
+    await expect(page.locator('.dialog-layer')).toHaveCount(0);
+    await expect.poll(() => downloadRequests.length).toBe(3);
+    expect(downloadRequests[1]?.dir).toBe('/home/sam/Videos');
+    expect(downloadRequests[1]?.select_files).toEqual([1, 3]);
+    expect(downloadRequests[2]?.ignore_space_check).toBe(true);
+    expect(downloadRequests[2]?.select_files).toEqual([1, 3]);
+    await expect(page.locator('.download-card').filter({ hasText: 'nospace' })).toBeVisible();
+    expect(errors.filter((message) => !message.includes('status of 422'))).toEqual([]);
+  });
+
   test('batch_start_all_keeps_only_insufficient_space_preview_open', async ({ page }) => {
     const errors = collectErrors(page);
     await silenceClipboard(page);

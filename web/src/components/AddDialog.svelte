@@ -25,6 +25,7 @@
   import Button from './Button.svelte';
   import Dialog from './Dialog.svelte';
   import FolderBrowser from './FolderBrowser.svelte';
+  import Icon from './Icon.svelte';
   import InvalidLineList from './InvalidLineList.svelte';
   import LinkInput from './LinkInput.svelte';
   import LocationChips, { type LocationSelection } from './LocationChips.svelte';
@@ -59,6 +60,9 @@
   let probeIds = $state<number[]>([]);
   let submitting = $state(false);
   let cancelling = $state(false);
+  let torrentUploading = $state(false);
+  let torrentRejected = $state<string[]>([]);
+  let externalDropFiles = $state<File[] | null>(null);
 
   let batchLayout = $state(false);
   let folderOpen = $state(false);
@@ -89,7 +93,13 @@
       return probe ? [probe] : [];
     }),
   );
-  const readyCount = $derived(activeProbes.filter((probe) => probe.status === 'ready').length);
+  const readyCount = $derived(
+    activeProbes.filter((probe) => {
+      if (probe.status !== 'ready') return false;
+      const selected = fileSelections[probe.id];
+      return !(Array.isArray(selected) && selected.length === 0);
+    }).length,
+  );
   const hasProbingMagnet = $derived(
     step === 'preview' &&
       activeProbes.some((probe) => probe.kind === 'magnet' && probe.status === 'probing'),
@@ -116,6 +126,8 @@
     startingIds = [];
     startingAll = false;
     retryingIds = [];
+    torrentRejected = [];
+    externalDropFiles = null;
     nowMs = Date.now();
   }
 
@@ -201,6 +213,7 @@
     probeIds = [];
     submitting = false;
     cancelling = false;
+    torrentUploading = false;
     edited = false;
     resetPreviewState();
     const token = ++sessionToken;
@@ -242,9 +255,14 @@
     );
   }
 
+  async function discardTorrentProbes(probes: Probe[]): Promise<void> {
+    await discardProbes(probes.map((probe) => probe.id));
+  }
+
   async function handleClose(): Promise<void> {
     if (cancelling) return;
     sessionToken += 1;
+    torrentUploading = false;
     if (probeIds.length === 0) {
       resetPreviewState();
       onClose();
@@ -305,12 +323,21 @@
     if (raw !== null) handleValueChange(raw);
   }
 
-  function handleTorrentProbes(probes: Probe[]): void {
-    if (step !== 'links' || probes.length === 0) return;
-    for (const probe of probes) probesStore.upsert(probe);
+  function handleUploadingChange(uploading: boolean, token: number): void {
+    if (!open || token !== sessionToken) return;
+    torrentUploading = uploading;
+  }
+
+  function handleTorrentProbes(probes: Probe[], errors: string[], token: number): void {
+    if (!open || token !== sessionToken || step !== 'links' || probes.length === 0) {
+      if (probes.length > 0) void discardTorrentProbes(probes);
+      return;
+    }
     resetPreviewState();
+    for (const probe of probes) probesStore.upsert(probe);
     probeIds = probes.map((probe) => probe.id);
     batchRejected = [];
+    torrentRejected = errors;
     serverRejected = [];
     serverTooMany = false;
     batchLayout = probes.length >= 2;
@@ -322,8 +349,12 @@
     fileSelections = { ...fileSelections, [probeId]: selectFiles };
   }
 
+  function handleExternalDropHandled(): void {
+    externalDropFiles = null;
+  }
+
   async function handleSubmit(): Promise<void> {
-    if (submitting || cancelling) return;
+    if (submitting || cancelling || torrentUploading) return;
     if (submitDisabled) return;
     submitting = true;
     serverRejected = [];
@@ -504,7 +535,13 @@
 
   async function handleStartAll(): Promise<void> {
     if (startingAll || startingIds.length > 0) return;
-    const ids = activeProbes.filter((probe) => probe.status === 'ready').map((probe) => probe.id);
+    const ids = activeProbes
+      .filter((probe) => {
+        if (probe.status !== 'ready') return false;
+        const selected = fileSelections[probe.id];
+        return !(Array.isArray(selected) && selected.length === 0);
+      })
+      .map((probe) => probe.id);
     if (ids.length === 0) return;
     startingAll = true;
     try {
@@ -546,10 +583,42 @@
       wasOpen = false;
       untrack(() => {
         sessionToken += 1;
+        torrentUploading = false;
         void cancelRemaining();
         resetPreviewState();
       });
     }
+  });
+
+  function hasFileDrag(event: DragEvent): boolean {
+    const transfer = event.dataTransfer;
+    if (!transfer) return false;
+    if ((transfer.files?.length ?? 0) > 0) return true;
+    const types = transfer.types;
+    if (!types) return false;
+    return Array.from(types).includes('Files');
+  }
+
+  $effect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const handleWindowDragOver = (event: DragEvent) => {
+      if (hasFileDrag(event)) event.preventDefault();
+    };
+    const handleWindowDrop = (event: DragEvent) => {
+      if (!hasFileDrag(event)) return;
+      event.preventDefault();
+      const target = event.target;
+      const insideLinkInput = target instanceof Element && target.closest('.link-input') !== null;
+      if (insideLinkInput || step !== 'links' || torrentUploading) return;
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (files.length > 0) externalDropFiles = files;
+    };
+    window.addEventListener('dragover', handleWindowDragOver);
+    window.addEventListener('drop', handleWindowDrop);
+    return () => {
+      window.removeEventListener('dragover', handleWindowDragOver);
+      window.removeEventListener('drop', handleWindowDrop);
+    };
   });
 
   $effect(() => {
@@ -572,7 +641,7 @@
   <Button
     variant="primary"
     busy={submitting}
-    disabled={submitDisabled || cancelling}
+    disabled={submitDisabled || cancelling || torrentUploading}
     onclick={() => void handleSubmit()}
   >
     {t('add.submit')}
@@ -619,6 +688,11 @@
       onPasteClick={handlePasteClick}
       onSubmit={() => void handleSubmit()}
       onTorrentProbes={handleTorrentProbes}
+      getSessionToken={() => sessionToken}
+      onUploadingChange={handleUploadingChange}
+      discardProbes={discardTorrentProbes}
+      {externalDropFiles}
+      onExternalDropHandled={handleExternalDropHandled}
     />
   {:else if folderOpen}
     <FolderBrowser
@@ -659,6 +733,7 @@
                 starting={startingIds.includes(probe.id)}
                 retrying={retryingIds.includes(probe.id)}
                 startError={startErrors[probe.id] ?? null}
+                selectedFiles={fileSelections[probe.id] ?? null}
                 {nowMs}
                 onSelectLocation={(next) => handlePreviewSelect(probe.id, next)}
                 onOpenOther={() => openOther(probe.id)}
@@ -677,6 +752,16 @@
         <section class="add-preview__skipped" aria-label={t('add.skipped')}>
           <h3 class="add-preview__skipped-title">{t('add.skipped')}</h3>
           <InvalidLineList items={batchRejected} />
+        </section>
+      {/if}
+      {#if torrentRejected.length > 0}
+        <section class="add-preview__skipped" aria-label={t('add.skipped')}>
+          <h3 class="add-preview__skipped-title">{t('add.skipped')}</h3>
+          <ul class="add-preview__torrent-errors" role="alert">
+            {#each torrentRejected as message, index (index)}
+              <li><Icon name="error" /><span>{message}</span></li>
+            {/each}
+          </ul>
         </section>
       {/if}
     </div>
@@ -707,6 +792,20 @@
   .add-preview__skipped {
     display: grid;
     gap: var(--space-1);
+  }
+  .add-preview__torrent-errors {
+    display: grid;
+    gap: var(--space-1);
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-danger);
+  }
+  .add-preview__torrent-errors li {
+    display: flex;
+    gap: var(--space-2);
+  }
+  .add-preview__torrent-errors li :global(.icon) {
+    flex: none;
   }
   .add-preview__skipped-title {
     font-size: var(--text-sm);

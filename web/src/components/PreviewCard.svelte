@@ -30,6 +30,7 @@
     selection: LocationSelection | null;
     oneOffDir?: string | null;
     overriddenLocation?: boolean;
+    selectedFiles: number[] | null;
     starting?: boolean;
     retrying?: boolean;
     startError?: StartFailure | null;
@@ -54,6 +55,7 @@
     selection,
     oneOffDir = null,
     overriddenLocation = false,
+    selectedFiles,
     starting = false,
     retrying = false,
     startError = null,
@@ -84,7 +86,6 @@
   let renameValue = $state('');
   let chipsOpen = $state(false);
   let cardEl: HTMLElement | undefined = $state();
-  let selectedIndices = $state<number[] | null>(null);
   let filter = $state('');
   let lastClickedIndex: number | null = null;
 
@@ -128,9 +129,9 @@
       selectableFiles.length > 0,
   );
   const selectedSet = $derived.by(() => {
-    if (selectedIndices === null) return new Set(allIndexes);
     const valid = new Set(allIndexes);
-    return new Set(selectedIndices.filter((index) => valid.has(index)));
+    if (selectedFiles === null) return valid;
+    return new Set(selectedFiles.filter((index) => valid.has(index)));
   });
   const selectedCount = $derived(selectedSet.size);
   const selectedSize = $derived(
@@ -223,7 +224,6 @@
   }
 
   function notifySelection(next: number[] | null): void {
-    selectedIndices = next;
     onSelectionChange?.(next);
   }
 
@@ -250,14 +250,14 @@
       }
     };
     if (shiftKey && lastClickedIndex !== null) {
-      const fromPos = selectableFiles.findIndex((file) => file.index === lastClickedIndex);
-      const toPos = selectableFiles.findIndex((file) => file.index === index);
+      const fromPos = filteredFiles.findIndex((file) => file.index === lastClickedIndex);
+      const toPos = filteredFiles.findIndex((file) => file.index === index);
       if (fromPos >= 0 && toPos >= 0) {
         const wanted = !current.includes(index);
         const start = Math.min(fromPos, toPos);
         const end = Math.max(fromPos, toPos);
         for (let pos = start; pos <= end; pos += 1) {
-          const file = selectableFiles[pos];
+          const file = filteredFiles[pos];
           if (!file) continue;
           toggle(file.index, wanted);
         }
@@ -274,7 +274,7 @@
 
   function selectionForStart(): number[] | null {
     if (!filePickerActive) return null;
-    if (selectedIndices === null) return null;
+    if (selectedFiles === null) return null;
     if (selectedCount === 0) return [];
     if (selectedCount === allIndexes.length) return null;
     return allIndexes.filter((index) => selectedSet.has(index)).sort((a, b) => a - b);
@@ -300,7 +300,9 @@
       chipsOpen = true;
       await tick();
     }
-    const target = cardEl?.querySelector<HTMLElement>('.location-chips [role="radio"]');
+    const target = cardEl?.querySelector<HTMLElement>(
+      '.location-chips [role="radio"][tabindex="0"]',
+    );
     if (!target) return;
     target.focus();
     if (typeof target.scrollIntoView === 'function') {
@@ -541,10 +543,7 @@
                     type="checkbox"
                     checked={selectedSet.has(file.index)}
                     disabled={starting}
-                    onclick={(event) => {
-                      event.preventDefault();
-                      handleFileToggle(file.index, event.shiftKey);
-                    }}
+                    onclick={(event) => handleFileToggle(file.index, event.shiftKey)}
                   />
                   <span class="preview-files__name">{file.path}</span>
                   <span class="preview-files__size">{formatBytes(file.total_bytes)}</span>
@@ -728,6 +727,7 @@
     gap: var(--space-2);
     padding: var(--space-2) 0;
     cursor: pointer;
+    user-select: none;
   }
   .preview-files__checkbox {
     appearance: none;
@@ -758,6 +758,13 @@
   }
   .preview-files__checkbox:checked::before {
     opacity: 1;
+  }
+  @media (pointer: coarse) {
+    .preview-files__checkbox {
+      width: 1.25rem;
+      height: 1.25rem;
+      margin-top: 0;
+    }
   }
   .preview-files__label .preview-files__name {
     flex: 1;

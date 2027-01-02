@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { ApiError, createTorrentProbe } from '../lib/api/client';
+  import { ApiError, createTorrentProbe, deleteProbe } from '../lib/api/client';
   import type { Probe, RejectedLink } from '../lib/api/types';
   import { readClipboardRaw } from '../lib/clipboard';
   import { parseLinkBatch } from '../lib/links';
@@ -27,7 +27,12 @@
     onClearBadge?: () => void;
     onPasteClick?: () => Promise<void> | void;
     onSubmit?: () => void;
-    onTorrentProbes?: (probes: Probe[]) => void;
+    onTorrentProbes?: (probes: Probe[], errors: string[], sessionToken: number) => void;
+    getSessionToken?: () => number;
+    onUploadingChange?: (uploading: boolean, sessionToken: number) => void;
+    discardProbes?: (probes: Probe[]) => Promise<void> | void;
+    externalDropFiles?: File[] | null;
+    onExternalDropHandled?: () => void;
   }
 
   let {
@@ -42,6 +47,11 @@
     onPasteClick,
     onSubmit,
     onTorrentProbes,
+    getSessionToken,
+    onUploadingChange,
+    discardProbes,
+    externalDropFiles = null,
+    onExternalDropHandled,
   }: Props = $props();
 
   const instanceId = ++linkInputId;
@@ -199,24 +209,50 @@
     return btoa(binary);
   }
 
+  function isSessionChanged(token: number): boolean {
+    return getSessionToken !== undefined && getSessionToken() !== token;
+  }
+
+  async function discardCreatedProbes(probes: Probe[]): Promise<void> {
+    for (const probe of probes) probesStore.remove(probe.id);
+    if (discardProbes) {
+      await discardProbes(probes);
+      return;
+    }
+    await Promise.all(
+      probes.map(async (probe) => {
+        try {
+          await deleteProbe(probe.id);
+        } catch {
+          // Ignoring cleanup errors is fine; the probe expires on its own.
+        }
+      }),
+    );
+  }
+
   async function processTorrentFiles(files: File[]): Promise<void> {
     if (disabled || uploading || files.length === 0) return;
+    const sessionToken = getSessionToken?.() ?? 0;
     uploading = true;
     torrentErrors = [];
+    onUploadingChange?.(true, sessionToken);
     const probes: Probe[] = [];
     const errors: string[] = [];
     try {
       for (const file of files) {
+        if (isSessionChanged(sessionToken)) break;
         if (file.size > MAX_TORRENT_BYTES) {
           errors.push(t('add.torrentTooLarge', { name: file.name }));
           continue;
         }
         try {
           const torrent_base64 = await readFileBase64(file);
+          if (isSessionChanged(sessionToken)) break;
           const probe = await createTorrentProbe({ filename: file.name, torrent_base64 });
-          probesStore.upsert(probe);
           probes.push(probe);
+          if (isSessionChanged(sessionToken)) break;
         } catch (error) {
+          if (isSessionChanged(sessionToken)) break;
           if (error instanceof ApiError && error.code === 'bad_torrent') {
             errors.push(t('add.torrentInvalid', { name: file.name }));
           } else if (error instanceof ApiError && error.code === 'body_too_large') {
@@ -228,9 +264,15 @@
       }
     } finally {
       uploading = false;
-      torrentErrors = errors;
+      onUploadingChange?.(false, sessionToken);
     }
-    if (probes.length > 0) onTorrentProbes?.(probes);
+    if (isSessionChanged(sessionToken)) {
+      if (probes.length > 0) await discardCreatedProbes(probes);
+      return;
+    }
+    for (const probe of probes) probesStore.upsert(probe);
+    torrentErrors = errors;
+    if (probes.length > 0) onTorrentProbes?.(probes, errors, sessionToken);
   }
 
   async function handleFileInput(
@@ -252,15 +294,17 @@
   }
 
   function handleDragEnter(event: DragEvent): void {
-    if (disabled || uploading || !hasDraggedFiles(event)) return;
+    if (!hasDraggedFiles(event)) return;
     event.preventDefault();
+    if (disabled || uploading) return;
     dragDepth += 1;
     dragActive = true;
   }
 
   function handleDragOver(event: DragEvent): void {
-    if (disabled || uploading || !hasDraggedFiles(event)) return;
+    if (!hasDraggedFiles(event)) return;
     event.preventDefault();
+    if (disabled || uploading) return;
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
     dragActive = true;
   }
@@ -280,6 +324,13 @@
     const files = Array.from(event.dataTransfer?.files ?? []);
     await processTorrentFiles(files);
   }
+
+  $effect(() => {
+    const dropped = externalDropFiles;
+    if (!dropped || dropped.length === 0) return;
+    onExternalDropHandled?.();
+    void processTorrentFiles(dropped);
+  });
 </script>
 
 <div

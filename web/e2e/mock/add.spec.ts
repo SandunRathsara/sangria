@@ -443,12 +443,27 @@ test.describe('add dialog with mock daemon', () => {
     await expect(card).toContainText(/3 of 3 selected/);
 
     await card.getByRole('button', { name: 'Select none' }).click();
+    for (let index = 0; index < 3; index += 1) {
+      await expect(checkboxes.nth(index)).not.toBeChecked();
+    }
     await expect(card).toContainText('Select at least one file to start.');
     await expect(card.getByRole('button', { name: 'Start download' })).toBeDisabled();
 
-    await card.getByRole('button', { name: 'Select all' }).click();
+    await checkboxes.nth(0).click();
+    await expect(checkboxes.nth(0)).toBeChecked();
+    await expect(checkboxes.nth(1)).not.toBeChecked();
+    await expect(checkboxes.nth(2)).not.toBeChecked();
+    await expect(card).toContainText(/1 of 3 selected/);
     await expect(card.getByRole('button', { name: 'Start download' })).toBeEnabled();
+
+    await card.getByRole('button', { name: 'Select all' }).click();
+    for (let index = 0; index < 3; index += 1) {
+      await expect(checkboxes.nth(index)).toBeChecked();
+    }
     await checkboxes.nth(1).click();
+    await expect(checkboxes.nth(0)).toBeChecked();
+    await expect(checkboxes.nth(1)).not.toBeChecked();
+    await expect(checkboxes.nth(2)).toBeChecked();
     await expect(card).toContainText(/2 of 3 selected/);
 
     const requestPromise = page.waitForRequest(
