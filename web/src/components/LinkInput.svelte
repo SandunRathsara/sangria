@@ -379,11 +379,13 @@
   ></textarea>
   <p class="field__hint" id={hintId}>{t('add.linkHint')}</p>
   <div class="link-input__drop" data-dragging={dragActive ? 'true' : undefined}>
+    <!-- Omit `accept`: iOS/iPadOS has no built-in UTI for .torrent, so
+         setting accept=".torrent,application/x-bittorrent" greys out .torrent
+         files in the Files picker. Size and bencode are validated on upload. -->
     <input
       bind:this={fileInputEl}
       hidden
       type="file"
-      accept=".torrent,application/x-bittorrent"
       multiple
       tabindex="-1"
       aria-hidden="true"

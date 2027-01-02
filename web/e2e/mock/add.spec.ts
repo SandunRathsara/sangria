@@ -423,7 +423,8 @@ test.describe('add dialog with mock daemon', () => {
     await expect(dialog.getByRole('button', { name: 'Choose .torrent files' })).toBeVisible();
     await expect(dialog).toContainText('Paste links or drop .torrent files here');
     const fileInput = dialog.locator('input[type="file"]');
-    await expect(fileInput).toHaveAttribute('accept', '.torrent,application/x-bittorrent');
+    // Omit `accept` so iOS/iPadOS Files does not grey out .torrent files.
+    await expect(fileInput).not.toHaveAttribute('accept', /.+/);
     await fileInput.setInputFiles({
       name: 'bundle.torrent',
       mimeType: 'application/x-bittorrent',

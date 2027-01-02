@@ -955,7 +955,8 @@ describe('AddDialog and LinkInput torrent upload', () => {
       props: { value: '', onValueChange: vi.fn(), onTorrentProbes },
     });
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
-    expect(input.accept).toBe('.torrent,application/x-bittorrent');
+    // iOS/iPadOS greys out .torrent files in Files when an `accept` filter is set.
+    expect(input.hasAttribute('accept')).toBe(false);
     expect(input.multiple).toBe(true);
     expect(screen.getByRole('button', { name: t('add.uploadTorrent') })).toBeTruthy();
     expect(container.textContent).toContain(t('add.dropHint'));
