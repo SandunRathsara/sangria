@@ -20,6 +20,30 @@ function compareDownloads(a: Download, b: Download): number {
   return b.id - a.id;
 }
 
+function copyDownload(dl: Download, previous: Download | null = null): Download {
+  const copy: Download = { ...dl };
+  if (copy.queue_position === undefined) {
+    copy.queue_position =
+      copy.status === 'queued' && previous?.status === 'queued'
+        ? (previous.queue_position ?? null)
+        : null;
+  }
+  if (copy.status !== 'queued') {
+    copy.queue_position = null;
+  }
+  if (copy.stalled === undefined) {
+    copy.stalled = previous?.stalled ?? false;
+  }
+  if (copy.stalled) {
+    if (copy.stalled_since_ms === undefined) {
+      copy.stalled_since_ms = previous?.stalled_since_ms ?? null;
+    }
+  } else {
+    copy.stalled_since_ms = null;
+  }
+  return copy;
+}
+
 export class DownloadsStore {
   items = $state<Download[]>([]);
   hasLoaded = $state(false);
@@ -30,7 +54,7 @@ export class DownloadsStore {
   replaceAll(list: Download[]): void {
     const highWater: Record<number, number> = {};
     const copies = list.map((item) => {
-      const copy = { ...item };
+      const copy = copyDownload(item);
       if (copy.status === 'downloading' && copy.total_bytes !== null && copy.total_bytes > 0) {
         const pct = Math.min(100, Math.max(0, (copy.completed_bytes * 100) / copy.total_bytes));
         highWater[copy.id] = pct;
@@ -49,7 +73,7 @@ export class DownloadsStore {
     const index = this.items.findIndex((item) => item.id === dl.id);
     const previous = index >= 0 ? this.items[index] : null;
     const previousStatus = previous ? previous.status : null;
-    const next: Download = { ...dl };
+    const next: Download = copyDownload(dl, previous);
     const highWater = { ...this.highWaterPercent };
 
     if (next.status === 'downloading' && next.total_bytes !== null && next.total_bytes > 0) {
@@ -95,7 +119,7 @@ export class DownloadsStore {
     for (const item of list) {
       if (existingIds.includes(item.id)) continue;
       existingIds.push(item.id);
-      nextItems.push({ ...item });
+      nextItems.push(copyDownload(item));
     }
     nextItems.sort(compareDownloads);
     this.items = nextItems;

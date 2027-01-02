@@ -4,14 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
   api,
+  createTorrentProbe,
   deleteDownload,
   deleteProbe,
   getState,
   listDownloadHistory,
   listFs,
   pauseDownload,
+  reorderQueue,
   startDownload,
   updateLocation,
+  updateSettings,
 } from '../src/lib/api/client';
 import {
   EventsClient,
@@ -420,6 +423,120 @@ describe('api_client_sends_json_headers_and_parses_errors', () => {
     expect(apiError.apiMessage).toBe('The folder /mnt/media is not writable.');
     expect(apiError.message).toBe('The folder /mnt/media is not writable.');
   });
+
+  it('covers torrent probes, queue reordering, settings and start options', async () => {
+    const fetchMock = vi.fn(async () =>
+      makeResponse(200, {
+        id: 9,
+        status: 'ready',
+        kind: 'torrent',
+        source: 'ubuntu.torrent',
+        host: null,
+        name: 'ubuntu',
+        total_bytes: 1024,
+        file_count: 2,
+        files: [
+          { index: 1, path: 'ubuntu/one.bin', total_bytes: 512 },
+          { index: 2, path: 'ubuntu/two.bin', total_bytes: 512 },
+        ],
+        peers: null,
+        started_at_ms: 1000,
+        error: null,
+        duplicate_of: null,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const torrentRequest = { filename: 'ubuntu.torrent', torrent_base64: 'ZA==' };
+    const probe = await createTorrentProbe(torrentRequest);
+    expect(probe.kind).toBe('torrent');
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/probes/torrent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(torrentRequest),
+    });
+    expect(typeof api.createTorrentProbe).toBe('function');
+
+    fetchMock.mockResolvedValueOnce(
+      makeResponse(200, makeDownload({ id: 40, status: 'queued', queue_position: 0 })),
+    );
+    const queued = await reorderQueue(40, 'top');
+    expect(queued.queue_position).toBe(0);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/downloads/40/queue', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'top' }),
+    });
+    expect(typeof api.reorderQueue).toBe('function');
+
+    fetchMock.mockResolvedValueOnce(
+      makeResponse(
+        200,
+        makeServer({
+          max_overall_download_limit_bps: 2097152,
+          default_download_limit_bps: 0,
+        }),
+      ),
+    );
+    const updated = await updateSettings({ max_overall_download_limit_bps: 2097152 });
+    expect(updated.max_overall_download_limit_bps).toBe(2097152);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ max_overall_download_limit_bps: 2097152 }),
+    });
+    expect(typeof api.updateSettings).toBe('function');
+
+    fetchMock.mockResolvedValueOnce(makeResponse(201, makeDownload({ id: 50 })));
+    await startDownload({
+      probe_id: 7,
+      location_id: 1,
+      dir: null,
+      name: null,
+      select_files: [1, 3],
+      ignore_space_check: true,
+    });
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/downloads', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        probe_id: 7,
+        location_id: 1,
+        dir: null,
+        name: null,
+        select_files: [1, 3],
+        ignore_space_check: true,
+      }),
+    });
+  });
+
+  it('preserves insufficient_space detail bytes on ApiError', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        makeResponse(422, {
+          error: {
+            code: 'insufficient_space',
+            message: 'Not enough free disk space in the target folder.',
+            needed_bytes: 5368709120,
+            available_bytes: 1073741824,
+          },
+        }),
+      ),
+    );
+    let caught: unknown;
+    try {
+      await startDownload({ probe_id: 7, location_id: 1, dir: null, name: null });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ApiError);
+    const apiError = caught as ApiError;
+    expect(apiError.status).toBe(422);
+    expect(apiError.code).toBe('insufficient_space');
+    expect(apiError.needed_bytes).toBe(5368709120);
+    expect(apiError.available_bytes).toBe(1073741824);
+  });
 });
 
 describe('downloads_store_ordering_upsert_and_monotonic_progress', () => {
@@ -491,6 +608,133 @@ describe('downloads_store_ordering_upsert_and_monotonic_progress', () => {
     );
     expect(prevComplete).toBe('downloading');
     expect(store.justCompletedIds).toContain(10);
+  });
+
+  it('preserves queue_position, stalled and stalled_since_ms', () => {
+    const store = new DownloadsStore();
+    store.replaceAll([
+      makeDownload({ id: 1, status: 'queued', queue_position: 0 }),
+      makeDownload({ id: 2, status: 'queued', queue_position: 1 }),
+      makeDownload({
+        id: 3,
+        status: 'downloading',
+        stalled: true,
+        stalled_since_ms: 1234,
+      }),
+    ]);
+    expect(store.items.find((dl) => dl.id === 1)?.queue_position).toBe(0);
+    expect(store.items.find((dl) => dl.id === 2)?.queue_position).toBe(1);
+    expect(store.items.find((dl) => dl.id === 3)?.stalled).toBe(true);
+    expect(store.items.find((dl) => dl.id === 3)?.stalled_since_ms).toBe(1234);
+
+    store.upsert(makeDownload({ id: 2, status: 'queued', queue_position: 0 }));
+    expect(store.items.find((dl) => dl.id === 2)?.queue_position).toBe(0);
+
+    store.upsert({ ...makeDownload({ id: 3, status: 'downloading' }), stalled: false });
+    expect(store.items.find((dl) => dl.id === 3)?.stalled).toBe(false);
+    expect(store.items.find((dl) => dl.id === 3)?.stalled_since_ms).toBeNull();
+
+    store.upsert(
+      makeDownload({
+        id: 3,
+        status: 'downloading',
+        stalled: true,
+        stalled_since_ms: 1500,
+      }),
+    );
+    expect(store.items.find((dl) => dl.id === 3)?.stalled).toBe(true);
+    expect(store.items.find((dl) => dl.id === 3)?.stalled_since_ms).toBe(1500);
+
+    store.upsert(makeDownload({ id: 1, status: 'paused' }));
+    expect(store.items.find((dl) => dl.id === 1)?.queue_position).toBeNull();
+  });
+});
+
+describe('server_and_probe_store_v040_fields', () => {
+  it('exposes speed limit fields defaulting to zero', () => {
+    const store = new ServerStore();
+    expect(store.max_overall_download_limit_bps).toBe(0);
+    expect(store.default_download_limit_bps).toBe(0);
+
+    store.replace(makeServer());
+    expect(store.info?.max_overall_download_limit_bps).toBe(0);
+    expect(store.info?.default_download_limit_bps).toBe(0);
+    expect(store.max_overall_download_limit_bps).toBe(0);
+    expect(store.default_download_limit_bps).toBe(0);
+
+    store.replace(
+      makeServer({
+        max_overall_download_limit_bps: 2097152,
+        default_download_limit_bps: 524288,
+      }),
+    );
+    expect(store.max_overall_download_limit_bps).toBe(2097152);
+    expect(store.default_download_limit_bps).toBe(524288);
+    expect(store.maxOverallDownloadLimitBps).toBe(2097152);
+    expect(store.defaultDownloadLimitBps).toBe(524288);
+
+    store.replace(
+      makeServer({
+        max_overall_download_limit_bps: 0,
+        default_download_limit_bps: 0,
+      }),
+    );
+    expect(store.max_overall_download_limit_bps).toBe(0);
+
+    store.reset();
+    expect(store.info).toBeNull();
+    expect(store.max_overall_download_limit_bps).toBe(0);
+    expect(store.default_download_limit_bps).toBe(0);
+  });
+
+  it('upserts a single probe response in place or appends when new', () => {
+    const store = new ProbesStore();
+    const probing: Probe = {
+      id: 3,
+      status: 'probing',
+      kind: 'magnet',
+      source: 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567',
+      host: null,
+      name: 'Album',
+      total_bytes: null,
+      file_count: 0,
+      files: [],
+      peers: 0,
+      started_at_ms: 1000,
+      error: null,
+      duplicate_of: null,
+    };
+    store.replaceAll([probing]);
+    const torrent: Probe = {
+      id: 9,
+      status: 'ready',
+      kind: 'torrent',
+      source: 'ubuntu.torrent',
+      host: null,
+      name: 'ubuntu',
+      total_bytes: 1024,
+      file_count: 2,
+      files: [
+        { index: 1, path: 'ubuntu/one.bin', total_bytes: 512 },
+        { index: 2, path: 'ubuntu/two.bin', total_bytes: 512 },
+      ],
+      peers: null,
+      started_at_ms: 2000,
+      error: null,
+      duplicate_of: null,
+    };
+    store.upsert(torrent);
+    expect(store.items.map((probe) => probe.id)).toEqual([3, 9]);
+    expect(store.get(9)?.kind).toBe('torrent');
+    expect(store.get(9)?.files).toHaveLength(2);
+
+    const updated: Probe = { ...torrent, status: 'failed', error: null };
+    store.upsert(updated);
+    expect(store.items.map((probe) => probe.id)).toEqual([3, 9]);
+    expect(store.get(9)?.status).toBe('failed');
+
+    store.remove(3);
+    expect(store.items.map((probe) => probe.id)).toEqual([9]);
   });
 });
 
