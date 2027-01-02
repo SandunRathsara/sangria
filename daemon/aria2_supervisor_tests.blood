@@ -303,6 +303,7 @@ priv fn expected_aria2_conf(
     out.push("rpc-listen-port=$port\n")
     out.push("rpc-secret=$secret\n")
     out.push("rpc-allow-origin-all=false\n")
+    out.push("rpc-max-request-size=8M\n")
     out.push("dir=/downloads\n")
     out.push("save-session=/data/aria2.session\n")
     out.push("save-session-interval=30\n")
@@ -311,12 +312,16 @@ priv fn expected_aria2_conf(
     }
     out.push("max-concurrent-downloads=$max_concurrent\n")
     out.push("max-connection-per-server=$connections\n")
+    out.push("max-overall-download-limit=0\n")
     out.push("split=$connections\n")
     out.push("min-split-size=8M\n")
     out.push("auto-file-renaming=true\n")
     out.push("allow-overwrite=false\n")
     out.push("file-allocation=none\n")
     out.push("follow-metalink=false\n")
+    out.push("bt-save-metadata=true\n")
+    out.push("rpc-save-upload-metadata=true\n")
+    out.push("bt-remove-unselected-file=false\n")
     out.push("seed-time=$seed_minutes\n")
     out.push("enable-dht=true\n")
     out.push("dht-file-path=/data/dht.dat\n")
@@ -416,6 +421,59 @@ test "extra_options_render_before_sangria_managed_directives" {
     assert extra_pos < dir_pos
     assert secret_pos > 0u64
     assert dir_pos > 0u64
+}
+
+test "renders_v040_managed_directives_after_extra_options" {
+    let cfg: Config = test_config()
+    cfg.aria2_max_overall_download_limit_bps = 1_048_576u64
+    cfg.aria2_extra_options = [
+        "max-tries=5",
+        "max-overall-download-limit=999",
+        "bt-save-metadata=false",
+        "rpc-save-upload-metadata=false",
+        "bt-remove-unselected-file=true",
+        "rpc-max-request-size=1M",
+    ]
+    let secret: str = "v040-secret"
+    let out: str = render_aria2_config(cfg, "/downloads", secret, false)
+    assert has_line(out, "max-overall-download-limit=1048576")
+    assert has_line(out, "bt-save-metadata=true")
+    assert has_line(out, "rpc-save-upload-metadata=true")
+    assert has_line(out, "bt-remove-unselected-file=false")
+    assert has_line(out, "rpc-max-request-size=8M")
+    assert out.contains("rpc-max-request-size=1M\n")
+    let extra_pos: u64 = match try out.find("max-tries=5") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    let limit_pos: u64 = match try out.find("max-overall-download-limit=1048576") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    let bt_pos: u64 = match try out.find("bt-save-metadata=true") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    let unselected_pos: u64 = match try out.find("bt-remove-unselected-file=false") {
+        .Ok(i) => i,
+        .Err(_) => 0u64,
+    }
+    assert extra_pos < limit_pos
+    assert limit_pos < bt_pos
+    assert bt_pos < unselected_pos
+    assert out.contains("max-overall-download-limit=999\n")
+    assert out.contains("bt-save-metadata=false\n")
+    assert out.contains("rpc-save-upload-metadata=false\n")
+    assert out.contains("bt-remove-unselected-file=true\n")
+
+    let overridden: str = render_aria2_config_with_limit(
+        cfg,
+        "/downloads",
+        secret,
+        false,
+        .Some(2048u64),
+    )
+    assert has_line(overridden, "max-overall-download-limit=2048")
 }
 
 test "stderr_warning_helpers_extract_unknown_options_and_sanitize" {

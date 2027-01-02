@@ -55,6 +55,18 @@ priv fn last_request_text() -> str needs { http.ClientStubCtrl } {
     }
 }
 
+priv fn request_text_at(index: u64) -> str needs { http.ClientStubCtrl } {
+    let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
+    let req: http.ClientRequest = match requests.get_cloned(index) {
+        .Some(r) => r,
+        .None => return "",
+    }
+    match req.body {
+        http.ClientBody.Json { data } => data,
+        _ => "",
+    }
+}
+
 priv fn last_request_header(name: str) -> Option<str> needs { http.ClientStubCtrl } {
     let requests: Vec<http.ClientRequest> = http.ClientStubCtrl.requests()
     if requests.is_empty() {
@@ -1047,6 +1059,387 @@ test "rpc_error_and_malformed_numbers_never_trap_and_never_leak_secret" {
                 },
                 .None => assert false,
             }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+
+test "rpc_add_torrent_request_params_and_gid_parsing" {
+    let secret: str = "add-torrent-secret-123"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"gid-torrent-1\"}",
+            )
+            let gid: str = Aria2.add_torrent(
+                "dGVzdC10b3JyZW50",
+                [
+                    Aria2Option { key: "dir", value: "/downloads" },
+                    Aria2Option { key: "select-file", value: "1,3-5" },
+                ],
+            )?
+            assert gid == "gid-torrent-1"
+            let raw: str = last_request_text()
+            assert body_is_valid_json(raw)
+            assert raw.contains("\"method\":\"aria2.addTorrent\"")
+            assert raw.contains(
+                "[\"token:$secret\",\"dGVzdC10b3JyZW50\",[],{\"dir\":\"/downloads\",\"select-file\":\"1,3-5\"}]",
+            )
+
+            http.ClientStubCtrl.clear_routes()
+            let bad_torrent: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            bad_torrent.push(
+                "\"message\":\"Bencode decoding failed for token:$secret\"}}",
+            )
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, bad_torrent)
+            let bad_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("not-a-torrent", [])?
+            }
+            match bad_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 422u16
+                    assert err.code == "bad_torrent"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let missing_info: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            missing_info.push(
+                "\"message\":\"Missing info in torrent metainfo.\"}}",
+            )
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, missing_info)
+            let missing_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match missing_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 422u16
+                    assert err.code == "bad_torrent"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            let bad_metainfo_msgs: Vec<str> = [
+                "Too few/many piece hash.",
+                "Detected directory traversal directive in ../x",
+                "Path is empty.",
+                "length does not allow negative integer -4",
+            ]
+            for msg in bad_metainfo_msgs {
+                http.ClientStubCtrl.clear_routes()
+                let err_body: str =
+                    "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+                err_body.push("\"message\":\"$msg\"}}")
+                http.ClientStubCtrl.on_post("/jsonrpc", 400u16, err_body)
+                let meta_outcome: Result<str, SangriaError> = try {
+                    Aria2.add_torrent("dGVzdA==", [])?
+                }
+                match meta_outcome {
+                    .Ok(_) => assert false,
+                    .Err(err) => {
+                        assert err.status == 422u16
+                        assert err.code == "bad_torrent"
+                        assert !err.message.contains(secret)
+                    },
+                }
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let bad_option: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            bad_option.push(
+                "\"message\":\"Unknown option token:$secret\"}}",
+            )
+            http.ClientStubCtrl.on_post("/jsonrpc", 400u16, bad_option)
+            let option_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match option_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                400u16,
+                "plain error token:$secret",
+            )
+            let malformed_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match malformed_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                    assert !err.message.contains("plain error")
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let rpc_err: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            rpc_err.push("\"message\":\"Unauthorized token:$secret\"}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, rpc_err)
+            let err_outcome: Result<str, SangriaError> = try {
+                Aria2.add_torrent("dGVzdA==", [])?
+            }
+            match err_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_get_global_option_decodes_object" {
+    let secret: str = "global-get-secret-456"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"dir\":\"/downloads\",\"max-overall-download-limit\":\"0\",\"split\":\"8\"}}",
+            )
+            let options: Vec<Aria2Option> = Aria2.get_global_option()?
+            assert options.len() == 3u64
+            let dir_count: u64 = 0u64
+            let limit_count: u64 = 0u64
+            let split_count: u64 = 0u64
+            for opt in options {
+                if opt.key == "dir" && opt.value == "/downloads" {
+                    dir_count = dir_count + 1u64
+                } else if opt.key == "max-overall-download-limit" && opt.value == "0" {
+                    limit_count = limit_count + 1u64
+                } else if opt.key == "split" && opt.value == "8" {
+                    split_count = split_count + 1u64
+                }
+            }
+            assert dir_count == 1u64
+            assert limit_count == 1u64
+            assert split_count == 1u64
+            let raw: str = last_request_text()
+            assert body_is_valid_json(raw)
+            assert raw.contains("\"method\":\"aria2.getGlobalOption\"")
+            assert raw.contains("\"params\":[\"token:$secret\"]")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"dir\":5}}",
+            )
+            let bad_outcome: Result<Vec<Aria2Option>, SangriaError> = try {
+                Aria2.get_global_option()?
+            }
+            match bad_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                },
+            }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_change_global_option_verifies_success_and_rejects_silent_ignore" {
+    let secret: str = "global-change-secret-789"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+
+    let ok_replies: Vec<str> = [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"max-overall-download-limit\":\"1048576\",\"dir\":\"/downloads\"}}",
+    ]
+    let ok_queue = std.sync.Shared.new_mutex<Vec<str>>(ok_replies)
+    defer ok_queue.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), T30SequenceClient(ok_queue) } {
+        provide { http.Call.FromClient, Aria2.Rpc(19999u16, secret_box) } {
+            Aria2.change_global_option([
+                Aria2Option { key: "max-overall-download-limit", value: "1M" },
+                Aria2Option { key: "dir", value: "/downloads" },
+            ])?
+            assert http.ClientStubCtrl.request_count() == 2u64
+            let first: str = request_text_at(0u64)
+            assert body_is_valid_json(first)
+            assert first.contains("\"method\":\"aria2.changeGlobalOption\"")
+            assert first.contains(
+                "[\"token:$secret\",{\"max-overall-download-limit\":\"1M\",\"dir\":\"/downloads\"}]",
+            )
+            let second: str = request_text_at(1u64)
+            assert second.contains("\"method\":\"aria2.getGlobalOption\"")
+        }
+    }
+
+    let stale_replies: Vec<str> = Vec.new<str>()
+    stale_replies.push(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"OK\"}",
+    )
+    for _ in 0u64..6u64 {
+        stale_replies.push(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"max-overall-download-limit\":\"0\"}}",
+        )
+    }
+    let stale_queue = std.sync.Shared.new_mutex<Vec<str>>(stale_replies)
+    defer stale_queue.release_mutex()
+    let stub_cfg2: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg2), T30SequenceClient(stale_queue) } {
+        provide { http.Call.FromClient, Aria2.Rpc(19999u16, secret_box) } {
+            let outcome: Result<(), SangriaError> = try {
+                Aria2.change_global_option([
+                    Aria2Option { key: "max-overall-download-limit", value: "1000" },
+                ])?
+            }
+            match outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert err.message.contains("did not apply option 'max-overall-download-limit'")
+                    assert !err.message.contains(secret)
+                },
+            }
+            assert http.ClientStubCtrl.request_count() == 7u64
+        }
+    }
+}
+
+test "rpc_change_position_encodes_integer_param_and_parses_u64_result" {
+    let secret: str = "position-secret-321"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":3}",
+            )
+            let position: u64 = Aria2.change_position("gid-1", -2i64, "POS_CUR")?
+            assert position == 3u64
+            let raw: str = last_request_text()
+            assert body_is_valid_json(raw)
+            assert raw.contains("\"method\":\"aria2.changePosition\"")
+            assert raw.contains(
+                "\"params\":[\"token:$secret\",\"gid-1\",-2,\"POS_CUR\"]",
+            )
+            assert !raw.contains("\"-2\"")
+
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on_post(
+                "/jsonrpc",
+                200u16,
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0\"}",
+            )
+            let str_outcome: Result<u64, SangriaError> = try {
+                Aria2.change_position("gid-1", 0i64, "POS_SET")?
+            }
+            match str_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                },
+            }
+
+            http.ClientStubCtrl.clear_routes()
+            let rpc_err: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":1,"
+            rpc_err.push("\"message\":\"GID not waiting token:$secret\"}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, rpc_err)
+            let err_outcome: Result<u64, SangriaError> = try {
+                Aria2.change_position("gid-2", 1i64, "POS_END")?
+            }
+            match err_outcome {
+                .Ok(_) => assert false,
+                .Err(err) => {
+                    assert err.status == 503u16
+                    assert err.code == "engine_unavailable"
+                    assert !err.message.contains(secret)
+                },
+            }
+            assert http.ClientStubCtrl.open_body_count() == 0u64
+        }
+    }
+}
+
+test "rpc_decodes_selected_files_and_info_hash" {
+    let secret: str = "decode-secret-654"
+    let secret_box: std.sync.Shared<std.sync.Mutex<str>> =
+        std.sync.Shared.new_mutex<str>(secret.clone())
+    defer secret_box.release_mutex()
+    let stub_cfg: http.ClientStubConfig = http.ClientStubConfig.empty()
+    provide { std.sys.Clock.Fixed, http.Client.Stub(move stub_cfg), http.Call.FromClient } {
+        provide { Aria2.Rpc(19999u16, secret_box) } {
+            http.ClientStubCtrl.clear_routes()
+            let reply: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+            reply.push("\"gid\":\"g1\",\"status\":\"active\",")
+            reply.push("\"infoHash\":\"0123456789abcdef\",")
+            reply.push("\"files\":[")
+            reply.push("{\"index\":\"1\",\"path\":\"/d/a.bin\",")
+            reply.push("\"length\":\"100\",\"completedLength\":\"0\",")
+            reply.push("\"selected\":\"false\"},")
+            reply.push("{\"index\":\"2\",\"path\":\"/d/b.bin\",")
+            reply.push("\"length\":\"200\",\"completedLength\":\"0\",")
+            reply.push("\"selected\":\"true\"},")
+            reply.push("{\"index\":\"3\",\"path\":\"/d/c.bin\",")
+            reply.push("\"length\":\"300\",\"completedLength\":\"0\"}]}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, reply)
+            let job: Aria2Job = Aria2.tell_status("g1")?
+            assert job.info_hash == .Some("0123456789abcdef")
+            assert job.files.len() == 3u64
+            assert job.files.get(0u64)?.selected == false
+            assert job.files.get(1u64)?.selected == true
+            assert job.files.get(2u64)?.selected == true
+            let raw: str = last_request_text()
+            assert raw.contains("\"infoHash\"")
+
+            http.ClientStubCtrl.clear_routes()
+            let reply2: str =
+                "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{"
+            reply2.push("\"gid\":\"g2\",\"status\":\"active\",")
+            reply2.push("\"infoHash\":\"\",")
+            reply2.push("\"files\":[]}}")
+            http.ClientStubCtrl.on_post("/jsonrpc", 200u16, reply2)
+            let job2: Aria2Job = Aria2.tell_status("g2")?
+            assert job2.info_hash.is_none()
             assert http.ClientStubCtrl.open_body_count() == 0u64
         }
     }

@@ -16,6 +16,13 @@ pub struct FakeAria2State {
     pub ignored_change_options: Vec<str>,
     pub session_saved_count: u64,
     pub shutdown_count: u64,
+    pub global_options: Vec<Aria2Option>,
+    pub ignored_global_options: Vec<str>,
+    pub last_global_change_options: Vec<Aria2Option>,
+    pub last_torrent_b64: str,
+    pub torrent_fixture_name: str,
+    pub torrent_fixture_files: Vec<Aria2FileEntry>,
+    pub torrent_fixture_info_hash: Option<str>,
 }
 
 pub fn fake_aria2_new() -> std.sync.Shared<std.sync.Mutex<FakeAria2State>> {
@@ -30,6 +37,13 @@ pub fn fake_aria2_new() -> std.sync.Shared<std.sync.Mutex<FakeAria2State>> {
         ignored_change_options: Vec.new<str>(),
         session_saved_count: 0u64,
         shutdown_count: 0u64,
+        global_options: Vec.new<Aria2Option>(),
+        ignored_global_options: Vec.new<str>(),
+        last_global_change_options: Vec.new<Aria2Option>(),
+        last_torrent_b64: "",
+        torrent_fixture_name: "",
+        torrent_fixture_files: Vec.new<Aria2FileEntry>(),
+        torrent_fixture_info_hash: .None,
     })
 }
 
@@ -141,6 +155,86 @@ priv fn fake_find_job_index(jobs: Vec<Aria2Job>, gid: str) -> Option<u64> {
     .None
 }
 
+priv fn fake_is_waiting(status: str) -> bool {
+    status == "waiting" || status == "paused"
+}
+
+priv fn fake_parse_u64_token(raw: str) -> Option<u64> {
+    let trimmed: str = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let value: Option<u64> = try {
+        .Some(std.num.parse_u64(trimmed)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    value
+}
+
+priv fn fake_apply_select_file(
+    mut files: Vec<Aria2FileEntry>,
+    spec: str,
+) {
+    let count: u64 = files.len()
+    for entry in mut files {
+        entry.selected = false
+    }
+    let selected: Vec<u64> = Vec.new<u64>()
+    for token in std.text.split(spec, ",") {
+        let trimmed: str = token.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let parts: Vec<str> = std.text.split(trimmed, "-")
+        let part_count: u64 = parts.len()
+        if part_count == 1u64 {
+            match fake_parse_u64_token(trimmed) {
+                .Some(n) => {
+                    if n >= 1u64 && n <= count {
+                        selected.push(n)
+                    }
+                },
+                .None => (),
+            }
+        } else if part_count == 2u64 {
+            let low_opt: Option<u64> = match parts.get_view(0u64) {
+                .Some(raw) => fake_parse_u64_token(raw),
+                .None => .None,
+            }
+            let high_opt: Option<u64> = match parts.get_view(1u64) {
+                .Some(raw) => fake_parse_u64_token(raw),
+                .None => .None,
+            }
+            match (low_opt, high_opt) {
+                (.Some(low), .Some(high)) => {
+                    if low <= high {
+                        let lo: u64 = if low < 1u64 { 1u64 } else { low }
+                        let hi: u64 = if high > count { count } else { high }
+                        if lo <= hi {
+                            let n: u64 = lo
+                            while n <= hi {
+                                selected.push(n)
+                                n = std.u64.saturating_add(n, 1u64)
+                            }
+                        }
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    let position: u64 = 0u64
+    for entry in mut files {
+        let index_1: u64 = std.u64.saturating_add(position, 1u64)
+        if selected.contains(index_1) {
+            entry.selected = true
+        }
+        position = std.u64.saturating_add(position, 1u64)
+    }
+}
+
 priv fn fake_add_locked(
     mut st: FakeAria2State,
     uris: Vec<str>,
@@ -200,6 +294,244 @@ priv fn fake_add_locked(
         following: .None,
     })
     .Ok(gid)
+}
+
+priv fn fake_add_torrent_locked(
+    mut st: FakeAria2State,
+    torrent_b64: str,
+    options: Vec<Aria2Option>,
+) -> Result<str, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("add_torrent")
+    st.last_torrent_b64 = torrent_b64.clone()
+    st.last_options = options.clone()
+    let dir: str = fake_option_value(options, "dir") ?? ""
+    let fixture_name: str = st.torrent_fixture_name.clone()
+    let name: str = if fixture_name.is_empty() {
+        "torrent"
+    } else {
+        fixture_name
+    }
+    let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+    if st.torrent_fixture_files.is_empty() {
+        let fname: str = if name.is_empty() {
+            "torrent.bin"
+        } else {
+            name.clone()
+        }
+        let path: str = if dir.is_empty() {
+            fname
+        } else {
+            std.path.join(dir, fname)
+        }
+        files.push(Aria2FileEntry {
+            index: 1u64,
+            path,
+            length: 0u64,
+            completed_length: 0u64,
+            selected: true,
+        })
+    } else {
+        for entry in st.torrent_fixture_files {
+            files.push(entry.clone())
+        }
+    }
+    match fake_option_value(options, "select-file") {
+        .Some(spec) => fake_apply_select_file(mut files, spec),
+        .None => {
+            for entry in mut files {
+                entry.selected = true
+            }
+        },
+    }
+    let total: u64 = fake_sum_file_lengths(files)
+    let pause_opt: Option<str> = fake_option_value(options, "pause")
+    let status: str = match pause_opt {
+        .Some(v) => {
+            if v == "true" {
+                "paused"
+            } else {
+                "active"
+            }
+        },
+        .None => "active",
+    }
+    let num: u64 = st.next_gid
+    st.next_gid = std.u64.saturating_add(num, 1u64)
+    let gid: str = "gid-$num"
+    let info_hash: Option<str> = st.torrent_fixture_info_hash.clone()
+    let bt_name: Option<str> = if name.is_empty() {
+        .None
+    } else {
+        .Some(name.clone())
+    }
+    st.jobs.push(Aria2Job {
+        gid: gid.clone(),
+        status,
+        total_length: total,
+        completed_length: 0u64,
+        download_speed: 0u64,
+        connections: 0u64,
+        num_seeders: .None,
+        error_code: .None,
+        error_message: "",
+        dir,
+        files,
+        is_bittorrent: true,
+        bt_name,
+        info_hash,
+        followed_by: Vec.new<str>(),
+        following: .None,
+    })
+    .Ok(gid)
+}
+
+priv fn fake_change_global_option_locked(
+    mut st: FakeAria2State,
+    options: Vec<Aria2Option>,
+) -> Result<(), SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("change_global_option")
+    st.last_global_change_options = options.clone()
+    let ignored: Option<str> = .None
+    for opt in options.clone() {
+        let key_lower: str = std.text.ascii_lower_str(opt.key)
+        for ig in st.ignored_global_options {
+            if std.text.ascii_lower_str(ig) == key_lower {
+                ignored = .Some(key_lower.clone())
+            }
+        }
+    }
+    if ignored is .Some(bad_key) {
+        return .Err(sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine did not apply option '$bad_key'.",
+        ))
+    }
+    for opt in options {
+        let key_lower: str = std.text.ascii_lower_str(opt.key)
+        let found: bool = false
+        for existing in mut st.global_options {
+            if std.text.ascii_lower_str(existing.key) == key_lower {
+                existing.value = opt.value.clone()
+                found = true
+            }
+        }
+        if !found {
+            st.global_options.push(opt.clone())
+        }
+    }
+    .Ok(())
+}
+
+priv fn fake_get_global_option_locked(
+    mut st: FakeAria2State,
+) -> Result<Vec<Aria2Option>, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("get_global_option")
+    .Ok(st.global_options.clone())
+}
+
+priv fn fake_change_position_locked(
+    mut st: FakeAria2State,
+    gid: str,
+    pos: i64,
+    how: str,
+) -> Result<u64, SangriaError> {
+    if st.unavailable {
+        return .Err(fake_unavailable_error())
+    }
+    st.calls.push("change_position")
+    let valid_how: bool = how == "POS_SET" || how == "POS_CUR" || how == "POS_END"
+    if !valid_how {
+        return .Err(sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine error 1: invalid position mode '$how'.",
+        ))
+    }
+    let waiting: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    let cur_opt: Option<u64> = .None
+    let exists: bool = false
+    for job in st.jobs {
+        if job.gid == gid {
+            exists = true
+        }
+        if fake_is_waiting(job.status) {
+            if job.gid == gid {
+                cur_opt = .Some(waiting.len())
+            }
+            waiting.push(job.clone())
+        }
+    }
+    if !exists {
+        return .Err(fake_not_found_error(gid))
+    }
+    let cur: u64 = match cur_opt {
+        .Some(v) => v,
+        .None => {
+            return .Err(sangria_error(
+                503u16,
+                "engine_unavailable",
+                "Download engine error 1: GID $gid is not in the waiting queue.",
+            ))
+        },
+    }
+    let count: u64 = waiting.len()
+    if count == 0u64 {
+        return .Err(fake_not_found_error(gid))
+    }
+    let count_i: i64 = count.to_i64()
+    let base: i64 = if how == "POS_SET" {
+        0i64
+    } else if how == "POS_CUR" {
+        cur.to_i64()
+    } else {
+        std.i64.saturating_sub(count_i, 1i64)
+    }
+    let raw_dest: i64 = std.i64.saturating_add(base, pos)
+    let dest_i: i64 = if raw_dest < 0i64 {
+        0i64
+    } else if raw_dest >= count_i {
+        std.i64.saturating_sub(count_i, 1i64)
+    } else {
+        raw_dest
+    }
+    let desired: u64 = dest_i.to_u64()
+    let taken_opt: Option<Aria2Job> = waiting.try_remove(cur)
+    let taken: Aria2Job = match taken_opt {
+        .Some(v) => v,
+        .None => return .Err(fake_not_found_error(gid)),
+    }
+    let inserted: Result<(), std.NotFound> = try waiting.insert(desired, taken)
+    match inserted {
+        .Ok(()) => (),
+        .Err(std.NotFound { .. }) => return .Err(fake_not_found_error(gid)),
+    }
+    let next_waiting: u64 = 0u64
+    let rebuilt: Vec<Aria2Job> = Vec.new<Aria2Job>()
+    for job in st.jobs {
+        if fake_is_waiting(job.status) {
+            match waiting.get_cloned(next_waiting) {
+                .Some(reordered) => {
+                    rebuilt.push(reordered)
+                    next_waiting = std.u64.saturating_add(next_waiting, 1u64)
+                },
+                .None => (),
+            }
+        } else {
+            rebuilt.push(job.clone())
+        }
+    }
+    st.jobs = rebuilt
+    .Ok(desired)
 }
 
 priv fn fake_tell_all_locked(
@@ -407,6 +739,8 @@ priv fn fake_change_option_locked(
         ))
     }
     let dir_opt: Option<str> = fake_option_value(options, "dir")
+    let select_opt: Option<str> =
+        fake_option_value(options, "select-file")
     let found: bool = false
     for job in mut st.jobs {
         if job.gid == gid {
@@ -418,6 +752,16 @@ priv fn fake_change_option_locked(
     }
     if !found {
         return .Err(fake_not_found_error(gid))
+    }
+    match select_opt {
+        .Some(spec) => {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    fake_apply_select_file(mut job.files, spec)
+                }
+            }
+        },
+        .None => (),
     }
     .Ok(())
 }
@@ -592,20 +936,51 @@ pub layer Aria2.Fake(
         res?
     }
 
-    fn add_torrent(_torrent_b64: str, _options: Vec<Aria2Option>) -> str fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "add_torrent not implemented yet.")
+    fn add_torrent(torrent_b64: str, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let res: Result<str, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<str, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<str, SangriaError> {
+                    fake_add_torrent_locked(mut st, torrent_b64, options)
+                },
+            )
+        res?
     }
 
-    fn change_global_option(_options: Vec<Aria2Option>) fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "change_global_option not implemented yet.")
+    fn change_global_option(options: Vec<Aria2Option>) fails { SangriaError } {
+        let res: Result<(), SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<(), SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<(), SangriaError> {
+                    fake_change_global_option_locked(mut st, options)
+                },
+            )
+        res?
     }
 
     fn get_global_option() -> Vec<Aria2Option> fails { SangriaError } {
-        Vec.new<Aria2Option>()
+        let res: Result<Vec<Aria2Option>, SangriaError> =
+            std.sync.Shared.with_mutex<
+                FakeAria2State,
+                Result<Vec<Aria2Option>, SangriaError>,
+            >(
+                state,
+                |mut st: FakeAria2State| -> Result<Vec<Aria2Option>, SangriaError> {
+                    fake_get_global_option_locked(mut st)
+                },
+            )
+        res?
     }
 
-    fn change_position(_gid: str, _pos: i64, _how: str) -> u64 fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "change_position not implemented yet.")
+    fn change_position(gid: str, pos: i64, how: str) -> u64 fails { SangriaError } {
+        let res: Result<u64, SangriaError> =
+            std.sync.Shared.with_mutex<FakeAria2State, Result<u64, SangriaError>>(
+                state,
+                |mut st: FakeAria2State| -> Result<u64, SangriaError> {
+                    fake_change_position_locked(mut st, gid, pos, how)
+                },
+            )
+        res?
     }
 }
 
@@ -837,5 +1212,78 @@ pub fn fake_aria2_calls(
     std.sync.Shared.with_mutex<FakeAria2State, Vec<str>>(
         state,
         |mut st: FakeAria2State| -> Vec<str> { st.calls.clone() },
+    )
+}
+
+
+pub fn fake_aria2_set_global_option(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    key: str,
+    value: str,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            let key_lower: str = std.text.ascii_lower_str(key)
+            let found: bool = false
+            for existing in mut st.global_options {
+                if std.text.ascii_lower_str(existing.key) == key_lower {
+                    existing.key = key.clone()
+                    existing.value = value.clone()
+                    found = true
+                }
+            }
+            if !found {
+                st.global_options.push(Aria2Option {
+                    key: key.clone(),
+                    value: value.clone(),
+                })
+            }
+        },
+    )
+}
+
+pub fn fake_aria2_set_ignored_global_options(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    keys: Vec<str>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            st.ignored_global_options = keys.clone()
+        },
+    )
+}
+
+pub fn fake_aria2_set_torrent_fixture(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    name: str,
+    files: Vec<Aria2FileEntry>,
+    info_hash: Option<str>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            st.torrent_fixture_name = name.clone()
+            st.torrent_fixture_files = files.clone()
+            st.torrent_fixture_info_hash = info_hash.clone()
+        },
+    )
+}
+
+pub fn fake_aria2_set_job_info_hash(
+    state: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    gid: str,
+    info_hash: Option<str>,
+) {
+    std.sync.Shared.with_mutex<FakeAria2State, ()>(
+        state,
+        |mut st: FakeAria2State| {
+            for job in mut st.jobs {
+                if job.gid == gid {
+                    job.info_hash = info_hash.clone()
+                }
+            }
+        },
     )
 }
