@@ -21,6 +21,9 @@ priv const T23_ROUTE_DOWNLOAD_DELETE: u32 = 13u32
 priv const T23_ROUTE_PAUSE_ALL: u32 = 14u32
 priv const T23_ROUTE_RESUME_ALL: u32 = 15u32
 priv const T23_ROUTE_CLEAR_FINISHED: u32 = 16u32
+priv const T23_ROUTE_PROBE_TORRENT: u32 = 17u32
+priv const T23_ROUTE_DOWNLOAD_QUEUE: u32 = 18u32
+priv const T23_ROUTE_SETTINGS: u32 = 19u32
 
 priv fn t23_server_info() -> ServerInfo {
     ServerInfo {
@@ -151,6 +154,9 @@ pub struct T23EngineState {
     pub remove_calls: u64,
     pub pause_all_now_ms: u64,
     pub resume_all_now_ms: u64,
+    pub last_queue_action: str,
+    pub last_settings: Option<UpdateSettingsRequest>,
+    pub v04_error: Option<SangriaError>,
 }
 
 pub fn t23_engine_state_new() -> std.sync.Shared<std.sync.Mutex<T23EngineState>> {
@@ -186,6 +192,9 @@ pub fn t23_engine_state_new() -> std.sync.Shared<std.sync.Mutex<T23EngineState>>
         remove_calls: 0u64,
         pause_all_now_ms: 0u64,
         resume_all_now_ms: 0u64,
+        last_queue_action: "",
+        last_settings: .None,
+        v04_error: .None,
     })
 }
 
@@ -478,6 +487,47 @@ priv layer Engine.T23Fake(
     fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
 
     fn recover(_now_ms: u64) fails { SangriaError } {}
+
+    fn reorder_queue(id: u64, action: str) -> Download fails { SangriaError } {
+        let res: Result<Download, SangriaError> =
+            std.sync.Shared.with_mutex<T23EngineState, Result<Download, SangriaError>>(
+                state,
+                |mut st: T23EngineState| -> Result<Download, SangriaError> {
+                    st.last_action_id = id
+                    st.last_queue_action = action.clone()
+                    match st.v04_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => {
+                            let out: Download = t23_download(id, "queued", "q.bin")
+                            out.queue_position = .Some(0u64)
+                            .Ok(out)
+                        },
+                    }
+                },
+            )
+        res?
+    }
+
+    fn update_settings(req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
+        let res: Result<ServerInfo, SangriaError> =
+            std.sync.Shared.with_mutex<T23EngineState, Result<ServerInfo, SangriaError>>(
+                state,
+                |mut st: T23EngineState| -> Result<ServerInfo, SangriaError> {
+                    st.last_settings = .Some(req)
+                    match st.v04_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => {
+                            let out: ServerInfo = t23_server_info()
+                            out.max_overall_download_limit_bps =
+                                req.max_overall_download_limit_bps ?? 1000u64
+                            out.default_download_limit_bps = 1000u64
+                            .Ok(out)
+                        },
+                    }
+                },
+            )
+        res?
+    }
 }
 
 pub struct T23ProbesState {
@@ -488,6 +538,8 @@ pub struct T23ProbesState {
     pub last_create_now_ms: u64,
     pub last_retry_now_ms: u64,
     pub cancelled: Vec<u64>,
+    pub last_filename: Option<str>,
+    pub last_torrent: str,
 }
 
 pub fn t23_probes_state_new() -> std.sync.Shared<std.sync.Mutex<T23ProbesState>> {
@@ -502,6 +554,8 @@ pub fn t23_probes_state_new() -> std.sync.Shared<std.sync.Mutex<T23ProbesState>>
         last_create_now_ms: 0u64,
         last_retry_now_ms: 0u64,
         cancelled: Vec.new<u64>(),
+        last_filename: .None,
+        last_torrent: "",
     })
 }
 
@@ -632,6 +686,35 @@ priv layer Probes.T23Fake(
         )
     }
 
+    fn create_torrent(
+        filename: Option<str>,
+        torrent_b64: str,
+        now_ms: u64,
+    ) -> Probe fails { SangriaError } {
+        let res: Result<Probe, SangriaError> =
+            std.sync.Shared.with_mutex<T23ProbesState, Result<Probe, SangriaError>>(
+                state,
+                |mut st: T23ProbesState| -> Result<Probe, SangriaError> {
+                    st.last_filename = filename.clone()
+                    st.last_torrent = torrent_b64.clone()
+                    st.last_create_now_ms = now_ms
+                    match st.create_error {
+                        .Some(err) => .Err(err.clone()),
+                        .None => {
+                            let out: Probe = t23_probe(9u64, "ready")
+                            out.kind = "torrent"
+                            .Ok(out)
+                        },
+                    }
+                },
+            )
+        res?
+    }
+
+    fn peek(_id: u64) -> TakenProbe fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "Not implemented in T-23 test stub.")
+    }
+
     fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
 }
 
@@ -683,6 +766,13 @@ priv layer T23Exchange: http.Exchange needs {
             "/api/downloads/clear-finished",
             T23_ROUTE_CLEAR_FINISHED,
         )?
+        b.add(http.Method.Post, "/api/probes/torrent", T23_ROUTE_PROBE_TORRENT)?
+        b.add(
+            http.Method.Post,
+            "/api/downloads/{id}/queue",
+            T23_ROUTE_DOWNLOAD_QUEUE,
+        )?
+        b.add(http.Method.Patch, "/api/settings", T23_ROUTE_SETTINGS)?
     }
 
     fn check_head(_meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
@@ -749,6 +839,15 @@ priv layer T23Exchange: http.Exchange needs {
         }
         if req.route_id == T23_ROUTE_CLEAR_FINISHED {
             return http.Outcome.Reply(handle_downloads_clear_finished())
+        }
+        if req.route_id == T23_ROUTE_PROBE_TORRENT {
+            return http.Outcome.Reply(handle_probe_create_torrent(req, T23_NOW_MS))
+        }
+        if req.route_id == T23_ROUTE_DOWNLOAD_QUEUE {
+            return http.Outcome.Reply(handle_download_queue(req))
+        }
+        if req.route_id == T23_ROUTE_SETTINGS {
+            return http.Outcome.Reply(handle_settings_patch(req))
         }
         http.Outcome.Reply(http.Response.no_content())
     }
@@ -1407,4 +1506,154 @@ test "api_download_delete_query_validation" {
             }
         }
     }
+}
+
+priv fn t23_set_v04_error(
+    eng_state: std.sync.Shared<std.sync.Mutex<T23EngineState>>,
+    err: SangriaError,
+) {
+    std.sync.Shared.with_mutex<T23EngineState, ()>(
+        eng_state,
+        |mut st: T23EngineState| {
+            st.v04_error = .Some(err.clone())
+            st.start_error = .Some(err.clone())
+        },
+    )
+}
+
+priv fn t23_last_settings(
+    eng_state: std.sync.Shared<std.sync.Mutex<T23EngineState>>,
+) -> Option<UpdateSettingsRequest> {
+    std.sync.Shared.with_mutex<T23EngineState, Option<UpdateSettingsRequest>>(
+        eng_state,
+        |mut st: T23EngineState| -> Option<UpdateSettingsRequest> { st.last_settings },
+    )
+}
+
+test "api_torrent_queue_and_settings_endpoints" {
+    let eng_state = t23_engine_state_new()
+    let eng_layer = eng_state.share()
+    defer eng_state.release_mutex()
+    defer eng_layer.release_mutex()
+    let probes_state = t23_probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+    let sup_info: EngineInfo = EngineInfo { state: "running", version: .None }
+    provide {
+        std.sys.Stdio.Null,
+        Supervisor.Fixed(sup_info),
+        Engine.T23Fake(eng_layer),
+        Probes.T23Fake(probes_layer),
+        http.SseHub.None,
+    } {
+        provide { T23Exchange } {
+            let srv: http.TestServer = http.TestServer.new()?
+
+            let upload: http.TestRes = srv.call(t23_post(
+                "/api/probes/torrent",
+                "{\"filename\":\"a.torrent\",\"torrent_base64\":\"ZGU=\"}",
+            ))
+            assert upload.status == 200u16
+            assert upload.json<Probe>()?.kind == "torrent"
+            let seen: (Option<str>, str, u64) =
+                std.sync.Shared.with_mutex<T23ProbesState, (Option<str>, str, u64)>(
+                    probes_state,
+                    |mut st: T23ProbesState| -> (Option<str>, str, u64) {
+                        (st.last_filename.clone(), st.last_torrent.clone(), st.last_create_now_ms)
+                    },
+                )
+            assert seen == (.Some("a.torrent"), "ZGU=", T23_NOW_MS)
+            // The file name is optional, the torrent is not.
+            let unnamed: http.TestRes =
+                srv.call(t23_post("/api/probes/torrent", "{\"torrent_base64\":\"ZGU=\"}"))
+            assert unnamed.status == 200u16
+            for body in ["{}", "{\"torrent_base64\":null}", "{", "[]"] {
+                t23_expect_error(
+                    srv.call(t23_post("/api/probes/torrent", body)), 400u16, "bad_json",
+                )?
+            }
+
+            let moved: http.TestRes =
+                srv.call(t23_post("/api/downloads/12/queue", "{\"action\":\"up\"}"))
+            assert moved.status == 200u16
+            let moved_dl: Download = moved.json<Download>()?
+            assert moved_dl.id == 12u64
+            assert moved_dl.queue_position == .Some(0u64)
+            t23_expect_error(
+                srv.call(t23_post("/api/downloads/12/queue", "{}")), 400u16, "bad_json",
+            )?
+            t23_expect_error(
+                srv.call(t23_post("/api/downloads/x/queue", "{\"action\":\"up\"}")),
+                404u16,
+                "download_not_found",
+            )?
+
+            let limited: http.TestRes = srv.call(t23_patch_settings("5000"))
+            assert limited.status == 200u16
+            assert limited.json<ServerInfo>()?.max_overall_download_limit_bps == 5000u64
+            let reset: http.TestRes = srv.call(t23_patch_settings("null"))
+            assert reset.json<ServerInfo>()?.max_overall_download_limit_bps == 1000u64
+            assert t23_last_settings(eng_state)
+                == .Some(UpdateSettingsRequest { max_overall_download_limit_bps: .None })
+            assert srv.call(t23_patch_settings("7")).status == 200u16
+            for value in ["-1", "1.5", "\"10M\"", "18446744073709551616"] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings(value)), 422u16, "bad_request",
+                )?
+            }
+            for value in ["true", "[]", "{}", "1e3", "\"\""] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings(value)), 422u16, "bad_request",
+                )?
+            }
+            // Only an explicit null resets the limit; a missing key never does.
+            for body in ["{}", "{\"max_overall_limit\":1}", "{\"a\":null}"] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings_body(body)), 422u16, "missing_parameter",
+                )?
+            }
+            for body in ["", "{", "[]", "null", "5"] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings_body(body)), 400u16, "bad_json",
+                )?
+            }
+            assert t23_last_settings(eng_state)
+                == .Some(UpdateSettingsRequest { max_overall_download_limit_bps: .Some(7u64) })
+
+            // The detail of a full disk reaches the client; other errors stay plain.
+            t23_set_v04_error(
+                eng_state, sangria_space_error(600u64, 500u64, "Not enough free space."),
+            )
+            let full: http.TestRes = srv.call(t23_post(
+                "/api/downloads", "{\"probe_id\":1,\"location_id\":1}",
+            ))
+            assert full.status == 422u16
+            assert full.json<SpaceErrorEnvelope>()?.error == SpaceErrorDetail {
+                code: "insufficient_space",
+                message: "Not enough free space.",
+                needed_bytes: 600u64,
+                available_bytes: 500u64,
+            }
+            t23_set_v04_error(eng_state, t23_bad_status())
+            let refused: http.TestRes =
+                srv.call(t23_post("/api/downloads/12/queue", "{\"action\":\"up\"}"))
+            assert !refused.body_text()?.contains("needed_bytes")
+            t23_expect_error(refused, 409u16, "bad_status")?
+            t23_expect_error(
+                srv.call(t23_patch_settings("1")), 409u16, "bad_status",
+            )?
+        }
+    }
+}
+
+priv fn t23_patch_settings(value: str) -> http.TestReq {
+    t23_patch_settings_body("{\"max_overall_download_limit_bps\":$value}")
+}
+
+priv fn t23_patch_settings_body(body: str) -> http.TestReq {
+    http.TestReq.patch("/api/settings")
+        .host("localhost")
+        .header("Content-Type", "application/json")
+        .body_text(body)
 }

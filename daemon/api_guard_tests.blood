@@ -140,6 +140,95 @@ priv fn t22_raw_origin_request(method: http.Method, target: str) -> http.Request
     http.Request.from_wire(wire, move rx)
 }
 
+priv fn t22_guard_request(
+    method: http.Method,
+    target: str,
+    headers: str,
+    body: [u8],
+    chunked: bool,
+) -> http.Request {
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    rx.push_str(target)
+    let target_len: u32 = target.len().to_u32()
+    let tb: [u8] = target
+    let path_len_u64: u64 = target.len()
+    let ti: u64 = 0u64
+    while ti < target.len() {
+        if tb[ti] == 63u8 {
+            path_len_u64 = ti
+            break
+        }
+        ti = ti + 1u64
+    }
+    let path_len: u32 = path_len_u64.to_u32()
+    let headers_off: u64 = rx.len()
+    rx.push_str(headers)
+    let headers_len: u32 = (rx.len() - headers_off).to_u32()
+    let hb: [u8] = headers
+    let header_count: u32 = 0u32
+    let hi: u64 = 0u64
+    while hi < headers.len() {
+        if hb[hi] == 10u8 {
+            header_count = header_count + 1u32
+        }
+        hi = hi + 1u64
+    }
+    let body_off: u64 = rx.len()
+    rx.push_bytes(body)
+    let body_len: u32 = body.len().to_u32()
+    let head: http.RequestHead = http.RequestHead {
+        method,
+        target: std.bytes.Span { off: 0u32, len: target_len },
+        path_len,
+        minor: 1u8,
+        headers: std.bytes.Span {
+            off: headers_off.to_u32(),
+            len: headers_len,
+        },
+        header_count,
+        content_length: if chunked { 0u64 } else { body.len },
+        chunked,
+        keep_alive: true,
+    }
+    let wire: http.WireRequest = http.WireRequest {
+        head,
+        body: std.bytes.Span {
+            off: body_off.to_u32(),
+            len: body_len,
+        },
+        trailers: std.bytes.Span { off: 0u32, len: 0u32 },
+    }
+    http.Request.from_wire(wire, move rx)
+}
+
+priv fn t22_assert_declared_body_rejected(method: http.Method, target: str) {
+    let none: Vec<str> = t22_no_extra_hosts()
+    let empty: [u8] = []
+    let headers: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 262145\r\n"
+    let req: http.Request = t22_guard_request(method, target, headers, empty, false)
+    match check_request_guard(req, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 413u16
+            assert t22_response_error_code(resp) == "body_too_large"
+        },
+        _ => assert false,
+    }
+}
+
+priv fn t22_assert_missing_content_type(method: http.Method, target: str) {
+    let none: Vec<str> = t22_no_extra_hosts()
+    let empty: [u8] = []
+    let headers: str = "Host: localhost\r\nContent-Length: 10\r\n"
+    let req: http.Request = t22_guard_request(method, target, headers, empty, false)
+    match check_request_guard(req, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 403u16
+            assert t22_response_error_code(resp) == "bad_content_type"
+        },
+        _ => assert false,
+    }
+}
+
 test "host_guard_accepts_allowed_and_rejects_rebinding" {
     // Pure helper checks for odd authorities the HTTP test harness rejects.
     let none: Vec<str> = t22_no_extra_hosts()
@@ -504,8 +593,9 @@ test "origin_guard_rejects_non_utf8_and_duplicate_headers" {
 
 test "body_limit_256kib_enforced" {
     let cfg: http.Config = server_http_config()
-    assert cfg.max_body == MAX_REQUEST_BODY_BYTES
+    assert cfg.max_body == MAX_TORRENT_UPLOAD_BODY_BYTES
     assert MAX_REQUEST_BODY_BYTES == 262_144u64
+    assert MAX_TORRENT_UPLOAD_BODY_BYTES == 6_291_456u64
 
     provide { std.sys.MemFs } {
         t22_setup_web()?
@@ -561,6 +651,190 @@ test "body_limit_256kib_enforced" {
             }
         }
     }
+}
+
+test "torrent_body_limit_and_content_type_guard" {
+    let none: Vec<str> = t22_no_extra_hosts()
+    assert request_body_limit_for(http.Method.Post, "/api/probes/torrent")
+        == MAX_TORRENT_UPLOAD_BODY_BYTES
+    assert request_body_limit_for(http.Method.Post, "/api/probes/torrent?x=1")
+        == MAX_TORRENT_UPLOAD_BODY_BYTES
+    assert request_body_limit_for(http.Method.Get, "/api/probes/torrent")
+        == MAX_REQUEST_BODY_BYTES
+    assert request_body_limit_for(http.Method.Post, "/api/probes")
+        == MAX_REQUEST_BODY_BYTES
+    assert request_body_limit_for(http.Method.Patch, "/api/settings")
+        == MAX_REQUEST_BODY_BYTES
+    assert request_body_limit_for(http.Method.Post, "/api/downloads/1/queue")
+        == MAX_REQUEST_BODY_BYTES
+
+    let empty_body: [u8] = []
+    let headers_300k: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 307200\r\n"
+    let req_300k: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes/torrent",
+        headers_300k,
+        empty_body,
+        false,
+    )
+    match check_request_guard(req_300k, none) {
+        http.ExchangeHeadVerdict.Proceed => (),
+        _ => assert false,
+    }
+
+    let headers_6m: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 6291456\r\n"
+    let req_6m: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes/torrent",
+        headers_6m,
+        empty_body,
+        false,
+    )
+    match check_request_guard(req_6m, none) {
+        http.ExchangeHeadVerdict.Proceed => (),
+        _ => assert false,
+    }
+
+    let headers_over: str = "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 6291457\r\n"
+    let req_over: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes/torrent",
+        headers_over,
+        empty_body,
+        false,
+    )
+    match check_request_guard(req_over, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 413u16
+            assert t22_response_error_code(resp) == "body_too_large"
+        },
+        _ => assert false,
+    }
+
+    let headers_text_plain: str = "Host: localhost\r\nContent-Type: text/plain\r\nContent-Length: 10\r\n"
+    let req_text_plain: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes/torrent",
+        headers_text_plain,
+        empty_body,
+        false,
+    )
+    match check_request_guard(req_text_plain, none) {
+        http.ExchangeHeadVerdict.Reply(resp) => {
+            assert resp.status == 403u16
+            assert t22_response_error_code(resp) == "bad_content_type"
+        },
+        _ => assert false,
+    }
+
+    t22_assert_missing_content_type(http.Method.Post, "/api/probes/torrent")
+    t22_assert_missing_content_type(http.Method.Patch, "/api/settings")
+    t22_assert_missing_content_type(http.Method.Post, "/api/downloads/1/queue")
+}
+
+test "ordinary_routes_reject_256kib_plus_one" {
+    t22_assert_declared_body_rejected(http.Method.Post, "/api/probes")
+    t22_assert_declared_body_rejected(http.Method.Post, "/api/downloads")
+    t22_assert_declared_body_rejected(http.Method.Patch, "/api/settings")
+    t22_assert_declared_body_rejected(http.Method.Post, "/api/downloads/1/queue")
+
+    let none: Vec<str> = t22_no_extra_hosts()
+    let empty: [u8] = []
+    let boundary_headers: str =
+        "Host: localhost\r\nContent-Type: application/json\r\nContent-Length: 262144\r\n"
+    let boundary_req: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes",
+        boundary_headers,
+        empty,
+        false,
+    )
+    match check_request_guard(boundary_req, none) {
+        http.ExchangeHeadVerdict.Proceed => (),
+        _ => assert false,
+    }
+}
+
+test "chunked_body_size_helper_enforces_per_route_limit" {
+    let big: Vec<u8> = Vec.new<u8>()
+    while big.len() < 262_145u64 {
+        big.push(97u8)
+    }
+    assert big.len() == 262_145u64
+    let headers: str = "Host: localhost\r\nContent-Type: application/json\r\n"
+
+    let probes_req: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes",
+        headers,
+        big.view_of(),
+        true,
+    )
+    match check_request_body_size(probes_req) {
+        .Some(resp) => {
+            assert resp.status == 413u16
+            assert t22_response_error_code(resp) == "body_too_large"
+        },
+        .None => assert false,
+    }
+
+    let torrent_req: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes/torrent",
+        headers,
+        big.view_of(),
+        true,
+    )
+    match check_request_body_size(torrent_req) {
+        .None => (),
+        .Some(_) => assert false,
+    }
+
+    let small_body: [u8] = [123u8, 125u8]
+    let probes_small: http.Request = t22_guard_request(
+        http.Method.Post,
+        "/api/probes",
+        headers,
+        small_body,
+        true,
+    )
+    match check_request_body_size(probes_small) {
+        .None => (),
+        .Some(_) => assert false,
+    }
+}
+
+test "error_envelope_serializes_space_details_only_when_present" {
+    let space_resp: http.Response = sangria_error_response(
+        sangria_space_error(1_500_000u64, 250_000u64, "Not enough disk space."),
+    )
+    assert space_resp.status == 422u16
+    assert space_resp.content_type == "application/json"
+    let space_body: str = match space_resp.body {
+        http.Body.Text(raw) => raw.clone(),
+        _ => "",
+    }
+    assert space_body.contains("needed_bytes")
+    assert space_body.contains("available_bytes")
+    let space_env: SpaceErrorEnvelope = std.json.decode<SpaceErrorEnvelope>(space_body)?
+    assert space_env.error.code == "insufficient_space"
+    assert space_env.error.needed_bytes == 1_500_000u64
+    assert space_env.error.available_bytes == 250_000u64
+
+    let plain_resp: http.Response = sangria_error_response(
+        sangria_error(409u16, "name_taken", "That name is already in use."),
+    )
+    assert plain_resp.status == 409u16
+    assert plain_resp.content_type == "application/json"
+    let plain_body: str = match plain_resp.body {
+        http.Body.Text(raw) => raw.clone(),
+        _ => "",
+    }
+    assert !plain_body.contains("needed_bytes")
+    assert !plain_body.contains("available_bytes")
+    let plain_env: ApiErrorEnvelope = std.json.decode<ApiErrorEnvelope>(plain_body)?
+    assert plain_env.error.code == "name_taken"
+    assert plain_env.error.message == "That name is already in use."
 }
 
 test "security_headers_present_on_all_responses" {

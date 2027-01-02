@@ -262,8 +262,31 @@ priv fn run_serve(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
                 return 1u8
             },
         }
+        let settings_file: SettingsFile = Store.load_settings() catch {
+            err => {
+                std.sys.Stdio.eprintln(
+                    "sangria: failed to load settings (${err.code}): ${err.message}",
+                )
+                return 1u8
+            },
+        }
         let engine_state: std.sync.Shared<std.sync.Mutex<EngineState>> =
-            engine_state_new(downloads_file, host_name, cfg.home_dir)
+            engine_state_with_options(
+                downloads_file,
+                host_name,
+                cfg.home_dir,
+                EngineOptions {
+                    default_download_limit_bps: cfg.aria2_max_overall_download_limit_bps,
+                    settings_file,
+                    stall_timeout_seconds: cfg.downloads_stall_timeout_seconds,
+                },
+            )
+        // aria2 starts with the effective limit; EngineState keeps the default.
+        let aria2_cfg: Config = cfg.clone()
+        aria2_cfg.aria2_max_overall_download_limit_bps = effective_download_limit_bps(
+            settings_file,
+            cfg.aria2_max_overall_download_limit_bps,
+        )
         let engine_for_flush: std.sync.Shared<std.sync.Mutex<EngineState>> =
             engine_state.share()
         defer engine_state.release_mutex()
@@ -294,7 +317,8 @@ priv fn run_serve(cfg: Config) -> u8 needs { std.sys.Host, std.tasks.Tasks } {
         provide {
             Aria2.Rpc(cfg.aria2_rpc_port, secret_for_rpc),
             Aria2Proc.Live,
-            Supervisor.Process(cfg, cfg.downloads_default_dir, secret_box),
+            Supervisor.Process(aria2_cfg, cfg.downloads_default_dir, secret_box),
+            DiskSpace.Live,
         } {
             provide { http.SseHub.Memory(http.SseHubConfig {}) } {
                 let push_sink: std.sync.Sink<PushJob> = push_queue.sink()

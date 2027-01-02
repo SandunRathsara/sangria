@@ -1,4 +1,11 @@
 <script lang="ts" module>
+  export interface StartFailure {
+    code: string;
+    message: string;
+    neededBytes?: number;
+    availableBytes?: number;
+  }
+
   let previewCardId = 0;
 </script>
 
@@ -23,13 +30,19 @@
     selection: LocationSelection | null;
     oneOffDir?: string | null;
     overriddenLocation?: boolean;
+    selectedFiles: number[] | null;
     starting?: boolean;
     retrying?: boolean;
-    startError?: string | null;
+    startError?: StartFailure | null;
     nowMs?: number;
     onSelectLocation: (next: LocationSelection) => void;
     onOpenOther: () => void;
-    onStart: (overrideName: string | null) => void;
+    onStart: (
+      overrideName: string | null,
+      selectFiles?: number[] | null,
+      ignoreSpaceCheck?: boolean,
+    ) => void;
+    onSelectionChange?: (selectFiles: number[] | null) => void;
     onNameChange?: (overrideName: string | null) => void;
     onRetry: () => void;
     onCancel: () => void;
@@ -42,6 +55,7 @@
     selection,
     oneOffDir = null,
     overriddenLocation = false,
+    selectedFiles,
     starting = false,
     retrying = false,
     startError = null,
@@ -49,20 +63,31 @@
     onSelectLocation,
     onOpenOther,
     onStart,
+    onSelectionChange,
     onNameChange,
     onRetry,
     onCancel,
   }: Props = $props();
 
+  interface SelectableFile {
+    index: number;
+    path: string;
+    total_bytes: number;
+    key: string;
+  }
+
   const instanceId = ++previewCardId;
   const nameInputId = `preview-name-${instanceId}`;
   const saveLabelId = `preview-save-to-${instanceId}`;
+  const filterInputId = `preview-filter-${instanceId}`;
 
   let editedName = $state<string | null>(null);
   let renameOpen = $state(false);
   let renameValue = $state('');
   let chipsOpen = $state(false);
   let cardEl: HTMLElement | undefined = $state();
+  let filter = $state('');
+  let lastClickedIndex: number | null = null;
 
   const kindLabel = $derived(t(`kind.${probe.kind}` as StringKey));
   const displayName = $derived(editedName ?? probe.name);
@@ -84,8 +109,47 @@
     return null;
   });
 
+  const selectableFiles = $derived.by<SelectableFile[]>(() =>
+    probe.files.map((file, index) => {
+      const fileIndex = typeof file.index === 'number' ? file.index : index + 1;
+      return {
+        index: fileIndex,
+        path: file.path,
+        total_bytes: file.total_bytes,
+        key: `${fileIndex}\u0000${file.path}`,
+      };
+    }),
+  );
+  const allIndexes = $derived(selectableFiles.map((file) => file.index));
+  const tooManyFiles = $derived(probe.file_count > 1000);
+  const filePickerActive = $derived(
+    probe.status === 'ready' &&
+      (probe.kind === 'torrent' || probe.kind === 'magnet') &&
+      !tooManyFiles &&
+      selectableFiles.length > 0,
+  );
+  const selectedSet = $derived.by(() => {
+    const valid = new Set(allIndexes);
+    if (selectedFiles === null) return valid;
+    return new Set(selectedFiles.filter((index) => valid.has(index)));
+  });
+  const selectedCount = $derived(selectedSet.size);
+  const selectedSize = $derived(
+    selectableFiles.reduce(
+      (sum, file) => (selectedSet.has(file.index) ? sum + file.total_bytes : sum),
+      0,
+    ),
+  );
+  const filteredFiles = $derived.by(() => {
+    const query = filter.trim().toLowerCase();
+    if (query === '') return selectableFiles;
+    return selectableFiles.filter((file) => file.path.toLowerCase().includes(query));
+  });
+
   const startDisabled = $derived(
-    starting || (probe.kind !== 'magnet' && renameOpen && nameError !== null),
+    starting ||
+      (probe.kind !== 'magnet' && renameOpen && nameError !== null) ||
+      (filePickerActive && selectedCount === 0),
   );
 
   const currentSelection = $derived.by(() => {
@@ -117,7 +181,14 @@
   }
 
   async function openRename(): Promise<void> {
-    if (probe.kind === 'magnet' || probe.status !== 'ready' || starting) return;
+    if (
+      probe.kind === 'magnet' ||
+      probe.kind === 'torrent' ||
+      probe.status !== 'ready' ||
+      starting
+    ) {
+      return;
+    }
     renameValue = displayName;
     renameOpen = true;
     await tick();
@@ -152,18 +223,91 @@
     }
   }
 
-  function emitStart(): void {
+  function notifySelection(next: number[] | null): void {
+    onSelectionChange?.(next);
+  }
+
+  function selectAllFiles(): void {
+    if (starting) return;
+    lastClickedIndex = null;
+    notifySelection(null);
+  }
+
+  function selectNoFiles(): void {
+    if (starting) return;
+    lastClickedIndex = null;
+    notifySelection([]);
+  }
+
+  function handleFileToggle(index: number, shiftKey: boolean): void {
+    if (starting) return;
+    let current = allIndexes.filter((value) => selectedSet.has(value));
+    const toggle = (value: number, wanted: boolean): void => {
+      if (wanted) {
+        if (!current.includes(value)) current.push(value);
+      } else {
+        current = current.filter((entry) => entry !== value);
+      }
+    };
+    if (shiftKey && lastClickedIndex !== null) {
+      const fromPos = filteredFiles.findIndex((file) => file.index === lastClickedIndex);
+      const toPos = filteredFiles.findIndex((file) => file.index === index);
+      if (fromPos >= 0 && toPos >= 0) {
+        const wanted = !current.includes(index);
+        const start = Math.min(fromPos, toPos);
+        const end = Math.max(fromPos, toPos);
+        for (let pos = start; pos <= end; pos += 1) {
+          const file = filteredFiles[pos];
+          if (!file) continue;
+          toggle(file.index, wanted);
+        }
+      } else {
+        toggle(index, !current.includes(index));
+      }
+    } else {
+      toggle(index, !current.includes(index));
+    }
+    lastClickedIndex = index;
+    const ordered = allIndexes.filter((value) => current.includes(value));
+    notifySelection(ordered.length === allIndexes.length ? null : ordered);
+  }
+
+  function selectionForStart(): number[] | null {
+    if (!filePickerActive) return null;
+    if (selectedFiles === null) return null;
+    if (selectedCount === 0) return [];
+    if (selectedCount === allIndexes.length) return null;
+    return allIndexes.filter((index) => selectedSet.has(index)).sort((a, b) => a - b);
+  }
+
+  function emitStart(ignoreSpaceCheck = false): void {
     if (starting || startDisabled) return;
-    if (probe.kind !== 'magnet' && renameOpen) {
+    if (probe.kind !== 'magnet' && probe.kind !== 'torrent' && renameOpen) {
       if (nameError !== null) return;
       applyRename();
     }
-    if (probe.kind === 'magnet') {
-      onStart(null);
+    if (probe.kind === 'magnet' || probe.kind === 'torrent') {
+      onStart(null, selectionForStart(), ignoreSpaceCheck);
       return;
     }
     const finalName = editedName ?? probe.name;
-    onStart(finalName !== probe.name ? finalName : null);
+    onStart(finalName !== probe.name ? finalName : null, null, ignoreSpaceCheck);
+  }
+
+  async function handlePickAnother(): Promise<void> {
+    if (starting) return;
+    if (batchMode && !chipsOpen) {
+      chipsOpen = true;
+      await tick();
+    }
+    const target = cardEl?.querySelector<HTMLElement>(
+      '.location-chips [role="radio"][tabindex="0"]',
+    );
+    if (!target) return;
+    target.focus();
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest' });
+    }
   }
 
   function handleSelectLocation(next: LocationSelection): void {
@@ -225,7 +369,23 @@
 
 {#snippet startErrorNotice()}
   {#if startError}
-    <Notice tone="danger" title={startError} />
+    <Notice tone="danger" title={startError.message}>
+      {#if startError.code === 'insufficient_space'}
+        <div class="start-error__actions">
+          <Button variant="secondary" disabled={starting} onclick={() => void handlePickAnother()}>
+            {t('startError.pickAnother')}
+          </Button>
+          <Button
+            variant="secondary"
+            busy={starting}
+            disabled={startDisabled}
+            onclick={() => emitStart(true)}
+          >
+            {t('preview.startAnyway')}
+          </Button>
+        </div>
+      {/if}
+    </Notice>
   {/if}
 {/snippet}
 
@@ -241,7 +401,7 @@
       <span class="glyph" data-tone="danger">
         <Icon name="error" />
       </span>
-    {:else if probe.kind === 'magnet'}
+    {:else if probe.kind === 'magnet' || probe.kind === 'torrent'}
       <span class="glyph">
         <Icon name="magnet" />
       </span>
@@ -290,7 +450,7 @@
               {probe.total_bytes !== null ? formatBytes(probe.total_bytes) : t('size.unknown')}
             </span>
             <span>{kindLabel}</span>
-            {#if probe.kind === 'magnet'}
+            {#if probe.kind === 'magnet' || probe.kind === 'torrent'}
               <span>
                 {probe.file_count === 1
                   ? t('preview.filesOne')
@@ -304,7 +464,7 @@
       {/if}
     </div>
     <div class="preview-card__head-actions">
-      {#if probe.status === 'ready' && probe.kind !== 'magnet' && !renameOpen}
+      {#if probe.status === 'ready' && probe.kind !== 'magnet' && probe.kind !== 'torrent' && !renameOpen}
         <IconButton icon="edit" label={t('preview.rename')} onclick={() => void openRename()} />
       {/if}
       <IconButton
@@ -333,7 +493,7 @@
           <Button
             variant={batchMode ? 'secondary' : 'primary'}
             busy={starting}
-            onclick={() => onStart(null)}
+            onclick={() => onStart(null, null, false)}
           >
             {t('preview.startAnyway')}
           </Button>
@@ -341,27 +501,76 @@
       {/if}
     {/if}
   {:else if probe.status === 'ready'}
-    {#if probe.kind === 'magnet'}
-      <ul class="preview-files" aria-label={t('detail.files')}>
-        {#each probe.files.slice(0, 3) as file (file.path)}
-          <li class="preview-files__item">
-            <span class="preview-files__name">{file.path}</span>
-            <span class="preview-files__size">{formatBytes(file.total_bytes)}</span>
-          </li>
-        {/each}
-        {#if probe.file_count > 3}
-          <li class="preview-files__item">
-            <span class="preview-files__size">
-              {t('preview.moreFiles', { count: probe.file_count - 3 })}
-            </span>
-          </li>
-        {/if}
-      </ul>
+    {#if probe.kind === 'magnet' || probe.kind === 'torrent'}
+      {#if tooManyFiles}
+        <Notice tone="info" detail={t('preview.tooManyFilesNote', { count: probe.file_count })} />
+      {:else if selectableFiles.length > 0}
+        <div class="file-picker">
+          <div class="file-picker__toolbar">
+            <Button variant="secondary" disabled={starting} onclick={selectAllFiles}>
+              {t('preview.selectAll')}
+            </Button>
+            <Button variant="secondary" disabled={starting} onclick={selectNoFiles}>
+              {t('preview.selectNone')}
+            </Button>
+          </div>
+          <p class="file-picker__summary" role="status">
+            {t('preview.selectedCount', {
+              selected: selectedCount,
+              total: selectableFiles.length,
+              size: formatBytes(selectedSize),
+            })}
+          </p>
+          {#if selectableFiles.length > 8}
+            <label class="visually-hidden" for={filterInputId}>{t('preview.filterFiles')}</label>
+            <Input
+              id={filterInputId}
+              type="search"
+              value={filter}
+              placeholder={t('preview.filterFiles')}
+              disabled={starting}
+              oninput={(event) => {
+                filter = event.currentTarget.value;
+              }}
+            />
+          {/if}
+          <ul class="preview-files preview-files--select" aria-label={t('detail.files')}>
+            {#each filteredFiles as file (file.key)}
+              <li class="preview-files__item preview-files__item--selectable">
+                <label class="preview-files__label">
+                  <input
+                    class="preview-files__checkbox"
+                    type="checkbox"
+                    checked={selectedSet.has(file.index)}
+                    disabled={starting}
+                    onclick={(event) => handleFileToggle(file.index, event.shiftKey)}
+                  />
+                  <span class="preview-files__name">{file.path}</span>
+                  <span class="preview-files__size">{formatBytes(file.total_bytes)}</span>
+                </label>
+              </li>
+            {/each}
+            {#if filter.trim() === '' && probe.file_count > selectableFiles.length}
+              <li class="preview-files__item">
+                <span class="preview-files__size">
+                  {t('preview.moreFiles', {
+                    count: probe.file_count - selectableFiles.length,
+                  })}
+                </span>
+              </li>
+            {/if}
+          </ul>
+          {#if selectedCount === 0}
+            <p class="file-picker__required">{t('preview.selectAtLeastOne')}</p>
+          {/if}
+          <p class="preview-files__note">{t('preview.pieceBoundaryNote')}</p>
+        </div>
+      {/if}
     {/if}
     {#if probe.duplicate_of !== null}
       <Notice tone="warning" detail={t('preview.duplicate')} />
     {/if}
-    {#if probe.kind !== 'magnet' && renameOpen}
+    {#if probe.kind !== 'magnet' && probe.kind !== 'torrent' && renameOpen}
       <Field label={t('preview.nameLabel')} forId={nameInputId} error={nameError ?? undefined}>
         {#snippet children(field)}
           <div class="field__row">
@@ -394,7 +603,7 @@
         variant={batchMode ? 'secondary' : 'primary'}
         busy={starting}
         disabled={startDisabled}
-        onclick={emitStart}
+        onclick={() => emitStart(false)}
       >
         {t('add.start')}
       </Button>
@@ -404,7 +613,7 @@
     {@render locationPicker()}
     {@render startErrorNotice()}
     <div class="preview-card__actions">
-      <Button variant="secondary" busy={starting} onclick={() => onStart(null)}>
+      <Button variant="secondary" busy={starting} onclick={() => onStart(null, null, false)}>
         {t('preview.startAnyway')}
       </Button>
       <Button
@@ -460,6 +669,7 @@
   .preview-card > :global(.notice),
   .preview-card > :global(.field),
   .preview-card > .preview-files,
+  .preview-card > .file-picker,
   .preview-card > .save-to {
     margin-top: var(--space-4);
   }
@@ -501,6 +711,94 @@
     color: var(--color-text-2);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+  .preview-files--select {
+    max-height: 15rem;
+    overflow-y: auto;
+    border-bottom: 1px solid var(--color-border);
+  }
+  .preview-files__item--selectable {
+    display: block;
+    padding: 0;
+  }
+  .preview-files__label {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+    cursor: pointer;
+    user-select: none;
+  }
+  .preview-files__checkbox {
+    appearance: none;
+    -webkit-appearance: none;
+    flex: none;
+    width: 1rem;
+    height: 1rem;
+    margin: 1px 0 0;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-sm);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .preview-files__checkbox::before {
+    content: '';
+    width: 0.25rem;
+    height: 0.5rem;
+    margin-top: -0.125rem;
+    border: solid var(--color-bg);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+    opacity: 0;
+  }
+  .preview-files__checkbox:checked {
+    background: var(--color-text);
+    border-color: var(--color-text);
+  }
+  .preview-files__checkbox:checked::before {
+    opacity: 1;
+  }
+  @media (pointer: coarse) {
+    .preview-files__checkbox {
+      width: 1.25rem;
+      height: 1.25rem;
+      margin-top: 0;
+    }
+  }
+  .preview-files__label .preview-files__name {
+    flex: 1;
+  }
+  .file-picker {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .file-picker__toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .file-picker__summary {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-text-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .file-picker__required {
+    font-size: var(--text-sm);
+    line-height: var(--leading-sm);
+    color: var(--color-danger);
+  }
+  .preview-files__note {
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    color: var(--color-text-2);
+  }
+  .start-error__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
   }
   .save-to__label {
     display: block;

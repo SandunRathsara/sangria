@@ -6,8 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.resolve(MODULE_DIR, '..', '..', 'fixtures');
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_TORRENT_DECODED_BYTES = 4 * 1024 * 1024;
+const MAX_TORRENT_BODY_BYTES = 6 * 1024 * 1024;
 const DEFAULT_PORT = 7264;
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const HOST_NAME = 'homeserver';
 const HOME_DIR = '/home/sam';
 const DEFAULT_ENGINE_VERSION = '1.37.0';
@@ -37,6 +39,7 @@ const SCENARIOS = new Set([
   'engine_unavailable',
   'push_disabled',
   'many_history',
+  'queued_many',
 ]);
 
 const ERROR_DEFS = {
@@ -68,6 +71,11 @@ const ERROR_DEFS = {
   bad_order: { status: 422, message: 'Order must list every location ID exactly once.' },
   bad_subscription: { status: 422, message: 'Push subscription is not valid.' },
   dir_unavailable: { status: 422, message: 'The folder /mnt/media is not writable.' },
+  bad_torrent: { status: 422, message: 'The torrent file is not valid.' },
+  insufficient_space: {
+    status: 422,
+    message: 'Not enough free disk space in the target folder.',
+  },
   internal: { status: 500, message: 'An unexpected server error occurred.' },
   engine_unavailable: { status: 503, message: 'The download engine is unavailable.' },
 };
@@ -301,11 +309,113 @@ function errorObject(code, message) {
 }
 
 class ApiError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details = null) {
     super(message || (ERROR_DEFS[code] || ERROR_DEFS.internal).message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
+}
+
+function parseBencode(buffer) {
+  let pos = 0;
+  function parseValue() {
+    if (pos >= buffer.length) throw new Error('unexpected end of bencode');
+    const byte = buffer[pos];
+    if (byte === 0x69) {
+      pos += 1;
+      const end = buffer.indexOf(0x65, pos);
+      if (end < 0) throw new Error('unterminated integer');
+      const raw = buffer.toString('ascii', pos, end);
+      if (!/^(?:0|-?[1-9]\d*)$/.test(raw)) throw new Error('bad integer');
+      pos = end + 1;
+      return { type: 'int', value: Number(raw) };
+    }
+    if (byte === 0x6c) {
+      pos += 1;
+      const list = [];
+      while (true) {
+        if (pos >= buffer.length) throw new Error('unterminated list');
+        if (buffer[pos] === 0x65) {
+          pos += 1;
+          return { type: 'list', value: list };
+        }
+        list.push(parseValue());
+      }
+    }
+    if (byte === 0x64) {
+      pos += 1;
+      const dict = new Map();
+      while (true) {
+        if (pos >= buffer.length) throw new Error('unterminated dictionary');
+        if (buffer[pos] === 0x65) {
+          pos += 1;
+          return { type: 'dict', value: dict };
+        }
+        const key = parseValue();
+        if (key.type !== 'bytes') throw new Error('dictionary key must be bytes');
+        const value = parseValue();
+        dict.set(key.value.toString('latin1'), value);
+      }
+    }
+    if (byte >= 0x30 && byte <= 0x39) {
+      const colon = buffer.indexOf(0x3a, pos);
+      if (colon < 0) throw new Error('bad byte string length');
+      const rawLength = buffer.toString('ascii', pos, colon);
+      if (!/^(?:0|[1-9]\d*)$/.test(rawLength)) throw new Error('bad byte string length');
+      const length = Number(rawLength);
+      if (!Number.isSafeInteger(length) || length < 0) throw new Error('bad byte string length');
+      pos = colon + 1;
+      if (pos + length > buffer.length) throw new Error('byte string past end');
+      const value = buffer.subarray(pos, pos + length);
+      pos += length;
+      return { type: 'bytes', value };
+    }
+    throw new Error('unknown bencode token');
+  }
+  const root = parseValue();
+  if (pos !== buffer.length) throw new Error('trailing bencode data');
+  return root;
+}
+
+function decodeTorrentBase64(raw) {
+  if (typeof raw !== 'string') throw new ApiError(422, 'bad_torrent');
+  const compact = raw.replace(/[\t\n\f\r ]+/g, '');
+  if (compact === '') throw new ApiError(422, 'bad_torrent');
+  if (compact.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(compact)) {
+    throw new ApiError(422, 'bad_torrent');
+  }
+  const decoded = Buffer.from(compact, 'base64');
+  if (decoded.length === 0) throw new ApiError(422, 'bad_torrent');
+  if (decoded.length > MAX_TORRENT_DECODED_BYTES) throw new ApiError(413, 'body_too_large');
+  return decoded;
+}
+
+function bencodeName(root) {
+  if (!root || root.type !== 'dict') throw new Error('torrent must be a dictionary');
+  const info = root.value.get('info');
+  if (!info || info.type !== 'dict') return null;
+  const nameNode = info.value.get('name');
+  if (!nameNode || nameNode.type !== 'bytes') return null;
+  const name = nameNode.value.toString('utf8').trim();
+  return name === '' ? null : name;
+}
+
+function makeTorrentFiles(name, fileCount, listedCount) {
+  const files = [];
+  let total = 0;
+  for (let index = 1; index <= fileCount; index += 1) {
+    const size = fileCount >= 1000 ? 1048576 : 4194304 + ((index - 1) % 3) * 1048576;
+    total += size;
+    if (index <= listedCount) {
+      files.push({
+        index,
+        path: `${name}/file-${String(index).padStart(4, '0')}.bin`,
+        total_bytes: size,
+      });
+    }
+  }
+  return { files, total_bytes: total };
 }
 
 function sendJson(res, status, body) {
@@ -324,7 +434,9 @@ function sendJson(res, status, body) {
 }
 
 function sendError(res, error) {
-  sendJson(res, error.status, { error: errorObject(error.code, error.message) });
+  const payload = errorObject(error.code, error.message);
+  if (error.details) Object.assign(payload, error.details);
+  sendJson(res, error.status, { error: payload });
 }
 
 function baseFsDirs() {
@@ -387,9 +499,9 @@ function makeMagnetFiles(name, totalBytes, completedBytes) {
   const second = Math.floor(total / 4);
   const third = total - first - second;
   const files = [
-    { path: `${name}/01 - First.bin`, total_bytes: first, completed_bytes: 0 },
-    { path: `${name}/02 - Second.bin`, total_bytes: second, completed_bytes: 0 },
-    { path: `${name}/03 - Third.bin`, total_bytes: third, completed_bytes: 0 },
+    { index: 1, path: `${name}/01 - First.bin`, total_bytes: first, completed_bytes: 0 },
+    { index: 2, path: `${name}/02 - Second.bin`, total_bytes: second, completed_bytes: 0 },
+    { index: 3, path: `${name}/03 - Third.bin`, total_bytes: third, completed_bytes: 0 },
   ];
   let remaining = Math.max(0, Math.min(completedBytes, total));
   for (const file of files) {
@@ -437,6 +549,8 @@ export function createMockServer(options = {}) {
   let engineState = 'running';
   let pushEnabled = true;
   let pushPublicKey = DEFAULT_PUSH_KEY;
+  let maxOverallDownloadLimitBps = 0;
+  let defaultDownloadLimitBps = 0;
   let nextDownloadId = 1;
   let nextProbeId = 1;
   let nextLocationId = 1;
@@ -490,6 +604,42 @@ export function createMockServer(options = {}) {
     });
   }
 
+  function normalizeLiveFields(download) {
+    if (download.queue_position === undefined) download.queue_position = null;
+    if (typeof download.stalled !== 'boolean') download.stalled = false;
+    if (download.stalled_since_ms === undefined) download.stalled_since_ms = null;
+    if (download.status !== 'queued') download.queue_position = null;
+    if (!download.stalled) download.stalled_since_ms = null;
+    return download;
+  }
+
+  function refreshQueuePositions({ emit = false } = {}) {
+    const queued = [...downloads.values()].filter((download) => download.status === 'queued');
+    queued.sort((a, b) => {
+      const pa = Number.isInteger(a.queue_position) ? a.queue_position : Number.MAX_SAFE_INTEGER;
+      const pb = Number.isInteger(b.queue_position) ? b.queue_position : Number.MAX_SAFE_INTEGER;
+      if (pa !== pb) return pa - pb;
+      if (a.added_at_ms !== b.added_at_ms) return a.added_at_ms - b.added_at_ms;
+      return a.id - b.id;
+    });
+    const changed = [];
+    queued.forEach((download, index) => {
+      if (download.queue_position !== index) {
+        download.queue_position = index;
+        changed.push(download);
+      }
+    });
+    for (const download of downloads.values()) {
+      if (download.status !== 'queued' && download.queue_position !== null) {
+        download.queue_position = null;
+      }
+    }
+    if (emit) {
+      for (const download of changed) emitDownload(download, true);
+    }
+    return changed;
+  }
+
   function serverInfo() {
     let speed = 0;
     let active = 0;
@@ -519,6 +669,8 @@ export function createMockServer(options = {}) {
       active_count: active,
       completed_total: completed,
       failed_total: failed,
+      max_overall_download_limit_bps: maxOverallDownloadLimitBps,
+      default_download_limit_bps: defaultDownloadLimitBps,
     };
   }
 
@@ -544,6 +696,9 @@ export function createMockServer(options = {}) {
       added_at_ms: download.added_at_ms,
       started_at_ms: download.started_at_ms,
       finished_at_ms: download.finished_at_ms,
+      queue_position: download.status === 'queued' ? (download.queue_position ?? null) : null,
+      stalled: download.stalled === true,
+      stalled_since_ms: download.stalled === true ? (download.stalled_since_ms ?? null) : null,
     };
   }
 
@@ -702,6 +857,7 @@ export function createMockServer(options = {}) {
       if (current.kind === 'magnet') {
         current.file_count = 3;
         current.files = makeMagnetFiles(current.name, totalBytes, 0).map((file) => ({
+          index: file.index,
           path: file.path,
           total_bytes: file.total_bytes,
         }));
@@ -775,6 +931,7 @@ export function createMockServer(options = {}) {
     if (host === 'notfound.test') return { mode: 'notfound' };
     if (host === 'timeout.test') return { mode: 'timeout' };
     if (host === 'fast.test') return { mode: 'fast' };
+    if (host === 'stalled.test') return { mode: 'stalled' };
     return { mode: 'ok' };
   }
 
@@ -800,6 +957,59 @@ export function createMockServer(options = {}) {
     probeMeta.set(id, probeMetaFor(link.source, link.host));
     emitProbe(probe);
     scheduleProbeResolution(id);
+    return probe;
+  }
+
+  function handleCreateTorrentProbe(body) {
+    if (engineState === 'unavailable') throw new ApiError(503, 'engine_unavailable');
+    const decoded = decodeTorrentBase64(body.torrent_base64);
+    let infoName = null;
+    try {
+      const root = parseBencode(decoded);
+      infoName = bencodeName(root);
+    } catch {
+      throw new ApiError(422, 'bad_torrent');
+    }
+
+    let filename = null;
+    if (body.filename !== undefined && body.filename !== null) {
+      if (typeof body.filename !== 'string') throw new ApiError(422, 'bad_name');
+      const base = path.posix.basename(body.filename.trim());
+      if (base !== '') filename = base;
+    }
+    const marker = (filename ?? (infoName ? `${infoName}.torrent` : 'torrent')).toLowerCase();
+    const isHuge = marker === 'huge.torrent';
+    const isNoSpace = marker === 'nospace.torrent';
+    const fallbackName = filename ? filename.replace(/\.torrent$/i, '') : null;
+    let name = infoName || fallbackName || 'torrent';
+    if (isHuge) name = 'huge';
+    if (isNoSpace) name = 'nospace';
+
+    const fileCount = isHuge ? 1500 : 3;
+    const listedCount = isHuge ? 1000 : 3;
+    const { files, total_bytes } = makeTorrentFiles(name, fileCount, listedCount);
+    const source = filename ?? `${name}.torrent`;
+    const now = Date.now();
+    const id = nextProbeId;
+    nextProbeId += 1;
+    const probe = {
+      id,
+      status: 'ready',
+      kind: 'torrent',
+      source,
+      host: null,
+      name,
+      total_bytes,
+      file_count: fileCount,
+      files,
+      peers: null,
+      started_at_ms: now,
+      error: null,
+      duplicate_of: findUnfinishedDuplicate(source),
+    };
+    probes.set(id, probe);
+    probeMeta.set(id, { mode: 'torrent' });
+    emitProbe(probe);
     return probe;
   }
 
@@ -833,6 +1043,9 @@ export function createMockServer(options = {}) {
       added_at_ms: finishedAt - 5000,
       started_at_ms: finishedAt - 4000,
       finished_at_ms: finishedAt,
+      queue_position: null,
+      stalled: false,
+      stalled_since_ms: null,
     };
     downloads.set(id, download);
     downloadExtras.set(id, {
@@ -858,7 +1071,7 @@ export function createMockServer(options = {}) {
       'download.failed.json',
     ];
     for (const fixtureName of names) {
-      const fixture = cloneJson(readFixture(fixtureName));
+      const fixture = normalizeLiveFields(cloneJson(readFixture(fixtureName)));
       downloads.set(fixture.id, fixture);
       if (fixture.status === 'failed') {
         downloadExtras.set(fixture.id, { average_speed_bps: 0, files: [] });
@@ -900,6 +1113,8 @@ export function createMockServer(options = {}) {
     engineState = 'running';
     pushEnabled = true;
     pushPublicKey = DEFAULT_PUSH_KEY;
+    maxOverallDownloadLimitBps = 0;
+    defaultDownloadLimitBps = 0;
     nextDownloadId = 1;
     nextProbeId = 1;
 
@@ -945,6 +1160,9 @@ export function createMockServer(options = {}) {
           added_at_ms: now + index,
           started_at_ms: now + index,
           finished_at_ms: null,
+          queue_position: null,
+          stalled: false,
+          stalled_since_ms: null,
         };
         downloads.set(id, download);
         downloadExtras.set(id, {
@@ -970,11 +1188,38 @@ export function createMockServer(options = {}) {
       nextProbeId = 8;
     }
 
+    for (const download of downloads.values()) normalizeLiveFields(download);
+    refreshQueuePositions();
+
     if (chosen === 'engine_restarting') engineState = 'restarting';
     if (chosen === 'engine_unavailable') engineState = 'unavailable';
     if (chosen === 'push_disabled') {
       pushEnabled = false;
       pushPublicKey = null;
+    }
+    if (chosen === 'queued_many') {
+      const baseQueued = downloads.get(40);
+      if (baseQueued) {
+        for (const extra of [
+          { id: 46, name: 'queued-second.iso', addedAt: baseQueued.added_at_ms - 1000 },
+          { id: 47, name: 'queued-third.iso', addedAt: baseQueued.added_at_ms - 2000 },
+        ]) {
+          const item = normalizeLiveFields({
+            ...cloneJson(baseQueued),
+            id: extra.id,
+            name: extra.name,
+            source: `https://releases.example.org/${extra.name}`,
+            path: `/home/sam/Downloads/${extra.name}`,
+            added_at_ms: extra.addedAt,
+          });
+          downloads.set(extra.id, item);
+          downloadExtras.set(extra.id, {
+            average_speed_bps: 0,
+            files: makeFilesForSingle(item),
+          });
+        }
+        refreshQueuePositions();
+      }
     }
   }
 
@@ -986,6 +1231,7 @@ export function createMockServer(options = {}) {
 
     for (const download of downloads.values()) {
       if (download.status !== 'downloading') continue;
+      if (download.stalled || !(download.speed_bps > 0)) continue;
       const previousCompleted = download.completed_bytes;
       const increment = Math.max(1, Math.floor(download.speed_bps * deltaSeconds));
       let nextCompleted;
@@ -1011,6 +1257,9 @@ export function createMockServer(options = {}) {
         download.connections = 0;
         download.finished_at_ms = now;
         download.error = null;
+        download.queue_position = null;
+        download.stalled = false;
+        download.stalled_since_ms = null;
         if (download.path === null) {
           download.path = `${download.dir}/${download.name}`;
         }
@@ -1051,16 +1300,19 @@ export function createMockServer(options = {}) {
     tickTimer = null;
   }
 
-  async function readJsonBody(req, { allowEmpty = true, requireObject = true } = {}) {
+  async function readJsonBody(
+    req,
+    { allowEmpty = true, requireObject = true, maxBytes = MAX_BODY_BYTES } = {},
+  ) {
     const declaredLength = Number(req.headers['content-length'] || 0);
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
       throw new ApiError(413, 'body_too_large');
     }
     const chunks = [];
     let total = 0;
     for await (const chunk of req) {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         throw new ApiError(413, 'body_too_large');
       }
       chunks.push(chunk);
@@ -1219,6 +1471,46 @@ export function createMockServer(options = {}) {
       overrideName = body.name;
     }
 
+    let ignoreSpaceCheck = false;
+    if (body.ignore_space_check !== undefined && body.ignore_space_check !== null) {
+      if (typeof body.ignore_space_check !== 'boolean') throw new ApiError(422, 'bad_request');
+      ignoreSpaceCheck = body.ignore_space_check;
+    }
+
+    let selectFiles = null;
+    if (body.select_files !== undefined && body.select_files !== null) {
+      if (!Array.isArray(body.select_files) || body.select_files.length === 0) {
+        throw new ApiError(422, 'bad_request');
+      }
+      if (probe.kind !== 'magnet' && probe.kind !== 'torrent') {
+        throw new ApiError(422, 'bad_request');
+      }
+      const chosen = new Set();
+      for (const rawIndex of body.select_files) {
+        if (!Number.isSafeInteger(rawIndex) || rawIndex < 1) {
+          throw new ApiError(422, 'bad_request');
+        }
+        if (probe.file_count > 0 && rawIndex > probe.file_count) {
+          throw new ApiError(422, 'bad_request');
+        }
+        chosen.add(rawIndex);
+      }
+      selectFiles = chosen;
+    }
+
+    const isNoSpace =
+      probe.host === 'nospace.test' ||
+      probe.name.toLowerCase().includes('nospace') ||
+      (overrideName !== null && overrideName.toLowerCase().includes('nospace'));
+    if (!ignoreSpaceCheck && isNoSpace) {
+      throw new ApiError(
+        422,
+        'insufficient_space',
+        'Not enough free disk space in the target folder.',
+        { needed_bytes: 5368709120, available_bytes: 1073741824 },
+      );
+    }
+
     clearTimersFor(`probe:${probe.id}`);
     probes.delete(probe.id);
     probeMeta.delete(probe.id);
@@ -1227,16 +1519,19 @@ export function createMockServer(options = {}) {
     const now = Date.now();
     const id = nextDownloadId;
     nextDownloadId += 1;
-    const name = probe.kind === 'magnet' ? probe.name : (overrideName ?? probe.name);
+    const name =
+      probe.kind === 'http' || probe.kind === 'ftp' ? (overrideName ?? probe.name) : probe.name;
     const magic = probeMetaFor(probe.source, probe.host);
     const failedMagic = magic.mode === 'notfound' || magic.mode === 'timeout';
+    const stalledMagic = magic.mode === 'stalled';
     const preparingMagnet = probe.kind === 'magnet' && probe.status !== 'ready';
     let status = 'downloading';
     if (failedMagic && probe.status === 'failed') status = 'downloading';
     if (preparingMagnet) status = 'preparing';
 
+    const isSelected = (fileIndex) => selectFiles === null || selectFiles.has(fileIndex);
     let totalBytes = probe.total_bytes;
-    if (probe.kind !== 'magnet') totalBytes = totalBytes ?? 524288000;
+    if (probe.kind !== 'magnet' && probe.kind !== 'torrent') totalBytes = totalBytes ?? 524288000;
     let pathValue = null;
     let fileCount = probe.file_count;
     let files = [];
@@ -1245,14 +1540,29 @@ export function createMockServer(options = {}) {
       if (status === 'downloading') {
         pathValue = `${chosenDir}/${name}`;
         if (probe.files.length > 0) {
-          files = probe.files.map((file) => ({
-            path: file.path,
-            total_bytes: file.total_bytes,
-            completed_bytes: 0,
-          }));
+          files = probe.files.map((file, index) => {
+            const fileIndex = file.index ?? index + 1;
+            return {
+              index: fileIndex,
+              path: file.path,
+              total_bytes: file.total_bytes,
+              completed_bytes: 0,
+              selected: isSelected(fileIndex),
+            };
+          });
           if (!fileCount || fileCount < files.length) fileCount = files.length;
         } else {
-          files = makeMagnetFiles(name, totalBytes ?? 524288000, 0);
+          const generated = makeMagnetFiles(name, totalBytes ?? 524288000, 0);
+          files = generated.map((file, index) => {
+            const fileIndex = file.index ?? index + 1;
+            return {
+              index: fileIndex,
+              path: file.path,
+              total_bytes: file.total_bytes,
+              completed_bytes: 0,
+              selected: isSelected(fileIndex),
+            };
+          });
           fileCount = files.length;
         }
         if (!totalBytes) {
@@ -1262,19 +1572,51 @@ export function createMockServer(options = {}) {
         files = [];
         if (!fileCount) fileCount = 3;
       }
+    } else if (probe.kind === 'torrent') {
+      pathValue = `${chosenDir}/${name}`;
+      if (totalBytes === null) {
+        totalBytes = probe.files.reduce((sum, file) => sum + file.total_bytes, 0);
+      }
+      if (!totalBytes || totalBytes <= 0) totalBytes = 524288000;
+      if (probe.files.length > 0) {
+        files = probe.files.map((file, index) => {
+          const fileIndex = file.index ?? index + 1;
+          return {
+            index: fileIndex,
+            path: file.path,
+            total_bytes: file.total_bytes,
+            completed_bytes: 0,
+            selected: isSelected(fileIndex),
+          };
+        });
+        if (!fileCount || fileCount < files.length) fileCount = files.length;
+      } else {
+        files = [
+          {
+            index: 1,
+            path: name,
+            total_bytes: totalBytes,
+            completed_bytes: 0,
+            selected: isSelected(1),
+          },
+        ];
+        if (!fileCount) fileCount = 1;
+      }
     } else {
       pathValue = `${chosenDir}/${name}`;
       files = [
         {
+          index: 1,
           path: name,
           total_bytes: totalBytes,
           completed_bytes: 0,
+          selected: true,
         },
       ];
       fileCount = 1;
     }
 
-    const speed = status === 'downloading' ? 5242880 : 0;
+    const speed = status === 'downloading' && !stalledMagic ? 5242880 : 0;
     const download = {
       id,
       kind: probe.kind,
@@ -1289,16 +1631,24 @@ export function createMockServer(options = {}) {
       completed_bytes: 0,
       speed_bps: speed,
       eta_seconds:
-        status === 'downloading' && totalBytes !== null && speed > 0
+        status === 'downloading' && !stalledMagic && totalBytes !== null && speed > 0
           ? Math.ceil(totalBytes / speed)
           : null,
-      connections: status === 'downloading' ? 8 : probe.kind === 'magnet' ? 6 : 0,
-      seeders: probe.kind === 'magnet' ? (status === 'downloading' ? 4 : 0) : null,
+      connections: status === 'downloading' && !stalledMagic ? 8 : status === 'preparing' ? 6 : 0,
+      seeders:
+        probe.kind === 'magnet' || probe.kind === 'torrent'
+          ? status === 'downloading' && !stalledMagic
+            ? 4
+            : 0
+          : null,
       file_count: fileCount,
       error: null,
       added_at_ms: now,
       started_at_ms: now,
       finished_at_ms: null,
+      queue_position: null,
+      stalled: stalledMagic,
+      stalled_since_ms: stalledMagic ? now : null,
     };
     downloads.set(id, download);
     downloadExtras.set(id, {
@@ -1328,6 +1678,8 @@ export function createMockServer(options = {}) {
           current.file_count = Math.max(current.file_count || 0, nextFiles.length);
           current.eta_seconds = Math.ceil(finalTotal / current.speed_bps);
           current.started_at_ms = Date.now();
+          current.stalled = false;
+          current.stalled_since_ms = null;
           if (extras) {
             extras.files = nextFiles;
             extras.average_speed_bps = current.speed_bps;
@@ -1354,6 +1706,8 @@ export function createMockServer(options = {}) {
           current.connections = 0;
           current.seeders = null;
           current.finished_at_ms = Date.now();
+          current.stalled = false;
+          current.stalled_since_ms = null;
           emitDownload(current, true);
           emitServer(true);
         },
@@ -1373,6 +1727,8 @@ export function createMockServer(options = {}) {
           current.connections = 0;
           current.seeders = null;
           current.finished_at_ms = Date.now();
+          current.stalled = false;
+          current.stalled_since_ms = null;
           emitDownload(current, true);
           emitServer(true);
         },
@@ -1390,11 +1746,16 @@ export function createMockServer(options = {}) {
       throw new ApiError(409, 'bad_status');
     }
     clearDownloadTransition(download.id);
+    const wasQueued = download.status === 'queued';
     download.status = 'paused';
     download.speed_bps = 0;
     download.eta_seconds = null;
     download.connections = 0;
+    download.queue_position = null;
+    download.stalled = false;
+    download.stalled_since_ms = null;
     if (download.seeders !== null) download.seeders = 0;
+    if (wasQueued) refreshQueuePositions({ emit: true });
     emitDownload(download, true);
     emitServer(true);
     return publicDownload(download);
@@ -1407,7 +1768,10 @@ export function createMockServer(options = {}) {
     download.status = 'downloading';
     download.speed_bps = 5242880;
     download.connections = 8;
-    if (download.kind === 'magnet') download.seeders = 4;
+    download.queue_position = null;
+    download.stalled = false;
+    download.stalled_since_ms = null;
+    if (download.kind === 'magnet' || download.kind === 'torrent') download.seeders = 4;
     if (download.path === null) download.path = `${download.dir}/${download.name}`;
     download.started_at_ms = download.started_at_ms ?? Date.now();
     download.eta_seconds = Math.max(
@@ -1423,15 +1787,23 @@ export function createMockServer(options = {}) {
   }
 
   function handleRetryDownload(download) {
-    if (download.status !== 'failed') throw new ApiError(409, 'bad_status');
+    const stalledActive =
+      (download.status === 'downloading' || download.status === 'preparing') &&
+      download.stalled === true;
+    if (download.status !== 'failed' && !stalledActive) {
+      throw new ApiError(409, 'bad_status');
+    }
     if (engineState === 'unavailable') throw new ApiError(503, 'engine_unavailable');
     if (download.total_bytes === null) download.total_bytes = 524288000;
     download.status = 'downloading';
     download.error = null;
     download.finished_at_ms = null;
+    download.queue_position = null;
+    download.stalled = false;
+    download.stalled_since_ms = null;
     download.speed_bps = 5242880;
     download.connections = 8;
-    if (download.kind === 'magnet') download.seeders = 4;
+    if (download.kind === 'magnet' || download.kind === 'torrent') download.seeders = 4;
     if (download.path === null) download.path = `${download.dir}/${download.name}`;
     download.started_at_ms = download.started_at_ms ?? Date.now();
     download.eta_seconds = Math.max(
@@ -1448,6 +1820,54 @@ export function createMockServer(options = {}) {
     emitDownload(download, true);
     emitServer(true);
     return publicDownload(download);
+  }
+
+  function handleQueueAction(download, action) {
+    if (!['top', 'up', 'down'].includes(action)) {
+      throw new ApiError(422, 'bad_request');
+    }
+    if (download.status !== 'queued') throw new ApiError(409, 'bad_status');
+    const queued = [...downloads.values()].filter((item) => item.status === 'queued');
+    queued.sort((a, b) => {
+      const pa = Number.isInteger(a.queue_position) ? a.queue_position : Number.MAX_SAFE_INTEGER;
+      const pb = Number.isInteger(b.queue_position) ? b.queue_position : Number.MAX_SAFE_INTEGER;
+      if (pa !== pb) return pa - pb;
+      if (a.added_at_ms !== b.added_at_ms) return a.added_at_ms - b.added_at_ms;
+      return a.id - b.id;
+    });
+    queued.forEach((item, index) => {
+      item.queue_position = index;
+    });
+    const from = queued.indexOf(download);
+    let target = from;
+    if (action === 'top') target = 0;
+    else if (action === 'up') target = Math.max(0, from - 1);
+    else if (action === 'down') target = Math.min(queued.length - 1, from + 1);
+    if (target !== from) {
+      queued.splice(from, 1);
+      queued.splice(target, 0, download);
+    }
+    queued.forEach((item, index) => {
+      item.queue_position = index;
+    });
+    for (const item of queued) emitDownload(item, true);
+    return publicDownload(download);
+  }
+
+  function handleUpdateSettings(body) {
+    if (!Object.prototype.hasOwnProperty.call(body, 'max_overall_download_limit_bps')) {
+      throw new ApiError(422, 'missing_parameter');
+    }
+    const next = body.max_overall_download_limit_bps;
+    if (next === null) {
+      maxOverallDownloadLimitBps = defaultDownloadLimitBps;
+    } else if (Number.isSafeInteger(next) && next >= 0) {
+      maxOverallDownloadLimitBps = next;
+    } else {
+      throw new ApiError(422, 'bad_request');
+    }
+    emitServer(true);
+    return serverInfo();
   }
 
   function frameworkList(pathValue, includeHidden) {
@@ -1786,6 +2206,12 @@ export function createMockServer(options = {}) {
       return;
     }
 
+    if (pathname === '/api/probes/torrent' && method === 'POST') {
+      const body = await readJsonBody(req, { maxBytes: MAX_TORRENT_BODY_BYTES });
+      sendJson(res, 200, publicProbe(handleCreateTorrentProbe(body)));
+      return;
+    }
+
     if (pathname.startsWith('/api/probes/')) {
       const rest = pathname.slice('/api/probes/'.length);
       const parts = rest.split('/');
@@ -1913,6 +2339,14 @@ export function createMockServer(options = {}) {
         sendJson(res, 200, handleRetryDownload(download));
         return;
       }
+      if (parts.length === 2 && parts[1] === 'queue' && method === 'POST') {
+        if (!downloadId) throw new ApiError(404, 'download_not_found');
+        const download = downloads.get(downloadId);
+        if (!download) throw new ApiError(404, 'download_not_found');
+        const body = await readJsonBody(req);
+        sendJson(res, 200, handleQueueAction(download, body.action));
+        return;
+      }
       if (parts.length === 1 && method === 'DELETE') {
         if (!downloadId) throw new ApiError(404, 'download_not_found');
         const deleteFiles = searchParams.get('delete_files');
@@ -1923,14 +2357,22 @@ export function createMockServer(options = {}) {
         const download = downloads.get(downloadId);
         if (!download) throw new ApiError(404, 'download_not_found');
         clearDownloadTransition(download.id);
+        const wasQueued = download.status === 'queued';
         downloads.delete(download.id);
         downloadExtras.delete(download.id);
         lastDownloadEmit.delete(download.id);
         broadcast('download_removed', { id: download.id });
+        if (wasQueued) refreshQueuePositions({ emit: true });
         emitServer(true);
         sendJson(res, 204);
         return;
       }
+    }
+
+    if (pathname === '/api/settings' && method === 'PATCH') {
+      const body = await readJsonBody(req);
+      sendJson(res, 200, handleUpdateSettings(body));
+      return;
     }
 
     if (pathname === '/api/locations' && method === 'GET') {

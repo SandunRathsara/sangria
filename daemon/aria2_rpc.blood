@@ -44,6 +44,7 @@ priv struct Aria2FileDto {
     length: str = "",
     @std.Json(rename: "completedLength")
     completed_length: str = "",
+    selected: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -66,6 +67,8 @@ priv struct Aria2JobDto {
     dir: str = "",
     files: Vec<Aria2FileDto> = [],
     bittorrent: Option<Aria2BtDto> = .None,
+    @std.Json(rename: "infoHash")
+    info_hash: str = "",
     @std.Json(rename: "followedBy")
     followed_by: Vec<str> = [],
     following: str = "",
@@ -168,6 +171,7 @@ priv fn status_keys_json() -> str {
     out.push("\"dir\",")
     out.push("\"files\",")
     out.push("\"bittorrent\",")
+    out.push("\"infoHash\",")
     out.push("\"followedBy\",")
     out.push("\"following\"")
     out.push("]")
@@ -271,6 +275,52 @@ priv fn params_change_option(
     out
 }
 
+priv fn params_add_torrent(
+    secret: str,
+    torrent_b64: str,
+    options: Vec<Aria2Option>,
+) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(torrent_b64))
+    out.push(",[]")
+    out.push(",")
+    out.push(options_object_json(options))
+    out.push("]")
+    out
+}
+
+priv fn params_change_global_option(
+    secret: str,
+    options: Vec<Aria2Option>,
+) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(options_object_json(options))
+    out.push("]")
+    out
+}
+
+priv fn params_change_position(
+    secret: str,
+    gid: str,
+    pos: i64,
+    how: str,
+) -> str {
+    let out: str = "["
+    out.push(json_quote("token:$secret"))
+    out.push(",")
+    out.push(json_quote(gid))
+    out.push(",")
+    std.text.push_i64(mut out, pos)
+    out.push(",")
+    out.push(json_quote(how))
+    out.push("]")
+    out
+}
+
 priv fn params_change_option_verified(
     secret: str,
     gid: str,
@@ -305,11 +355,11 @@ priv fn params_multicall(secret: str) -> str {
     out
 }
 
-priv fn rpc_post(
+priv fn rpc_post_raw(
     rpc_port: u16,
     method: str,
     params_json: str,
-) -> str needs { http.Call } fails { SangriaError } {
+) -> (u16, str) needs { http.Call } fails { SangriaError } {
     let url: str = "http://127.0.0.1:$rpc_port/jsonrpc"
     let body: str = rpc_request_json(method, params_json)
     let base: http.ClientRequest = http.ClientRequest.post(url)
@@ -332,17 +382,37 @@ priv fn rpc_post(
         http.ClientError.Request { .. } => fail rpc_unavailable(),
         http.ClientError.Response { .. } => fail rpc_unavailable(),
     }
-    if resp.status != 200u16 {
+    let status: u16 = resp.status
+    if status != 200u16 && status != 400u16 {
         fail sangria_error(
             503u16,
             "engine_unavailable",
-            "Download engine returned HTTP status ${resp.status}.",
+            "Download engine returned HTTP status $status.",
         )
     }
-    resp.text() catch {
+    let text: str = resp.text() catch {
         http.ClientError.Request { .. } => fail rpc_unavailable(),
         http.ClientError.Response { .. } => fail rpc_bad_response(),
     }
+    (status, text)
+}
+
+priv fn rpc_post(
+    rpc_port: u16,
+    method: str,
+    params_json: str,
+) -> str needs { http.Call } fails { SangriaError } {
+    let raw: (u16, str) = rpc_post_raw(rpc_port, method, params_json)?
+    let status: u16 = raw.0
+    let text: str = raw.1
+    if status != 200u16 {
+        fail sangria_error(
+            503u16,
+            "engine_unavailable",
+            "Download engine returned HTTP status $status.",
+        )
+    }
+    text
 }
 
 priv fn decode_json<T: std.Json>(body: str) -> T fails { SangriaError } {
@@ -394,11 +464,16 @@ priv fn parse_opt_i64(raw: str) -> Option<i64> {
 }
 
 priv fn map_file(dto: Aria2FileDto) -> Aria2FileEntry {
+    let selected: bool = match dto.selected {
+        .Some(raw) => raw.trim() != "false",
+        .None => true,
+    }
     Aria2FileEntry {
         index: parse_u64_or(dto.index, 0u64),
         path: dto.path.clone(),
         length: parse_u64_or(dto.length, 0u64),
         completed_length: parse_u64_or(dto.completed_length, 0u64),
+        selected,
     }
 }
 
@@ -432,6 +507,7 @@ priv fn map_job(move dto: Aria2JobDto) -> Aria2Job {
         dir,
         files,
         bittorrent,
+        info_hash,
         followed_by,
         following,
     } = move dto
@@ -455,6 +531,11 @@ priv fn map_job(move dto: Aria2JobDto) -> Aria2Job {
     } else {
         .Some(following.clone())
     }
+    let info_hash_opt: Option<str> = if info_hash.is_empty() {
+        .None
+    } else {
+        .Some(info_hash.clone())
+    }
     Aria2Job {
         gid,
         status,
@@ -469,6 +550,7 @@ priv fn map_job(move dto: Aria2JobDto) -> Aria2Job {
         files: mapped_files,
         is_bittorrent,
         bt_name,
+        info_hash: info_hash_opt,
         followed_by,
         following: following_opt,
     }
@@ -635,6 +717,75 @@ priv fn rpc_get_option_map(
         (.Some(v), .None) => v,
         (.None, .None) => fail rpc_bad_response(),
     }
+}
+
+priv fn global_option_map_to_vec(
+    map: std.json.Value,
+) -> Result<Vec<Aria2Option>, SangriaError> {
+    match map {
+        .Object { keys, values } => {
+            if keys.len() != values.len() {
+                return .Err(rpc_bad_response())
+            }
+            let out: Vec<Aria2Option> = Vec.new<Aria2Option>()
+            let count: u64 = keys.len()
+            loop (i: u64 = 0u64) {
+                if i >= count {
+                    break
+                }
+                let name: str = keys.get(i)
+                match values.get(i) {
+                    .Str { value } => out.push(Aria2Option {
+                        key: name.clone(),
+                        value: value.clone(),
+                    }),
+                    _ => return .Err(rpc_bad_response()),
+                }
+                continue(i + 1u64)
+            }
+            .Ok(out)
+        },
+        _ => .Err(rpc_bad_response()),
+    }
+}
+
+priv fn rpc_get_global_option_map(
+    rpc_port: u16,
+    secret: str,
+) -> std.json.Value needs { http.Call } fails { SangriaError } {
+    let params: str = params_token(secret)
+    let body: str = rpc_post(rpc_port, "aria2.getGlobalOption", params)?
+    let env: ValueEnvelope = decode_json<ValueEnvelope>(body)?
+    match (env.result, env.error) {
+        (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+        (.Some(v), .None) => v,
+        (.None, .None) => fail rpc_bad_response(),
+    }
+}
+
+priv fn rpc_add_torrent_error(
+    code: i64,
+    raw_message: str,
+    secret: str,
+) -> SangriaError {
+    let lower: str = std.text.ascii_lower_str(raw_message)
+    if lower.contains("bencode")
+        || lower.contains("failed to parse")
+        || lower.contains("torrent file")
+        || lower.contains("invalid torrent")
+        || lower.contains("torrent metainfo")
+        || lower.contains("piece hash")
+        || lower.contains("directory traversal")
+        || lower.contains("path is empty")
+        || lower.contains("does not allow negative")
+    {
+        return sangria_error(
+            422u16,
+            "bad_torrent",
+            "The torrent file is invalid.",
+        )
+    }
+    rpc_error(code, raw_message, secret)
 }
 
 priv fn subcall_result(
@@ -860,5 +1011,97 @@ pub layer Aria2.Rpc(
         let secret: str = read_secret(secret_box)
         let params: str = params_token(secret)
         let _ = rpc_call_string(rpc_port, "aria2.shutdown", params, secret)?
+    }
+
+    fn add_torrent(torrent_b64: str, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_add_torrent(secret, torrent_b64, options)
+        let raw: (u16, str) =
+            rpc_post_raw(rpc_port, "aria2.addTorrent", params)?
+        let status: u16 = raw.0
+        let body: str = raw.1
+        let env: StringEnvelope = decode_json<StringEnvelope>(body)?
+        let gid: str = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_add_torrent_error(e.code, e.message, secret),
+            (.Some(value), .None) => {
+                if status != 200u16 {
+                    fail rpc_bad_response()
+                }
+                value
+            },
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        if gid.is_empty() {
+            fail rpc_bad_response()
+        }
+        gid
+    }
+
+    fn change_global_option(options: Vec<Aria2Option>) fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_change_global_option(secret, options)
+        let reply: str = rpc_call_string(
+            rpc_port,
+            "aria2.changeGlobalOption",
+            params,
+            secret,
+        )?
+        if reply != "OK" {
+            fail rpc_bad_response()
+        }
+        let option_map: std.json.Value = rpc_get_global_option_map(rpc_port, secret)?
+        match verify_option_changes(options, option_map) {
+            .Ok(()) => (),
+            .Err(first_err) => {
+                let settled: bool = false
+                let last_error: SangriaError = first_err
+                loop (attempt: u64 = 0u64) {
+                    if attempt >= 5u64 {
+                        break
+                    }
+                    std.time.sleep(std.time.millis(25i64))
+                    let refreshed: std.json.Value =
+                        rpc_get_global_option_map(rpc_port, secret)?
+                    match verify_option_changes(options, refreshed) {
+                        .Ok(()) => {
+                            settled = true
+                            break
+                        },
+                        .Err(err) => {
+                            last_error = err
+                        },
+                    }
+                    continue(attempt + 1u64)
+                }
+                if !settled {
+                    fail last_error
+                }
+            },
+        }
+    }
+
+    fn get_global_option() -> Vec<Aria2Option> fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let map: std.json.Value = rpc_get_global_option_map(rpc_port, secret)?
+        match global_option_map_to_vec(map) {
+            .Ok(options) => options,
+            .Err(err) => fail err,
+        }
+    }
+
+    fn change_position(gid: str, pos: i64, how: str) -> u64 fails { SangriaError } {
+        let secret: str = read_secret(secret_box)
+        let params: str = params_change_position(secret, gid, pos, how)
+        let body: str = rpc_post(rpc_port, "aria2.changePosition", params)?
+        let env: ValueEnvelope = decode_json<ValueEnvelope>(body)?
+        let result: std.json.Value = match (env.result, env.error) {
+            (_, .Some(e)) => fail rpc_error(e.code, e.message, secret),
+            (.Some(v), .None) => v,
+            (.None, .None) => fail rpc_bad_response(),
+        }
+        match result.as_u64() {
+            .Some(position) => position,
+            .None => fail rpc_bad_response(),
+        }
     }
 }

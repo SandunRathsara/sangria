@@ -5,6 +5,7 @@ namespace sangria
 
 pub service Aria2 {
     fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError };
+    fn add_torrent(torrent_b64: str, options: Vec<Aria2Option>) -> str fails { SangriaError };
     fn tell_all() -> Aria2AllJobs fails { SangriaError };
     fn tell_status(gid: str) -> Aria2Job fails { SangriaError };
     fn get_files(gid: str) -> Vec<Aria2FileEntry> fails { SangriaError };
@@ -13,9 +14,16 @@ pub service Aria2 {
     fn remove(gid: str, force: bool) fails { SangriaError };
     fn remove_result(gid: str) fails { SangriaError };
     fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError };
+    fn change_global_option(options: Vec<Aria2Option>) fails { SangriaError };
+    fn get_global_option() -> Vec<Aria2Option> fails { SangriaError };
+    fn change_position(gid: str, pos: i64, how: str) -> u64 fails { SangriaError };
     fn version() -> str fails { SangriaError };
     fn save_session() fails { SangriaError };
     fn shutdown() fails { SangriaError };
+}
+
+pub service DiskSpace {
+    fn stat_dir(dir: str) -> DiskSpaceInfo fails { SangriaError };
 }
 
 pub service Supervisor {
@@ -33,6 +41,11 @@ pub service Store {
     fn save_push(file: PushFile) fails { SangriaError };
     fn load_vapid() -> Option<VapidFile> fails { SangriaError };
     fn save_vapid(file: VapidFile) fails { SangriaError };
+    fn load_settings() -> SettingsFile fails { SangriaError };
+    fn save_settings(file: SettingsFile) fails { SangriaError };
+    fn save_torrent(id: u64, bytes: Vec<u8>) fails { SangriaError };
+    fn load_torrent(id: u64) -> Option<Vec<u8>> fails { SangriaError };
+    fn delete_torrent(id: u64) fails { SangriaError };
 }
 
 pub service Locations {
@@ -49,9 +62,15 @@ pub service Locations {
 pub service Probes {
     fn list() -> Vec<Probe>;
     fn create(text: str, now_ms: u64) -> CreateProbesResponse fails { SangriaError };
+    fn create_torrent(
+        filename: Option<str>,
+        torrent_b64: str,
+        now_ms: u64,
+    ) -> Probe fails { SangriaError };
     fn get(id: u64) -> Probe fails { SangriaError };
     fn retry(id: u64, now_ms: u64) -> Probe fails { SangriaError };
     fn cancel(id: u64);
+    fn peek(id: u64) -> TakenProbe fails { SangriaError };
     fn take(id: u64) -> TakenProbe fails { SangriaError };
     fn tick(jobs: Aria2AllJobs, now_ms: u64);
 }
@@ -64,6 +83,8 @@ pub service Engine {
     fn pause(id: u64, now_ms: u64) -> Download fails { SangriaError };
     fn resume(id: u64, now_ms: u64) -> Download fails { SangriaError };
     fn retry(id: u64, now_ms: u64) -> Download fails { SangriaError };
+    fn reorder_queue(id: u64, action: str) -> Download fails { SangriaError };
+    fn update_settings(req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError };
     fn remove(id: u64, delete_files: bool) fails { SangriaError };
     fn pause_all(now_ms: u64) -> u64 fails { SangriaError };
     fn resume_all(now_ms: u64) -> u64 fails { SangriaError };
@@ -85,6 +106,22 @@ pub service Push {
 }
 
 // Compiling baseline fake/noop layers for contract checks and unit tests.
+
+pub layer DiskSpace.Fixed(info: DiskSpaceInfo): DiskSpace {
+    fn stat_dir(_dir: str) -> DiskSpaceInfo fails { SangriaError } {
+        info.clone()
+    }
+}
+
+pub layer DiskSpace.Unlimited: DiskSpace {
+    fn stat_dir(_dir: str) -> DiskSpaceInfo fails { SangriaError } {
+        DiskSpaceInfo {
+            mount_point: "/",
+            available_bytes: 1_099_511_627_776u64,
+            total_bytes: 2_199_023_255_552u64,
+        }
+    }
+}
 
 pub layer Supervisor.Fixed(info: EngineInfo): Supervisor {
     fn state() -> EngineInfo { info.clone() }

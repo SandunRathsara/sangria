@@ -1,7 +1,7 @@
 namespace sangria
 
 test "version constant is semver" {
-    assert VERSION == "0.3.0"
+    assert VERSION == "0.4.0"
 }
 
 test "doctor parsers handle aria2 and tailscale output" {
@@ -64,7 +64,7 @@ test "sangria exchange wires all routes, guard, security headers, and static SPA
                 Probes.Live(probes_st, "/data/probe", "/home/u/Downloads", active_for_probes),
                 Push.Off,
             } {
-                provide { Engine.Live(engine_st, active_sources) } {
+                provide { DiskSpace.Unlimited, Engine.Live(engine_st, active_sources) } {
                     provide { SangriaExchange("/web", extra_hosts) } {
                         let srv: http.TestServer = http.TestServer.new()?
 

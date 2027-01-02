@@ -70,7 +70,7 @@ let nextId = 200;
 function download(name, location, status, fields = {}) {
   nextId -= 1;
   const place = LOCATIONS[location];
-  const total = fields.total_bytes === undefined ? GIB : Math.round(fields.total_bytes);
+  const total = fields.total_bytes === null ? null : Math.round(fields.total_bytes ?? GIB);
   const finished = status === 'completed' || status === 'failed';
   const added = fields.added_at_ms ?? NOW - (200 - nextId) * 2 * MINUTE;
   return {
@@ -83,6 +83,9 @@ function download(name, location, status, fields = {}) {
     location_id: place.id,
     location_name: place.name,
     status,
+    queue_position: status === 'queued' ? 0 : null,
+    stalled: false,
+    stalled_since_ms: null,
     speed_bps: 0,
     eta_seconds: null,
     connections: 0,
@@ -118,12 +121,15 @@ const ALBUM_FILES = [
   ['tears-of-steel-1080p.mkv', 1.4 * GIB, 1.4 * GIB],
   ['subtitles/tears-of-steel.en.srt', 9_412, 9_412],
   ['subtitles/tears-of-steel.de.srt', 9_903, 0],
-].map(([name, total, done]) => ({
+].map(([name, total, done], index) => ({
+  index: index + 1,
+  selected: name !== 'subtitles/tears-of-steel.de.srt',
   path: `${ALBUM}/${name}`,
   total_bytes: Math.round(total),
   completed_bytes: Math.round(done),
 }));
-const sum = (key) => ALBUM_FILES.reduce((value, file) => value + file[key], 0);
+const sum = (key) =>
+  ALBUM_FILES.reduce((value, file) => value + (file.selected ? file[key] : 0), 0);
 
 const at = (daysAgo, hour, minute) =>
   Date.UTC(2026, 11, 16, hour, minute) - daysAgo * DAY - 6 * MINUTE;
@@ -137,7 +143,12 @@ const DOWNLOADS = [
     file_count: ALBUM_FILES.length,
   }),
   running('blender-5.1.0-linux-x64.tar.xz', 0, 412.6 * MIB, 264.9 * MIB, 11.8 * MIB),
-  running('debian-13.2.0-amd64-DVD-1.iso', 3, 3.7 * GIB, 0.8 * GIB, 6.4 * MIB),
+  download('debian-13.2.0-amd64-DVD-1.iso', 3, 'downloading', {
+    total_bytes: 3.7 * GIB,
+    completed_bytes: 0.8 * GIB,
+    stalled: true,
+    stalled_since_ms: NOW - 2 * MINUTE,
+  }),
   download('Cosmos Laundromat, First Cycle', 1, 'preparing', {
     kind: 'magnet',
     source: magnet('c9e15763f722f23e98a29decdfae341b98d53056', 'Cosmos Laundromat'),
@@ -199,7 +210,11 @@ const SPRING_FILES = [
   ['spring-soundtrack.flac', 64.2 * MIB],
   ['poster.jpg', 2.1 * MIB],
   ['subtitles.en.srt', 4_180],
-].map(([name, total]) => ({ path: name, total_bytes: Math.round(total) }));
+].map(([name, total], index) => ({
+  index: index + 1,
+  path: name,
+  total_bytes: Math.round(total),
+}));
 
 const PROBES = [
   probe(31, 'godot-4.6-stable-linux.x86_64.zip', 73.4 * MIB),
@@ -254,6 +269,8 @@ function snapshot(scenario) {
       },
       push: { enabled: true, public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFg' },
       home_dir: HOME,
+      max_overall_download_limit_bps: scenario === 'empty' ? 0 : 32 * MIB,
+      default_download_limit_bps: 0,
       speed_bps: downloads.reduce((total, item) => total + item.speed_bps, 0),
       active_count: count('downloading') + count('preparing'),
       completed_total: count('completed'),
@@ -371,7 +388,10 @@ const SCREENS = [
     name: 'add-previews-ready.desktop.dark',
     url: '/?add=1',
     ready: '[role="dialog"]',
-    act: openPreviews,
+    async act(page) {
+      await openPreviews(page);
+      await page.getByRole('checkbox', { name: /spring-1080p/ }).uncheck();
+    },
   },
   {
     name: 'detail-downloading.desktop.dark',
@@ -391,6 +411,8 @@ const SCREENS = [
   { name: 'locations-list.desktop.dark', url: '/locations', ready: '.location-row' },
   {
     name: 'settings-notifications-on.desktop.dark',
+    // Frame the controls through Storage, above the build-specific About rows.
+    device: { ...DESKTOP, viewport: { width: 1280, height: 616 } },
     url: '/settings',
     ready: '[role="switch"][aria-checked="true"]',
     init: simulatePushSubscription,
@@ -425,8 +447,8 @@ async function capture(browser, baseURL, screen) {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       await document.fonts.ready;
     });
-    if (problems.length > 0) throw new Error(`${screen.name}: ${problems.join('; ')}`);
     await page.screenshot({ path: path.join(OUT_DIR, `${screen.name}.png`) });
+    if (problems.length > 0) throw new Error(`${screen.name}: ${problems.join('; ')}`);
     process.stdout.write(`docs/design/screens/${screen.name}.png\n`);
   } finally {
     await context.close();

@@ -250,6 +250,101 @@ test.describe('app shell with mock daemon', () => {
     expect(errors).toEqual([]);
   });
 
+  test('speed limit preset shows the Cap indicator in the header and persists', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/settings`);
+    await expect(page.getByRole('heading', { name: 'Download speed limit' })).toBeVisible();
+
+    const preset = page.locator('button[data-bps="10485760"]');
+    await expect(preset).toHaveAttribute('aria-pressed', 'false');
+    await preset.click();
+    await expect(page.locator('.toast')).toContainText('Speed limit updated');
+    await expect(preset).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByRole('link', { name: 'Back' }).click();
+    await expect(page).toHaveURL(`${baseUrl}/`);
+    const cap = page.locator('.header-cap');
+    await expect(cap).toBeVisible();
+    await expect(cap).toHaveAttribute('href', '/settings');
+    await expect(cap).toContainText(/Cap 10\.0\s*MiB\/s/);
+
+    await page.reload();
+    await expect(page.locator('.header-cap')).toContainText(/Cap 10\.0\s*MiB\/s/);
+    await page.locator('.header-cap').click();
+    await expect(page).toHaveURL(`${baseUrl}/settings`);
+    await expect(page.locator('button[data-bps="10485760"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(errors).toEqual([]);
+  });
+
+  test('narrow speed cap keeps header within the viewport and settings visible', async ({
+    browser,
+  }) => {
+    const cases = [
+      { width: 320, height: 700, mobile: true, cap: 524288 },
+      { width: 320, height: 700, mobile: true, cap: 26214400 },
+      { width: 320, height: 700, mobile: true, cap: 104857600 },
+      { width: 360, height: 800, mobile: false, cap: 10485760 },
+      { width: 390, height: 844, mobile: true, cap: 10485760 },
+    ];
+    for (const item of cases) {
+      await resetMock('populated');
+      const response = await fetch(`${mock.url}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ max_overall_download_limit_bps: item.cap }),
+      });
+      expect(response.ok).toBe(true);
+      const context = await browser.newContext({
+        viewport: { width: item.width, height: item.height },
+        isMobile: item.mobile,
+        hasTouch: item.mobile,
+      });
+      const page = await context.newPage();
+      const errors = collectErrors(page);
+      await page.goto(`${baseUrl}/`);
+      await expect(page.locator('.header-stats__active')).toBeVisible();
+      const cap = page.locator('.header-cap');
+      await expect(cap).toBeVisible();
+      await expect(cap).toContainText(/Cap /);
+      const add = page.locator('.app-header__add');
+      await expect(add).toBeVisible();
+      const settings = page.getByRole('link', { name: 'Settings' });
+      await expect(settings).toBeVisible();
+      const metrics = await page.evaluate(() => ({
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }));
+      expect(metrics.scrollWidth, `${item.width}px ${item.cap}`).toBeLessThanOrEqual(
+        metrics.innerWidth,
+      );
+      const settingsBox = await settings.boundingBox();
+      expect(settingsBox).not.toBeNull();
+      expect(settingsBox!.x, `${item.width}px`).toBeGreaterThanOrEqual(0);
+      expect(settingsBox!.x + settingsBox!.width, `${item.width}px`).toBeLessThanOrEqual(
+        item.width,
+      );
+      if (item.mobile) expect(settingsBox!.height).toBeGreaterThanOrEqual(44);
+      const addBox = await add.boundingBox();
+      expect(addBox).not.toBeNull();
+      const capBox = await cap.boundingBox();
+      expect(capBox).not.toBeNull();
+      expect(capBox!.x, `${item.width}px`).toBeGreaterThanOrEqual(0);
+      expect(capBox!.x + capBox!.width, `${item.width}px ${item.cap}`).toBeLessThanOrEqual(
+        addBox!.x + 0.5,
+      );
+      if (item.mobile)
+        expect(capBox!.height, `${item.width}px cap target`).toBeGreaterThanOrEqual(44);
+      expect(errors, `${item.width}px`).toEqual([]);
+      await context.close();
+    }
+  });
+
   test('light and dark themes apply from storage on reload', async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
     const errors = collectErrors(page);

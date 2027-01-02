@@ -1,0 +1,203 @@
+namespace sangria
+
+priv fn benc_test_bytes(raw: str) -> Vec<u8> {
+    std.bytes.of_str(raw)
+}
+
+priv fn benc_test_rejects(raw: str) {
+    let res: Result<TorrentMeta, SangriaError> =
+        validate_torrent_bytes(benc_test_bytes(raw))
+    match res {
+        .Ok(_) => {
+            assert raw == "expected bad_torrent for this input"
+        },
+        .Err(err) => {
+            assert err.status == 422u16
+            assert err.code == "bad_torrent"
+        },
+    }
+}
+
+priv fn benc_test_accepts(raw: str) -> str fails { SangriaError } {
+    let meta: TorrentMeta = validate_torrent_bytes(benc_test_bytes(raw))?
+    meta.info_hash
+}
+
+priv const BENC_TEST_PIECES: str = "6:pieces20:aaaaaaaaaaaaaaaaaaaa"
+
+/// Single-file torrent with caller-chosen `length` and `piece length` tokens.
+priv fn benc_test_single(length: str, piece_length: str) -> str {
+    "d4:infod6:length${length}4:name8:file.bin12:piece length$piece_length${BENC_TEST_PIECES}ee"
+}
+
+/// Multi-file torrent whose `files` list body is `files`.
+priv fn benc_test_multi(files: str) -> str {
+    "d4:infod5:filesl${files}e4:name5:Album12:piece lengthi16384e${BENC_TEST_PIECES}ee"
+}
+
+priv fn benc_test_with_name(name: str) -> str {
+    "d4:infod6:lengthi5e4:name${name}12:piece lengthi16384e${BENC_TEST_PIECES}ee"
+}
+
+priv fn benc_test_nested(levels: u64) -> str {
+    let out: str = "d1:a"
+    for _ in 0u64..levels {
+        out.push("l")
+    }
+    for _ in 0u64..levels {
+        out.push("e")
+    }
+    out.push("4:infod6:lengthi5e4:name1:a12:piece lengthi16384e")
+    out.push(BENC_TEST_PIECES)
+    out.push("ee")
+    out
+}
+
+test "bencode accepts single-file and multi-file torrents" {
+    let single: str = benc_test_single("i5e", "i16384e")
+    let hash: str = benc_test_accepts(single)?
+    assert hash.len() == 40u64
+    let info: str = "d6:lengthi5e4:name8:file.bin12:piece lengthi16384e${BENC_TEST_PIECES}e"
+    assert hash == std.enc.hex_str(std.crypto.sha1(benc_test_bytes(info).view_of()))
+
+    let _ = benc_test_accepts(benc_test_single("i0e", "i1e"))?
+    let _ = benc_test_accepts(
+        benc_test_multi("d6:lengthi5e4:pathl3:sub5:a.txteed6:lengthi0e4:pathl5:b.txtee"),
+    )?
+    // Extra root and info keys, in any order, are ignored.
+    let extra: str = "d8:announce3:url4:infod7:privatei1e${BENC_TEST_PIECES}12:piece lengthi16384e4:name1:a6:lengthi5eee"
+    let _ = benc_test_accepts(extra)?
+}
+
+test "bencode rejects unusable piece length before aria2 can crash" {
+    benc_test_rejects(benc_test_single("i5e", "i0e"))
+    benc_test_rejects(benc_test_single("i5e", "i-1e"))
+    benc_test_rejects(benc_test_single("i5e", "i-16384e"))
+    benc_test_rejects(benc_test_single("i5e", "5:16384"))
+    benc_test_rejects("d4:infod6:lengthi5e4:name1:a${BENC_TEST_PIECES}ee")
+    // aria2 keeps 32 bits: 2^31 turns negative and 2^32 turns into zero.
+    let _ = benc_test_accepts(benc_test_single("i5e", "i2147483647e"))?
+    benc_test_rejects(benc_test_single("i5e", "i2147483648e"))
+    benc_test_rejects(benc_test_single("i5e", "i4294967296e"))
+    // aria2 uses the last duplicate, so a valid first value must not hide it.
+    benc_test_rejects(benc_test_single("i5e", "i16384e12:piece lengthi0e"))
+    benc_test_rejects(
+        "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}e4:infodee",
+    )
+}
+
+test "bencode rejects missing or malformed info fields" {
+    benc_test_rejects("de")
+    benc_test_rejects("d8:announce3:urle")
+    benc_test_rejects("d4:infoi1ee")
+    benc_test_rejects("d4:infodee")
+    benc_test_rejects("d4:infod6:lengthi5e12:piece lengthi16384e${BENC_TEST_PIECES}ee")
+    benc_test_rejects("d4:infod4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}ee")
+    benc_test_rejects("d4:infod6:lengthi5e4:name1:a12:piece lengthi16384eee")
+    benc_test_rejects("d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces0:ee")
+    benc_test_rejects("d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:pieces19:aaaaaaaaaaaaaaaaaaaee")
+    benc_test_rejects("d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e6:piecesi20eee")
+    benc_test_rejects(benc_test_single("i-5e", "i16384e"))
+    // `length` and `files` are mutually exclusive.
+    benc_test_rejects(
+        benc_test_single("i5e5:filesld6:lengthi5e4:pathl1:aeee", "i16384e"),
+    )
+}
+
+test "bencode rejects unsafe names and file entries" {
+    benc_test_rejects(benc_test_with_name("0:"))
+    benc_test_rejects(benc_test_with_name("1:."))
+    benc_test_rejects(benc_test_with_name("2:.."))
+    benc_test_rejects(benc_test_with_name("4:/etc"))
+    benc_test_rejects(benc_test_with_name("6:../etc"))
+    benc_test_rejects(benc_test_with_name("3:a\0b"))
+    benc_test_rejects(benc_test_with_name("1:a10:name.utf-82:.."))
+
+    benc_test_rejects(benc_test_multi(""))
+    benc_test_rejects(benc_test_multi("i1e"))
+    benc_test_rejects(benc_test_multi("d4:pathl1:aee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5ee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi-5e4:pathl1:aee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:pathlee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:path1:ae"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:pathl0:ee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:pathl1:.ee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:pathl3:sub2:..ee"))
+    benc_test_rejects(benc_test_multi("d6:lengthi5e4:pathl5:/rootee"))
+    benc_test_rejects(
+        benc_test_multi("d6:lengthi5e4:pathl1:ae10:path.utf-8l2:..ee"),
+    )
+    // The sum of all file lengths must not overflow.
+    benc_test_rejects(benc_test_multi(
+        "d6:lengthi9223372036854775807e4:pathl1:aeed6:lengthi1e4:pathl1:bee",
+    ))
+}
+
+test "bencode rejects malformed syntax and limits" {
+    let valid: str = benc_test_single("i5e", "i16384e")
+    benc_test_rejects("")
+    benc_test_rejects("x")
+    benc_test_rejects("i5e")
+    benc_test_rejects("le")
+    benc_test_rejects("${valid}x")
+    benc_test_rejects("${valid}${valid}")
+    benc_test_rejects("\n$valid")
+    for bad in [
+        "ie", "i-e", "i-0e", "i01e", "i-01e", "i+1e", "i1", "i1x", "i 1e",
+        "i9223372036854775808e", "i99999999999999999999999e",
+        "01:a", "-1:a", "5:abc", "3abc", ":a",
+        "99999999999999999999999:a", "9223372036854775807:a",
+        "l", "li1e", "d", "d1:a", "d1:ae", "di1ei1ee", "q",
+    ] {
+        benc_test_rejects("d1:a${bad}4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}ee")
+    }
+    // Every truncation of a valid file is rejected without trapping.
+    for end in 0u64..valid.len() {
+        benc_test_rejects(valid[0u64..end].clone())
+    }
+    // The root dict is level 1, so 63 nested lists reach the limit of 64.
+    let _ = benc_test_accepts(benc_test_nested(63u64))?
+    benc_test_rejects(benc_test_nested(64u64))
+    benc_test_rejects(benc_test_nested(100_000u64))
+}
+
+test "bencode enforces the 4 MiB cap" {
+    let head: str = "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}e1:z4194210:"
+    let pad: u64 = MAX_TORRENT_BYTES - head.len() - 1u64
+    assert pad == 4_194_210u64
+    let bytes: Vec<u8> = benc_test_bytes(head)
+    bytes.reserve(pad + 2u64)
+    for _ in 0u64..pad {
+        bytes.push(97u8)
+    }
+    bytes.push(101u8)
+    assert bytes.len() == MAX_TORRENT_BYTES
+    assert validate_torrent_bytes(bytes).is_ok()
+
+    let big: Vec<u8> = benc_test_bytes(head.replace("4194210:", "4194211:"))
+    for _ in 0u64..(pad + 1u64) {
+        big.push(97u8)
+    }
+    big.push(101u8)
+    assert big.len() == MAX_TORRENT_BYTES + 1u64
+    assert validate_torrent_bytes(big).is_err()
+}
+
+test "bencode rejects duplicate keys in every dictionary" {
+    let info: str = "4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}e"
+    let _ = benc_test_accepts("d8:announce1:x${info}e")?
+    // Keys the daemon never reads count too, next to each other or not.
+    benc_test_rejects("d8:announce1:x8:announce1:y${info}e")
+    benc_test_rejects("d8:announce1:x1:bi1e8:announce1:x${info}e")
+    benc_test_rejects("d${info}${info}e")
+    benc_test_rejects(
+        "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}1:xi1e1:xi1eee",
+    )
+    benc_test_rejects(benc_test_multi("d1:xi1e1:xi1e6:lengthi5e4:pathl1:aee"))
+    // Extension dicts, directly and inside a list; empty keys are keys.
+    benc_test_rejects("d3:extd1:ai1e1:bi1e1:ai1ee${info}e")
+    benc_test_rejects("d3:extld1:ad1:ci1e1:ci1eeee${info}e")
+    benc_test_rejects("d3:extd0:i1e0:i1ee${info}e")
+    // The same key in different dicts is fine, and so is any key order.
+    let _ = benc_test_accepts("d3:extd1:bd1:bi1ee1:ai1e2:aai1ee1:b0:${info}e")?
+}

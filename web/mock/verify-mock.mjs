@@ -42,6 +42,9 @@ const DOWNLOAD_KEYS = [
   'added_at_ms',
   'started_at_ms',
   'finished_at_ms',
+  'queue_position',
+  'stalled',
+  'stalled_since_ms',
 ];
 
 const PROBE_KEYS = [
@@ -71,6 +74,8 @@ const SERVER_KEYS = [
   'active_count',
   'completed_total',
   'failed_total',
+  'max_overall_download_limit_bps',
+  'default_download_limit_bps',
 ];
 const STATE_KEYS = ['server', 'downloads', 'locations', 'probes'];
 const FILESYSTEM_KEYS = ['path', 'parent', 'writable', 'entries', 'shortcuts'];
@@ -85,7 +90,7 @@ function assertKeys(object, keys, label) {
 function assertDownloadShape(download, label = 'download') {
   assertKeys(download, DOWNLOAD_KEYS, label);
   assert.equal(typeof download.id, 'number');
-  assert.ok(['http', 'ftp', 'magnet'].includes(download.kind));
+  assert.ok(['http', 'ftp', 'magnet', 'torrent'].includes(download.kind));
   assert.ok(
     ['queued', 'preparing', 'downloading', 'paused', 'completed', 'failed'].includes(
       download.status,
@@ -102,7 +107,7 @@ function assertProbeShape(probe, label = 'probe') {
   assertKeys(probe, PROBE_KEYS, label);
   assert.equal(typeof probe.id, 'number');
   assert.ok(['probing', 'ready', 'failed'].includes(probe.status));
-  assert.ok(['http', 'ftp', 'magnet'].includes(probe.kind));
+  assert.ok(['http', 'ftp', 'magnet', 'torrent'].includes(probe.kind));
   assert.equal(typeof probe.source, 'string');
   assert.equal(typeof probe.name, 'string');
   assert.equal(typeof probe.file_count, 'number');

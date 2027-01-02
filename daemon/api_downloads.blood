@@ -195,6 +195,25 @@ pub fn handle_probes_create(req: http.Request, now_ms: u64) -> http.Response nee
     resp
 }
 
+pub fn handle_probe_create_torrent(
+    req: http.Request,
+    now_ms: u64,
+) -> http.Response needs { Probes } {
+    let decoded: Result<CreateTorrentProbeRequest, SangriaError> =
+        try api_decode_json<CreateTorrentProbeRequest>(req)
+    let body: CreateTorrentProbeRequest = match decoded {
+        .Ok(value) => value,
+        .Err(err) => return sangria_error_response(err),
+    }
+    let result: Result<Probe, SangriaError> =
+        try Probes.create_torrent(body.filename, body.torrent_base64, now_ms)
+    let resp: http.Response = match result {
+        .Ok(probe) => http.Response.json(200u16, probe),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
 pub fn handle_probe_get(req: http.Request) -> http.Response needs { Probes } {
     let raw: str = req.param(0u64) ?? ""
     let id: u64 = match api_parse_u64_id(raw) {
@@ -355,6 +374,73 @@ pub fn handle_download_retry(
     let result: Result<Download, SangriaError> = try Engine.retry(id, now_ms)
     let resp: http.Response = match result {
         .Ok(download) => http.Response.json(200u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+pub fn handle_download_queue(req: http.Request) -> http.Response needs { Engine } {
+    let raw: str = req.param(0u64) ?? ""
+    let id: u64 = match api_parse_u64_id(raw) {
+        .Some(value) => value,
+        .None => return api_dl_download_not_found(),
+    }
+    let decoded: Result<QueueActionRequest, SangriaError> =
+        try api_decode_json<QueueActionRequest>(req)
+    let body: QueueActionRequest = match decoded {
+        .Ok(value) => value,
+        .Err(err) => return sangria_error_response(err),
+    }
+    let result: Result<Download, SangriaError> =
+        try Engine.reorder_queue(id, body.action)
+    let resp: http.Response = match result {
+        .Ok(download) => http.Response.json(200u16, download),
+        .Err(err) => sangria_error_response(err),
+    }
+    resp
+}
+
+/// Reads the limit from the raw JSON: the typed request cannot tell a missing
+/// key from `null`, and only an explicit `null` restores the default.
+priv fn api_decode_settings(
+    req: http.Request,
+) -> UpdateSettingsRequest fails { SangriaError } {
+    let body: std.json.Value = api_decode_json<std.json.Value>(req)?
+    if !body.is_object() {
+        fail sangria_error(400u16, "bad_json", "Request body is not a JSON object.")
+    }
+    let .Some(limit) = body.get_view("max_overall_download_limit_bps") else {
+        fail sangria_error(
+            422u16,
+            "missing_parameter",
+            "max_overall_download_limit_bps is required.",
+        )
+    }
+    if limit.is_null() {
+        return UpdateSettingsRequest { max_overall_download_limit_bps: .None }
+    }
+    match limit.as_u64() {
+        .Some(value) => UpdateSettingsRequest {
+            max_overall_download_limit_bps: .Some(value),
+        },
+        .None => fail sangria_error(
+            422u16,
+            "bad_request",
+            "The speed limit must be null or a whole number of bytes per second.",
+        ),
+    }
+}
+
+pub fn handle_settings_patch(req: http.Request) -> http.Response needs { Engine } {
+    let decoded: Result<UpdateSettingsRequest, SangriaError> =
+        try api_decode_settings(req)
+    let body: UpdateSettingsRequest = match decoded {
+        .Ok(value) => value,
+        .Err(err) => return sangria_error_response(err),
+    }
+    let result: Result<ServerInfo, SangriaError> = try Engine.update_settings(body)
+    let resp: http.Response = match result {
+        .Ok(info) => http.Response.json(200u16, info),
         .Err(err) => sangria_error_response(err),
     }
     resp

@@ -65,8 +65,8 @@ The project is free, open source (MIT) and public on GitHub. A stranger must be 
 - Background service that starts automatically.
 - Publishing to the tailnet over HTTPS with `tailscale serve`.
 - A responsive, installable PWA.
-- Downloads over HTTP, HTTPS, FTP/SFTP and magnet links, with a metadata preview before the download starts.
-- Live progress, pause, resume, cancel, retry, remove (with or without deleting files).
+- Downloads over HTTP, HTTPS, FTP/SFTP, magnet links and `.torrent` file uploads, with metadata preview and add-time selective file download before starting.
+- Live progress, pause, resume, cancel, retry, queue priority reordering, global download speed limit, disk-space preflight, stalled-download detection with error recovery hints, and remove (with or without deleting files).
 - Persistent download history.
 - Saved download locations with a folder browser.
 - Clipboard link detection, batch paste, Android share target.
@@ -77,8 +77,8 @@ The project is free, open source (MIT) and public on GitHub. A stranger must be 
 
 | ID | Not in v1 |
 |---|---|
-| NG-1 | `.torrent` file upload, Metalink, choosing individual files inside a torrent |
-| NG-2 | Speed limits, scheduling, queue-size controls in the UI (fixed values come from the config file) |
+| NG-1 | Metalink, changing individual file selection after a download has started |
+| NG-2 | Time-of-day bandwidth schedules, per-download speed limits, queue-size controls in the UI (concurrency comes from the config file) |
 | NG-3 | Pulling a finished file from the host to the browsing device |
 | NG-4 | Login, user accounts, allow-lists, per-user history |
 | NG-5 | Windows, Intel macOS, a native desktop or mobile app, a browser extension |
@@ -134,7 +134,7 @@ Priority: **M** = must (v1 is not done without it), **S** = should (build it unl
 | DMN-4 | M | `aria2c` must be started so that it exits when the daemon dies (`--stop-with-process`), and on a clean shutdown the daemon must ask aria2 to save its session and shut down before exiting. |
 | DMN-5 | M | Unfinished downloads must survive a daemon restart, a host reboot and an aria2 crash: they resume from where they stopped (aria2 session file plus `--continue`). |
 | DMN-6 | M | The daemon must read `config.toml` at start. Every key is optional and has a default (see api-contract.md §8). An unreadable or invalid file must stop the daemon with a message naming the key and line. |
-| DMN-7 | M | `sangria version` prints the version. `sangria doctor` checks and reports, one line each with OK/FAIL: aria2c found and its version, data directory writable, default download directory writable, daemon port free or served by Sangria, Tailscale installed and logged in, serve entry present and its URL. Exit status is non-zero if any check fails. |
+| DMN-7 | M | `sangria version` prints the version. `sangria doctor` checks and reports, one line each with OK/FAIL: aria2c found and its version, data directory writable, default download directory writable, default download directory disk space (`df -Pk`), daemon port free or served by Sangria, Tailscale installed and logged in, serve entry present and its URL. Exit status is non-zero if any check fails. |
 | DMN-8 | M | The daemon must serve the web app's static files and the API from the same port, with single-page-app fallback (unknown non-API paths return `index.html`). |
 | DMN-9 | S | Idle resource use should stay below 60 MB resident memory and 1 % of one CPU core for the daemon itself (excluding aria2c). |
 

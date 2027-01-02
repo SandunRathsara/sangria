@@ -278,7 +278,12 @@ function tomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-async function createWorkspace(label: string): Promise<IsolatedWorkspace> {
+interface DaemonOptions {
+  maxConcurrentDownloads?: number;
+  stallTimeoutSeconds?: number;
+}
+
+async function createWorkspace(label: string, options: DaemonOptions): Promise<IsolatedWorkspace> {
   const env = e2eEnv();
   fs.mkdirSync(env.tmpDir, { recursive: true });
   const root = fs.mkdtempSync(path.join(env.tmpDir, `${label}-`));
@@ -297,9 +302,15 @@ async function createWorkspace(label: string): Promise<IsolatedWorkspace> {
     '',
     '[aria2]',
     `rpc_port = ${rpcPort}`,
+    options.maxConcurrentDownloads === undefined
+      ? ''
+      : `max_concurrent_downloads = ${options.maxConcurrentDownloads}`,
     '',
     '[downloads]',
     `default_dir = ${tomlString(downloadDir)}`,
+    options.stallTimeoutSeconds === undefined
+      ? ''
+      : `stall_timeout_seconds = ${options.stallTimeoutSeconds}`,
     '',
     '[push]',
     'enabled = false',
@@ -408,8 +419,11 @@ export async function startDaemonInWorkspace(
   return daemon;
 }
 
-export async function spawnIsolatedDaemon(label: string): Promise<IsolatedDaemon> {
-  const workspace = await createWorkspace(label);
+export async function spawnIsolatedDaemon(
+  label: string,
+  options: DaemonOptions = {},
+): Promise<IsolatedDaemon> {
+  const workspace = await createWorkspace(label, options);
   return await startDaemonInWorkspace(workspace);
 }
 

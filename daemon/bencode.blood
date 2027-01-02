@@ -1,0 +1,344 @@
+namespace sangria
+
+// Total, trap-free bencode validator for uploaded and saved `.torrent` files
+// (api-contract §3.2). Runs before every Aria2.add_torrent call: aria2 1.37.0
+// dies with SIGFPE on a zero `piece length`, keeps the last of duplicate keys,
+// and truncates piece lengths to 32 bits, so all three are rejected here.
+
+pub const MAX_TORRENT_BYTES: u64 = 4_194_304u64
+priv const BENC_MAX_DEPTH: u64 = 64u64
+priv const BENC_MAX_INT: u64 = 9_223_372_036_854_775_807u64
+priv const BENC_MAX_PIECE_LENGTH: u64 = 2_147_483_647u64
+
+@derive(std.Eq, std.Show)
+pub struct TorrentMeta {
+    pub info_hash: str,
+}
+
+/// Byte range of one element; `end` is the offset just past it.
+@derive(Copy, std.Eq)
+priv struct BencSpan {
+    pub start: u64,
+    pub end: u64,
+}
+
+@derive(Copy, std.Eq)
+priv struct BencInt {
+    pub negative: bool,
+    pub magnitude: u64,
+    pub end: u64,
+}
+
+@derive(Copy, std.Eq)
+priv enum BencLookup {
+    Found(u64),
+    Missing,
+    Invalid,
+}
+
+pub fn bad_torrent_error() -> SangriaError {
+    sangria_error(422u16, "bad_torrent", "The torrent file is not valid.")
+}
+
+priv fn benc_at(b: Vec<u8>, pos: u64) -> u8 {
+    // 0 never starts or ends a bencode element, so it doubles as "no byte".
+    b.get_cloned(pos) ?? 0u8
+}
+
+priv fn benc_is_digit(c: u8) -> bool {
+    c >= 48u8 && c <= 57u8
+}
+
+/// Decimal digits at `pos` without leading zeros, at most i64::MAX.
+/// Returns the value and the offset after the last digit.
+priv fn benc_digits(b: Vec<u8>, pos: u64) -> Option<(u64, u64)> {
+    if !benc_is_digit(benc_at(b, pos)) {
+        return .None
+    }
+    if benc_at(b, pos) == 48u8 && benc_is_digit(benc_at(b, pos + 1u64)) {
+        return .None
+    }
+    let value: u64 = 0u64
+    let i: u64 = pos
+    while benc_is_digit(benc_at(b, i)) {
+        let digit: u64 = (benc_at(b, i) - 48u8).to_u64()
+        if value > (BENC_MAX_INT - digit) / 10u64 {
+            return .None
+        }
+        value = value * 10u64 + digit
+        i = i + 1u64
+    }
+    .Some((value, i))
+}
+
+/// `<len>:<bytes>`; the span covers the content bytes only.
+priv fn benc_string(b: Vec<u8>, pos: u64) -> Option<BencSpan> {
+    let (len, colon): (u64, u64) = benc_digits(b, pos)?
+    if benc_at(b, colon) != 58u8 {
+        return .None
+    }
+    let start: u64 = colon + 1u64
+    if len > b.len() - start {
+        return .None
+    }
+    .Some(BencSpan { start, end: start + len })
+}
+
+/// `i<int>e`
+priv fn benc_int(b: Vec<u8>, pos: u64) -> Option<BencInt> {
+    if benc_at(b, pos) != 105u8 {
+        return .None
+    }
+    let negative: bool = benc_at(b, pos + 1u64) == 45u8
+    let first: u64 = if negative { pos + 2u64 } else { pos + 1u64 }
+    let (magnitude, stop): (u64, u64) = benc_digits(b, first)?
+    if negative && magnitude == 0u64 {
+        return .None
+    }
+    if benc_at(b, stop) != 101u8 {
+        return .None
+    }
+    .Some(BencInt { negative, magnitude, end: stop + 1u64 })
+}
+
+/// Compares two spans. `benc_string` only returns spans that lie inside `b`.
+priv fn benc_cmp(b: Vec<u8>, x: BencSpan, y: BencSpan) -> Ordering {
+    let all: [u8] = b.view_of()
+    std.bytes.cmp(all[x.start..x.end], all[y.start..y.end])
+}
+
+/// True when no two keys are equal. Valid files list them in ascending order,
+/// so sorting is only needed for the others.
+priv fn benc_keys_unique(b: Vec<u8>, mut keys: Vec<BencSpan>) -> bool {
+    for sorted in [false, true] {
+        if sorted {
+            keys.sort_by(|x: BencSpan, y: BencSpan| -> Ordering { benc_cmp(b, x, y) })
+        }
+        let ascending: bool = true
+        let previous: Option<BencSpan> = .None
+        for key in keys {
+            if previous is .Some(before) {
+                match benc_cmp(b, before, key) {
+                    .Less => (),
+                    .Equal => return false,
+                    .Greater => ascending = false,
+                }
+            }
+            previous = .Some(key)
+        }
+        if ascending {
+            return true
+        }
+    }
+    true
+}
+
+/// Checks the element at `pos` and returns the offset just past it. `depth` is
+/// the number of lists and dicts already open around it. With `unique`, every
+/// dict inside must have distinct keys; `validate_torrent_bytes` checks that
+/// once for the whole file.
+priv fn benc_skip(b: Vec<u8>, pos: u64, depth: u64, unique: bool) -> Option<u64> {
+    let c: u8 = benc_at(b, pos)
+    if c == 105u8 {
+        let value: BencInt = benc_int(b, pos)?
+        return .Some(value.end)
+    }
+    let is_dict: bool = c == 100u8
+    if is_dict || c == 108u8 {
+        if depth >= BENC_MAX_DEPTH {
+            return .None
+        }
+        let keys: Vec<BencSpan> = Vec.new<BencSpan>()
+        let cur: u64 = pos + 1u64
+        while benc_at(b, cur) != 101u8 {
+            if is_dict {
+                let key: BencSpan = benc_string(b, cur)?
+                if unique {
+                    keys.push(key)
+                }
+                cur = key.end
+            }
+            cur = benc_skip(b, cur, depth + 1u64, unique)?
+        }
+        if !benc_keys_unique(b, mut keys) {
+            return .None
+        }
+        return .Some(cur + 1u64)
+    }
+    let text: BencSpan = benc_string(b, pos)?
+    .Some(text.end)
+}
+
+priv fn benc_span_is(b: Vec<u8>, span: BencSpan, expected: str) -> bool {
+    b.view_of()[span.start..span.end] == std.bytes.of_str(expected).view_of()
+}
+
+/// Finds the value offset for `key` in the dict at `pos`. `Invalid` means the
+/// element is not a dict. Keys are already known to be unique.
+priv fn benc_find(b: Vec<u8>, pos: u64, key: str) -> BencLookup {
+    if benc_at(b, pos) != 100u8 {
+        return .Invalid
+    }
+    let cur: u64 = pos + 1u64
+    while benc_at(b, cur) != 101u8 {
+        let name: BencSpan = match benc_string(b, cur) {
+            .Some(span) => span,
+            .None => return .Invalid,
+        }
+        if benc_span_is(b, name, key) {
+            return .Found(name.end)
+        }
+        cur = match benc_skip(b, name.end, 0u64, false) {
+            .Some(next) => next,
+            .None => return .Invalid,
+        }
+    }
+    .Missing
+}
+
+priv fn benc_non_negative(b: Vec<u8>, pos: u64) -> Option<u64> {
+    let value: BencInt = benc_int(b, pos)?
+    if value.negative { .None } else { .Some(value.magnitude) }
+}
+
+/// One path component: not empty, `.` or `..`, and without `/` or NUL.
+priv fn benc_safe_segment(b: Vec<u8>, pos: u64) -> Option<u64> {
+    let span: BencSpan = benc_string(b, pos)?
+    if span.start == span.end
+        || benc_span_is(b, span, ".")
+        || benc_span_is(b, span, "..")
+    {
+        return .None
+    }
+    let i: u64 = span.start
+    while i < span.end {
+        let c: u8 = benc_at(b, i)
+        if c == 47u8 || c == 0u8 {
+            return .None
+        }
+        i = i + 1u64
+    }
+    .Some(span.end)
+}
+
+/// Non-empty list of safe path components.
+priv fn benc_safe_path(b: Vec<u8>, pos: u64) -> bool {
+    if benc_at(b, pos) != 108u8 || benc_at(b, pos + 1u64) == 101u8 {
+        return false
+    }
+    let cur: u64 = pos + 1u64
+    while benc_at(b, cur) != 101u8 {
+        cur = match benc_safe_segment(b, cur) {
+            .Some(next) => next,
+            .None => return false,
+        }
+    }
+    true
+}
+
+/// Validates one `files` entry and returns its length.
+priv fn benc_file_length(b: Vec<u8>, pos: u64) -> Option<u64> {
+    let .Found(path_pos) = benc_find(b, pos, "path") else { return .None }
+    if !benc_safe_path(b, path_pos) {
+        return .None
+    }
+    // aria2 prefers `path.utf-8` over `path` when both exist.
+    match benc_find(b, pos, "path.utf-8") {
+        .Found(alt) => {
+            if !benc_safe_path(b, alt) {
+                return .None
+            }
+        },
+        .Missing => (),
+        .Invalid => return .None,
+    }
+    let .Found(length_pos) = benc_find(b, pos, "length") else { return .None }
+    benc_non_negative(b, length_pos)
+}
+
+priv fn benc_files_valid(b: Vec<u8>, pos: u64) -> bool {
+    if benc_at(b, pos) != 108u8 || benc_at(b, pos + 1u64) == 101u8 {
+        return false
+    }
+    let total: u64 = 0u64
+    let cur: u64 = pos + 1u64
+    while benc_at(b, cur) != 101u8 {
+        let length: u64 = match benc_file_length(b, cur) {
+            .Some(value) => value,
+            .None => return false,
+        }
+        if length > BENC_MAX_INT - total {
+            return false
+        }
+        total = total + length
+        cur = match benc_skip(b, cur, 0u64, false) {
+            .Some(next) => next,
+            .None => return false,
+        }
+    }
+    true
+}
+
+priv fn benc_info_valid(b: Vec<u8>, info: u64) -> bool {
+    let .Found(name_pos) = benc_find(b, info, "name") else { return false }
+    if benc_safe_segment(b, name_pos).is_none() {
+        return false
+    }
+    // aria2 prefers `name.utf-8` over `name` when both exist.
+    match benc_find(b, info, "name.utf-8") {
+        .Found(alt) => {
+            if benc_safe_segment(b, alt).is_none() {
+                return false
+            }
+        },
+        .Missing => (),
+        .Invalid => return false,
+    }
+    let .Found(piece_pos) = benc_find(b, info, "piece length") else { return false }
+    match benc_non_negative(b, piece_pos) {
+        .Some(value) => {
+            if value == 0u64 || value > BENC_MAX_PIECE_LENGTH {
+                return false
+            }
+        },
+        .None => return false,
+    }
+    let .Found(pieces_pos) = benc_find(b, info, "pieces") else { return false }
+    match benc_string(b, pieces_pos) {
+        .Some(span) => {
+            let size: u64 = span.end - span.start
+            if size == 0u64 || size % 20u64 != 0u64 {
+                return false
+            }
+        },
+        .None => return false,
+    }
+    match (benc_find(b, info, "length"), benc_find(b, info, "files")) {
+        (.Found(length_pos), .Missing) => benc_non_negative(b, length_pos).is_some(),
+        (.Missing, .Found(files_pos)) => benc_files_valid(b, files_pos),
+        _ => false,
+    }
+}
+
+/// Validates a whole `.torrent` file and returns its lower-case hex info-hash.
+/// Every rejection is `422 bad_torrent`.
+pub fn validate_torrent_bytes(bytes: Vec<u8>) -> Result<TorrentMeta, SangriaError> {
+    if bytes.len() > MAX_TORRENT_BYTES || benc_at(bytes, 0u64) != 100u8 {
+        return .Err(bad_torrent_error())
+    }
+    if benc_skip(bytes, 0u64, 0u64, true) != .Some(bytes.len()) {
+        return .Err(bad_torrent_error())
+    }
+    let .Found(info) = benc_find(bytes, 0u64, "info") else {
+        return .Err(bad_torrent_error())
+    }
+    if !benc_info_valid(bytes, info) {
+        return .Err(bad_torrent_error())
+    }
+    let info_end: u64 = match benc_skip(bytes, info, 0u64, false) {
+        .Some(end) => end,
+        .None => return .Err(bad_torrent_error()),
+    }
+    let digest: [u8; 20] = std.crypto.sha1(bytes.view_of()[info..info_end])
+    .Ok(TorrentMeta { info_hash: std.enc.hex_str(digest) })
+}

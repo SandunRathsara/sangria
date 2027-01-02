@@ -181,7 +181,7 @@
     display: flex;
     flex-direction: column;
     width: 100%;
-    max-height: calc(100dvh - var(--safe-top) - var(--space-6));
+    max-height: calc(100dvh - var(--safe-top) - var(--space-6) - var(--toast-dialog-offset, 0px));
     background: var(--color-surface);
     border-radius: var(--radius-xl) var(--radius-xl) 0 0;
     box-shadow: var(--shadow-3);
@@ -255,7 +255,11 @@
   @media (min-width: 640px) {
     .dialog-layer {
       align-items: center;
-      padding: var(--space-6);
+      padding: max(
+          var(--space-6),
+          calc(var(--safe-top) + var(--space-4) + var(--toast-dialog-offset, 0px))
+        )
+        var(--space-6) var(--space-6);
     }
     .dialog {
       width: var(--size-dialog);

@@ -1,7 +1,7 @@
 // Contract types mirroring docs/api-contract.md (§2–§5, §7).
 // Orchestrator-owned; workers must not edit this file.
 
-export type DownloadKind = 'http' | 'ftp' | 'magnet';
+export type DownloadKind = 'http' | 'ftp' | 'magnet' | 'torrent';
 
 export type DownloadStatus =
   'queued' | 'preparing' | 'downloading' | 'paused' | 'completed' | 'failed';
@@ -83,12 +83,16 @@ export type ApiErrorCode =
   | 'bad_order'
   | 'bad_subscription'
   | 'dir_unavailable'
+  | 'bad_torrent'
+  | 'insufficient_space'
   | 'internal'
   | 'engine_unavailable';
 
 export interface ApiErrorDetail {
   code: ApiErrorCode | string;
   message: string;
+  needed_bytes?: number;
+  available_bytes?: number;
 }
 
 export interface ApiErrorEnvelope {
@@ -122,12 +126,17 @@ export interface Download {
   added_at_ms: number;
   started_at_ms: number | null;
   finished_at_ms: number | null;
+  queue_position?: number | null;
+  stalled?: boolean;
+  stalled_since_ms?: number | null;
 }
 
 export interface DownloadFile {
+  index?: number;
   path: string;
   total_bytes: number;
   completed_bytes: number;
+  selected?: boolean;
 }
 
 export interface DownloadDetail extends Download {
@@ -136,6 +145,7 @@ export interface DownloadDetail extends Download {
 }
 
 export interface ProbeFile {
+  index?: number;
   path: string;
   total_bytes: number;
 }
@@ -186,6 +196,8 @@ export interface ServerInfo {
   active_count: number;
   completed_total: number;
   failed_total: number;
+  max_overall_download_limit_bps?: number;
+  default_download_limit_bps?: number;
 }
 
 export interface StateSnapshot {
@@ -211,6 +223,11 @@ export interface CreateProbesRequest {
   text: string;
 }
 
+export interface CreateTorrentProbeRequest {
+  filename?: string | null;
+  torrent_base64: string;
+}
+
 export interface CreateProbesResponse {
   probes: Probe[];
   rejected: RejectedLink[];
@@ -221,6 +238,18 @@ export interface StartDownloadRequest {
   location_id: number | null;
   dir: string | null;
   name: string | null;
+  select_files?: number[] | null;
+  ignore_space_check?: boolean;
+}
+
+export type QueueAction = 'top' | 'up' | 'down';
+
+export interface QueueActionRequest {
+  action: QueueAction;
+}
+
+export interface UpdateSettingsRequest {
+  max_overall_download_limit_bps: number | null;
 }
 
 export interface DownloadPageResponse {

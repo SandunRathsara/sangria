@@ -262,7 +262,11 @@
     skipClipboard={shareFlow || sharePrefill !== ''}
     onClose={handleCloseAdd}
   />
-  <ToastRegion toasts={toastsStore.toasts}>
+  <ToastRegion
+    toasts={toastsStore.toasts}
+    onpause={() => toastsStore.pauseTimer()}
+    onresume={() => toastsStore.resumeTimer()}
+  >
     <UpdatePrompt />
   </ToastRegion>
 {/if}
@@ -277,7 +281,8 @@
     max-width: calc(var(--size-content) + 2 * var(--space-4));
     margin: 0 auto;
     padding: var(--space-4) calc(var(--space-4) + var(--safe-right))
-      calc(var(--space-8) + var(--safe-bottom)) calc(var(--space-4) + var(--safe-left));
+      calc(var(--space-8) + var(--safe-bottom) + var(--toast-page-clearance, 0px))
+      calc(var(--space-4) + var(--safe-left));
   }
   .page--list {
     padding-top: 0;

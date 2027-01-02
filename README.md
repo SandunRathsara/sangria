@@ -7,10 +7,20 @@
 Sangria is a self-hosted download manager for your own Tailscale network. A
 small Blood daemon wraps `aria2c` on a host machine, supervises it, and serves
 an installable Svelte 5 Progressive Web App (PWA) over `tailscale serve`
-HTTPS. You open the app on your phone or laptop, paste a link, preview the
-file before downloading, pick a saved location on the host, and watch progress
-live. When a download completes or fails, Sangria can send a Web Push
-notification even when the app is closed.
+HTTPS. From your phone or laptop, paste links or upload a `.torrent` file,
+preview the contents, and choose a saved location on the host. You can follow
+progress live and receive Web Push notifications when a download completes or
+fails, even when the app is closed.
+
+- Select individual files from a torrent or magnet preview. The detail view
+  marks the files you skipped.
+- Set a shared download speed limit in Settings. The header shows the active
+  cap. In **Queued**, use **More actions** to move a download up, down or to
+  the top.
+- If space is tight, compare the required and available space before you
+  pick another location or choose **Start anyway**.
+- Use **Retry** to reconnect a stalled transfer. Open a failed download to
+  see a suggested next step for the error.
 
 Sangria is free and open source under the [MIT licence](LICENSE).
 
@@ -133,12 +143,15 @@ protected assets, `Host` header trade-off and `SEC-1`..`SEC-12` traceability.
 - **Strict web security.** Responses carry `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, and a same-origin Content Security Policy
   that forbids inline scripts, inline styles, third-party origins and framing.
-  Request bodies are limited to 256 KiB.
+  Only `POST /api/probes/torrent` accepts request bodies up to 6 MiB
+  (4 MiB of decoded torrent data). All other routes have a 256 KiB limit.
 - **Private secrets.** aria2's RPC secret is generated at each start and
   passed only through a generated configuration file with mode `0600` (never
-  on the command line). State files, the VAPID private key and push
-  subscriptions are created with mode `0600` inside a `0700` directory, and
-  secrets are never logged or returned by the API.
+  on the command line). State files, including `settings.json`, the VAPID
+  private key and push subscriptions use mode `0600` inside a `0700`
+  directory. Uploaded torrent metadata uses mode `0600` in the `0700`
+  `torrents/` directory until you remove the download. Sangria never logs
+  secrets or returns them through the API.
 - **Safe file deletion.** "Delete files" removes only files aria2 reported for
   that download that lie inside the download's own directory, plus the
   matching `.aria2` control file. It never follows a symlink out of that
@@ -161,12 +174,14 @@ allowed_hosts = []
 path = "aria2c"
 rpc_port = 7265
 max_concurrent_downloads = 3
+max_overall_download_limit = "0"
 connections_per_download = 8
 extra_options = []
 
 [downloads]
 default_dir = "~/Downloads"
 history_limit = 2000
+stall_timeout_seconds = 60
 
 [torrent]
 seed_minutes = 0
@@ -184,14 +199,21 @@ allowed_hosts = []
 | `aria2.path` | string | `"aria2c"` | Program name or absolute path |
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest queue |
+| `aria2.max_overall_download_limit` | string or integer ≥ 0 | `"0"` | Shared bytes/s limit, zero for unlimited |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
 | `aria2.extra_options` | array of strings | `[]` | Validated allowlisted `key=value` lines written before Sangria-managed directives; managed/unsafe options are rejected |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept; oldest are dropped first |
+| `downloads.stall_timeout_seconds` | integer ≥ 0 | `60` | Seconds without progress before Stalled appears, zero to disable |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
 | `push.allowed_hosts` | array of strings | `[]` | Extra push service hosts, such as `push.example.org` or `*.up.example.org`; must be public HTTPS on port 443 |
+
+For the speed limit, use bytes per second or a string with a binary suffix.
+For example, `"512K"` means 512 KiB/s, and `"2M"` and `"10M"` mean 2 and
+10 MiB/s. A limit set in Settings takes effect immediately and overrides
+the configuration across restarts. Choose **Unlimited** to remove the cap.
 
 ### Environment variables
 
@@ -308,10 +330,12 @@ sangria version
 sangria doctor
 ```
 
-`sangria doctor` prints one OK/FAIL line each for: `aria2c` found and its
-version, data directory writable, default download directory writable, daemon
-port free or served by Sangria, Tailscale installed and logged in, and the
-`tailscale serve` entry and URL. It exits non-zero if any check fails.
+`sangria doctor` checks the aria2 version, options and log, write access to
+the data and default download directories, and whether the daemon port is
+free or served by Sangria. The `disk_space` check reports free space on the
+filesystem holding the default download directory. It also checks Tailscale
+login and the `tailscale serve` entry and URL. Each check prints OK or FAIL.
+The command exits non-zero if any check fails.
 
 ## Uninstalling
 
