@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Download } from '../lib/api/types';
+  import type { Download, QueueAction } from '../lib/api/types';
   import DownloadCard from './DownloadCard.svelte';
 
   type BusyAction = 'pause' | 'resume' | 'retry';
@@ -8,6 +8,7 @@
     id: string;
     heading: string;
     downloads: Download[];
+    queued?: boolean;
     selectedId?: number | null;
     disabled?: boolean;
     justChangedIds?: number[];
@@ -18,12 +19,14 @@
     onResume?: (id: number) => void;
     onRetry?: (id: number) => void;
     onRemove?: (download: Download) => void;
+    onReorder?: (id: number, action: QueueAction) => void;
   }
 
   let {
     id,
     heading,
     downloads,
+    queued = false,
     selectedId = null,
     disabled = false,
     justChangedIds = [],
@@ -34,6 +37,7 @@
     onResume,
     onRetry,
     onRemove,
+    onReorder,
   }: Props = $props();
 </script>
 
@@ -41,7 +45,7 @@
   <section class="download-group" aria-labelledby={id}>
     <h2 class="download-group__heading" {id}>{heading}</h2>
     <ul class="download-list">
-      {#each downloads as download (download.id)}
+      {#each downloads as download, index (download.id)}
         <DownloadCard
           {download}
           selected={selectedId === download.id}
@@ -49,12 +53,15 @@
           justChanged={justChangedIds.includes(download.id)}
           busyAction={busyMap[download.id] ?? null}
           {hostName}
+          queueIndex={queued ? index : null}
+          queueCount={queued ? downloads.length : 0}
           href={`/downloads/${download.id}`}
           {onOpen}
           {onPause}
           {onResume}
           {onRetry}
           onRemove={() => onRemove?.(download)}
+          {onReorder}
         />
       {/each}
     </ul>

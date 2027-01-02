@@ -250,6 +250,38 @@ test.describe('app shell with mock daemon', () => {
     expect(errors).toEqual([]);
   });
 
+  test('speed limit preset shows the Cap indicator in the header and persists', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    const errors = collectErrors(page);
+    await page.goto(`${baseUrl}/settings`);
+    await expect(page.getByRole('heading', { name: 'Download speed limit' })).toBeVisible();
+
+    const preset = page.locator('button[data-bps="10485760"]');
+    await expect(preset).toHaveAttribute('aria-pressed', 'false');
+    await preset.click();
+    await expect(page.locator('.toast')).toContainText('Speed limit updated');
+    await expect(preset).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByRole('link', { name: 'Back' }).click();
+    await expect(page).toHaveURL(`${baseUrl}/`);
+    const cap = page.locator('.header-cap');
+    await expect(cap).toBeVisible();
+    await expect(cap).toHaveAttribute('href', '/settings');
+    await expect(cap).toContainText(/Cap 10\.0\s*MiB\/s/);
+
+    await page.reload();
+    await expect(page.locator('.header-cap')).toContainText(/Cap 10\.0\s*MiB\/s/);
+    await page.locator('.header-cap').click();
+    await expect(page).toHaveURL(`${baseUrl}/settings`);
+    await expect(page.locator('button[data-bps="10485760"]')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(errors).toEqual([]);
+  });
+
   test('light and dark themes apply from storage on reload', async ({ page }) => {
     await page.setViewportSize({ width: 768, height: 1024 });
     const errors = collectErrors(page);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Download, DownloadKind, DownloadStatus } from '../lib/api/types';
+  import type { Download, DownloadKind, DownloadStatus, QueueAction } from '../lib/api/types';
   import {
     formatBytes,
     formatFinishTime,
@@ -9,6 +9,8 @@
   } from '../lib/format';
   import { STRINGS, t, type StringKey } from '../lib/strings';
   import Icon from './Icon.svelte';
+  import IconButton from './IconButton.svelte';
+  import Menu, { type MenuItem } from './Menu.svelte';
   import ProgressBar from './ProgressBar.svelte';
   import StatusLabel from './StatusLabel.svelte';
 
@@ -31,11 +33,14 @@
     busyAction?: BusyAction | null;
     hostName?: string;
     href?: string;
+    queueIndex?: number | null;
+    queueCount?: number;
     onOpen?: (id: number) => void;
     onPause?: (id: number) => void;
     onResume?: (id: number) => void;
     onRetry?: (id: number) => void;
     onRemove?: (id: number) => void;
+    onReorder?: (id: number, action: QueueAction) => void;
   }
 
   const KIND_META: Record<DownloadKind, { icon: string; labelKey: StringKey }> = {
@@ -54,16 +59,20 @@
     busyAction = null,
     hostName,
     href,
+    queueIndex = null,
+    queueCount = 0,
     onOpen,
     onPause,
     onResume,
     onRetry,
     onRemove,
+    onReorder,
   }: Props = $props();
 
   let trackedId: number | null = null;
   let trackedStatus: DownloadStatus | null = null;
   let trackedHighWater = 0;
+  let queueMenuOpen = $state(false);
 
   function errorKey(code: string): StringKey {
     const candidate = `dlError.${code}`;
@@ -82,6 +91,42 @@
   const kindLabel = $derived(t(kindMeta.labelKey));
   const linkHref = $derived(href ?? `/downloads/${download.id}`);
   const progressLabel = $derived(t('progress.label', { name: download.name }));
+  const queueIndexValue = $derived(queueIndex ?? 0);
+  const queueCountValue = $derived(queueCount > 0 ? queueCount : 1);
+  const queuePositionText = $derived(
+    t('action.queuePosition', { pos: (download.queue_position ?? queueIndexValue) + 1 }),
+  );
+  const queueMenuLabel = $derived(`${t('common.more')}: ${download.name}`);
+  const queueMenuItems = $derived.by<MenuItem[]>(() => {
+    const atTop = queueIndexValue <= 0;
+    const atBottom = queueIndexValue >= queueCountValue - 1;
+    return [
+      {
+        kind: 'item',
+        id: 'top',
+        label: t('action.moveTop'),
+        icon: 'up-level',
+        disabled: disabled || atTop,
+        onselect: () => handleQueueAction('top'),
+      },
+      {
+        kind: 'item',
+        id: 'up',
+        label: t('action.moveUp'),
+        icon: 'up',
+        disabled: disabled || atTop,
+        onselect: () => handleQueueAction('up'),
+      },
+      {
+        kind: 'item',
+        id: 'down',
+        label: t('action.moveDown'),
+        icon: 'down',
+        disabled: disabled || atBottom,
+        onselect: () => handleQueueAction('down'),
+      },
+    ];
+  });
 
   const view = $derived.by(() => {
     const status = download.status;
@@ -130,11 +175,23 @@
     });
 
     const etaText =
-      download.speed_bps === 0
+      download.stalled === true
         ? t('progress.stalled')
-        : download.eta_seconds === null
-          ? t('progress.etaUnknown')
-          : formatTimeLeft(download.eta_seconds);
+        : download.speed_bps === 0
+          ? t('progress.connecting')
+          : download.eta_seconds === null
+            ? t('progress.etaUnknown')
+            : formatTimeLeft(download.eta_seconds);
+    const stalledNoPeers =
+      download.stalled === true &&
+      (download.kind === 'magnet' || download.kind === 'torrent') &&
+      download.connections === 0;
+    const unknownEtaText =
+      download.stalled === true
+        ? t('progress.stalled')
+        : download.speed_bps === 0
+          ? t('progress.connecting')
+          : t('size.unknown');
 
     const barValue = status === 'downloading' && knownSize ? displayPercent : rawPercent;
 
@@ -204,15 +261,22 @@
         ];
         break;
       default:
-        actions = [
-          {
-            kind: 'pause',
-            icon: 'pause',
-            label: t('action.pauseNamed', { name }),
-            busy: busyAction === 'pause',
-          },
-          remove,
-        ];
+        actions = [];
+        if (download.stalled === true) {
+          actions.push({
+            kind: 'retry',
+            icon: 'retry',
+            label: t('action.retryNamed', { name }),
+            busy: busyAction === 'retry',
+          });
+        }
+        actions.push({
+          kind: 'pause',
+          icon: 'pause',
+          label: t('action.pauseNamed', { name }),
+          busy: busyAction === 'pause',
+        });
+        actions.push(remove);
         break;
     }
 
@@ -234,6 +298,8 @@
       showProgress,
       actions,
       reason,
+      stalledNoPeers,
+      unknownEtaText,
     };
   });
 
@@ -264,12 +330,19 @@
         break;
     }
   }
+
+  function handleQueueAction(action: QueueAction) {
+    if (disabled) return;
+    onReorder?.(download.id, action);
+  }
 </script>
 
 <li
   class="download-card"
   data-status={download.status}
   data-selected={selected ? 'true' : undefined}
+  data-stalled={download.stalled === true ? 'true' : undefined}
+  data-menu-open={queueMenuOpen ? 'true' : undefined}
 >
   <span class="glyph" role="img" aria-label={kindLabel}>
     <Icon name={kindMeta.icon} />
@@ -301,6 +374,12 @@
           <time class="download-card__time num">{formatFinishTime(download.finished_at_ms)}</time>
         {/if}
       {:else}
+        {#if download.status === 'queued'}
+          <span class="download-card__queue-position num">{queuePositionText}</span>
+        {/if}
+        {#if download.stalled === true && download.status !== 'downloading'}
+          <span class="download-card__stalled">{t('progress.stalled')}</span>
+        {/if}
         <span class="download-card__location">{download.location_name}</span>
       {/if}
     </div>
@@ -308,6 +387,9 @@
       <p class="download-card__reason">{view.reason}</p>
     {/if}
   </div>
+  {#if view.stalledNoPeers}
+    <p class="download-card__note">{t('progress.stalledNoPeers')}</p>
+  {/if}
   <div class="download-card__actions" data-busy={busyAction !== null ? 'true' : undefined}>
     {#each view.actions as action (action.kind)}
       <button
@@ -321,6 +403,28 @@
         <Icon name={action.busy ? 'spinner' : action.icon} spin={action.busy} />
       </button>
     {/each}
+    {#if download.status === 'queued'}
+      <div class="download-card__queue-menu">
+        <IconButton
+          icon="more"
+          label={queueMenuLabel}
+          expanded={queueMenuOpen}
+          haspopup="menu"
+          {disabled}
+          onclick={() => {
+            queueMenuOpen = !queueMenuOpen;
+          }}
+        />
+        <Menu
+          open={queueMenuOpen}
+          items={queueMenuItems}
+          label={t('common.more')}
+          onclose={() => {
+            queueMenuOpen = false;
+          }}
+        />
+      </div>
+    {/if}
   </div>
   {#if view.showProgress}
     <div class="download-card__progress">
@@ -378,7 +482,7 @@
         <div class="download-card__figures">
           <span class="download-card__bytes">{view.bytesUnknownText}</span>
           <span class="download-card__speed">{formatSpeed(download.speed_bps)}</span>
-          <span class="download-card__eta">{t('size.unknown')}</span>
+          <span class="download-card__eta">{view.unknownEtaText}</span>
         </div>
       {:else if download.status === 'paused'}
         <ProgressBar
@@ -443,6 +547,17 @@
   .download-card + :global(.download-card) {
     border-top: 1px solid var(--color-border);
   }
+  /* The reorder menu is a popup inside the row; keep queued rows out of paint
+     containment so the menu can extend past the row, and lift it while open. */
+  .download-card[data-status='queued'] {
+    content-visibility: visible;
+  }
+  .download-card[data-menu-open='true'] {
+    z-index: calc(var(--z-menu) + 1);
+  }
+  .download-card[data-menu-open='true'] > .download-card__actions {
+    z-index: var(--z-menu);
+  }
   .download-card__main,
   .download-card__progress,
   .download-card__figures {
@@ -504,6 +619,11 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
+  .download-card__note {
+    grid-area: 4 / 2 / auto / -1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
   .download-card__actions {
     grid-area: 1 / 3;
     position: relative;
@@ -511,6 +631,10 @@
     display: flex;
     justify-content: flex-end;
     margin: calc(-1 * var(--space-1)) 0 calc(-1 * var(--space-2));
+  }
+  .download-card__queue-menu {
+    position: relative;
+    display: flex;
   }
   .download-card__progress :global(.progress) {
     position: absolute;
@@ -613,6 +737,14 @@
       grid-area: 1 / 4;
       margin: 0;
       width: calc(2 * var(--size-control-sm));
+    }
+    .download-card[data-status='queued'] > .download-card__actions,
+    .download-card[data-stalled='true'] > .download-card__actions {
+      width: calc(3 * var(--size-control-sm));
+    }
+    .download-card__note {
+      grid-area: 2 / 2 / auto / -1;
+      padding-bottom: var(--space-1);
     }
 
     /* A failed row has a line of its own for the reason, which may wrap */

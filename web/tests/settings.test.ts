@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Settings from '../src/routes/Settings.svelte';
 import { api } from '../src/lib/api/client';
 import type { Location, ServerInfo } from '../src/lib/api/types';
+import { formatSpeed } from '../src/lib/format';
 import { initPwa, type BeforeInstallPromptEvent } from '../src/lib/pwa';
 import { urlBase64ToUint8Array } from '../src/lib/push';
 import { t } from '../src/lib/strings';
@@ -530,6 +531,128 @@ describe('Settings', () => {
       { label: t('settings.engine'), value: t('common.unknown') },
       { label: t('settings.host'), value: t('common.unknown') },
     ]);
+  });
+
+  it('speed_limits_presets_call_update_settings_with_binary_bytes', async () => {
+    const updateSettings = vi.spyOn(api, 'updateSettings').mockImplementation(async (body) =>
+      makeServerInfo({
+        max_overall_download_limit_bps: body.max_overall_download_limit_bps ?? 0,
+        default_download_limit_bps: 0,
+      }),
+    );
+    const { container } = render(Settings);
+    expect(screen.getByRole('heading', { name: t('settings.bandwidth') })).toBeTruthy();
+    expect(screen.getByText(t('settings.bandwidthHint', { host: 'homeserver' }))).toBeTruthy();
+    const values = [0, 1048576, 2097152, 10485760, 26214400];
+    for (const bytes of values) {
+      const button = container.querySelector(`[data-bps="${bytes}"]`) as HTMLButtonElement;
+      expect(button, `preset ${bytes}`).toBeTruthy();
+      await fireEvent.click(button);
+      await waitFor(() =>
+        expect(updateSettings).toHaveBeenLastCalledWith({
+          max_overall_download_limit_bps: bytes,
+        }),
+      );
+      await waitFor(() =>
+        expect(
+          (container.querySelector(`[data-bps="${bytes}"]`) as HTMLButtonElement).getAttribute(
+            'aria-pressed',
+          ),
+        ).toBe('true'),
+      );
+      expect(
+        toastsStore.toasts.some(
+          (toast) => toast.title === t('settings.bandwidthSaved') && toast.tone === 'info',
+        ),
+      ).toBe(true);
+    }
+    expect(updateSettings).toHaveBeenCalledTimes(values.length);
+    expect(container.querySelector('[data-bps="0"]')?.textContent?.trim()).toBe(
+      t('settings.bandwidthUnlimited'),
+    );
+    expect(container.querySelector('[data-bps="1048576"]')?.textContent?.trim()).toBe(
+      formatSpeed(1048576),
+    );
+  });
+
+  it('speed_limits_custom_input_validates_and_applies', async () => {
+    const updateSettings = vi.spyOn(api, 'updateSettings').mockImplementation(async (body) =>
+      makeServerInfo({
+        max_overall_download_limit_bps: body.max_overall_download_limit_bps ?? 0,
+        default_download_limit_bps: 0,
+      }),
+    );
+    const { container } = render(Settings);
+    const input = screen.getByLabelText(t('settings.bandwidthCustom')) as HTMLInputElement;
+    const apply = screen.getByRole('button', { name: t('settings.bandwidthApply') });
+    expect(container.querySelector('.field__error')).toBeNull();
+
+    await fireEvent.input(input, { target: { value: '-1' } });
+    await fireEvent.click(apply);
+    expect(screen.getByText(t('settings.bandwidthErr'))).toBeTruthy();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    await fireEvent.input(input, { target: { value: 'abc' } });
+    await fireEvent.click(apply);
+    expect(screen.getByText(t('settings.bandwidthErr'))).toBeTruthy();
+    expect(updateSettings).not.toHaveBeenCalled();
+
+    await fireEvent.input(input, { target: { value: '1.5' } });
+    expect(screen.queryByText(t('settings.bandwidthErr'))).toBeNull();
+    await fireEvent.click(apply);
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({
+        max_overall_download_limit_bps: Math.round(1.5 * 1048576),
+      }),
+    );
+    await waitFor(() =>
+      expect(toastsStore.toasts.some((toast) => toast.title === t('settings.bandwidthSaved'))).toBe(
+        true,
+      ),
+    );
+    expect(container.querySelector('.field__error')).toBeNull();
+  });
+
+  it('speed_limits_reset_to_config_default_sends_null', async () => {
+    serverStore.replace(
+      makeServerInfo({
+        max_overall_download_limit_bps: 2 * 1048576,
+        default_download_limit_bps: 1048576,
+      }),
+    );
+    const updateSettings = vi.spyOn(api, 'updateSettings').mockImplementation(async (body) => {
+      const next =
+        body.max_overall_download_limit_bps === null
+          ? 1048576
+          : body.max_overall_download_limit_bps;
+      return makeServerInfo({
+        max_overall_download_limit_bps: next,
+        default_download_limit_bps: 1048576,
+      });
+    });
+    render(Settings);
+    const label = t('settings.bandwidthReset', { speed: formatSpeed(1048576) });
+    await fireEvent.click(screen.getByRole('button', { name: label }));
+    await waitFor(() =>
+      expect(updateSettings).toHaveBeenCalledWith({ max_overall_download_limit_bps: null }),
+    );
+    await waitFor(() => expect(screen.queryByRole('button', { name: label })).toBeNull());
+    expect(serverStore.max_overall_download_limit_bps).toBe(1048576);
+  });
+
+  it('speed_limits_reset_hidden_without_config_default_or_when_equal', async () => {
+    render(Settings);
+    expect(screen.queryByRole('button', { name: /Reset to config default/ })).toBeNull();
+    await resetView();
+    serverStore.replace(
+      makeServerInfo({
+        max_overall_download_limit_bps: 1048576,
+        default_download_limit_bps: 1048576,
+      }),
+    );
+    render(Settings);
+    expect(screen.queryByRole('button', { name: /Reset to config default/ })).toBeNull();
   });
 
   it('urlBase64ToUint8Array_decodes_vapid_public_key', () => {

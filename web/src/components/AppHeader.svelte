@@ -45,6 +45,10 @@
   );
   const showRunning = $derived(!offline && !engineDown && downloadingCount > 0);
   const speedText = $derived(formatSpeed(info?.speed_bps ?? 0));
+  const speedCap = $derived(serverStore.max_overall_download_limit_bps);
+  const capText = $derived(
+    speedCap > 0 ? t('header.speedCap', { speed: formatSpeed(speedCap) }) : '',
+  );
   const activeText = $derived(t('header.active', { count: downloadingCount }));
   const addIsDisabled = $derived(addDisabled || offline || engineDown || engineState !== 'running');
   const headerClass = $derived(
@@ -83,6 +87,15 @@
         </div>
       {:else}
         <div class="header-stats header-stats--quiet">{t('header.idle')}</div>
+      {/if}
+      {#if speedCap > 0}
+        <a
+          class="header-cap"
+          href="/settings"
+          onclick={(event) => handleInternalClick(event, '/settings')}
+        >
+          {capText}
+        </a>
       {/if}
       <Button
         variant="primary"
@@ -185,6 +198,30 @@
     font-size: var(--text-xs);
     line-height: var(--leading-xs);
     white-space: nowrap;
+  }
+  .header-cap {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    min-height: var(--size-control-sm);
+    padding: 0 var(--space-2);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+    background: var(--color-surface-2);
+    color: var(--color-text-2);
+    font-size: var(--text-xs);
+    line-height: var(--leading-xs);
+    font-weight: var(--weight-medium);
+    white-space: nowrap;
+    transition:
+      background-color var(--duration-fast) var(--ease-out),
+      color var(--duration-fast) var(--ease-out);
+  }
+  @media (hover: hover) {
+    .header-cap:hover {
+      background: var(--color-surface-3);
+      color: var(--color-text);
+    }
   }
   .app-header__inner :global(.app-header__add) {
     flex: none;
