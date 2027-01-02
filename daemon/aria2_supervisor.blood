@@ -269,6 +269,22 @@ pub fn render_aria2_config(
     secret: str,
     has_session: bool,
 ) -> str {
+    render_aria2_config_with_limit(
+        cfg,
+        default_dir,
+        secret,
+        has_session,
+        .None,
+    )
+}
+
+pub fn render_aria2_config_with_limit(
+    cfg: Config,
+    default_dir: str,
+    secret: str,
+    has_session: bool,
+    limit_override_bps: Option<u64>,
+) -> str {
     let out: str = ""
     out.push("continue=true\n")
     out.push("follow-torrent=false\n")
@@ -295,12 +311,17 @@ pub fn render_aria2_config(
     }
     out.push("max-concurrent-downloads=${cfg.aria2_max_concurrent_downloads}\n")
     out.push("max-connection-per-server=${cfg.aria2_connections_per_download}\n")
+    let max_limit: u64 = limit_override_bps ?? cfg.aria2_max_overall_download_limit_bps
+    out.push("max-overall-download-limit=$max_limit\n")
     out.push("split=${cfg.aria2_connections_per_download}\n")
     out.push("min-split-size=8M\n")
     out.push("auto-file-renaming=true\n")
     out.push("allow-overwrite=false\n")
     out.push("file-allocation=none\n")
     out.push("follow-metalink=false\n")
+    out.push("bt-save-metadata=true\n")
+    out.push("rpc-save-upload-metadata=true\n")
+    out.push("bt-remove-unselected-file=false\n")
     out.push("seed-time=${cfg.torrent_seed_minutes}\n")
     out.push("enable-dht=true\n")
     let dht_path: str = std.path.join(cfg.data_dir, "dht.dat")

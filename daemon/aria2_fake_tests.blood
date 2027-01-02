@@ -494,3 +494,252 @@ test "save_session_and_shutdown_record_calls" {
         assert calls1.get(4u64)? == "version"
     }
 }
+
+
+test "add_torrent_applies_select_file_selection_state" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let fixture: Vec<Aria2FileEntry> = [
+            Aria2FileEntry {
+                index: 1u64,
+                path: "/downloads/Album/track1.flac",
+                length: 100u64,
+                completed_length: 0u64,
+                selected: true,
+            },
+            Aria2FileEntry {
+                index: 2u64,
+                path: "/downloads/Album/track2.flac",
+                length: 200u64,
+                completed_length: 0u64,
+                selected: true,
+            },
+            Aria2FileEntry {
+                index: 3u64,
+                path: "/downloads/Album/track3.flac",
+                length: 300u64,
+                completed_length: 0u64,
+                selected: true,
+            },
+            Aria2FileEntry {
+                index: 4u64,
+                path: "/downloads/Album/track4.flac",
+                length: 400u64,
+                completed_length: 0u64,
+                selected: true,
+            },
+            Aria2FileEntry {
+                index: 5u64,
+                path: "/downloads/Album/track5.flac",
+                length: 500u64,
+                completed_length: 0u64,
+                selected: true,
+            },
+        ]
+        fake_aria2_set_torrent_fixture(
+            state,
+            "Album",
+            fixture,
+            .Some("abcdef0123456789"),
+        )
+        let gid: str = Aria2.add_torrent(
+            "dG9ycmVudA==",
+            [
+                Aria2Option { key: "dir", value: "/downloads" },
+                Aria2Option { key: "select-file", value: "1,3-5" },
+            ],
+        )?
+        assert gid == "gid-1"
+        let job_opt: Option<Aria2Job> = fake_aria2_get_job(state, gid)
+        let .Some(job) = job_opt else {
+            assert false
+            return
+        }
+        assert job.is_bittorrent
+        assert job.bt_name == .Some("Album")
+        assert job.info_hash == .Some("abcdef0123456789")
+        assert job.total_length == 1500u64
+        assert job.files.len() == 5u64
+        assert job.files.get(0u64)?.selected == true
+        assert job.files.get(1u64)?.selected == false
+        assert job.files.get(2u64)?.selected == true
+        assert job.files.get(3u64)?.selected == true
+        assert job.files.get(4u64)?.selected == true
+
+        let stored_b64: str =
+            std.sync.Shared.with_mutex<FakeAria2State, str>(
+                state,
+                |mut st: FakeAria2State| -> str { st.last_torrent_b64.clone() },
+            )
+        assert stored_b64 == "dG9ycmVudA=="
+        let calls: Vec<str> = fake_aria2_calls(state)
+        assert calls.contains("add_torrent")
+
+        let gid2: str = Aria2.add_torrent(
+            "dG9ycmVudDI=",
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        assert gid2 == "gid-2"
+        let .Some(job2) = fake_aria2_get_job(state, gid2) else {
+            assert false
+            return
+        }
+        assert job2.info_hash == .Some("abcdef0123456789")
+        assert job2.files.len() == 5u64
+        for entry in job2.files {
+            assert entry.selected == true
+        }
+    }
+}
+
+test "change_global_option_and_get_global_option_roundtrip" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        fake_aria2_set_global_option(state, "dir", "/downloads")
+        let initial: Vec<Aria2Option> = Aria2.get_global_option()?
+        assert initial.len() == 1u64
+        assert initial.get(0u64)?.key == "dir"
+        assert initial.get(0u64)?.value == "/downloads"
+
+        Aria2.change_global_option([
+            Aria2Option { key: "dir", value: "/new-dir" },
+            Aria2Option { key: "max-overall-download-limit", value: "1048576" },
+        ])?
+        let updated: Vec<Aria2Option> = Aria2.get_global_option()?
+        assert updated.len() == 2u64
+        let saw_dir: bool = false
+        let saw_limit: bool = false
+        for opt in updated {
+            if opt.key == "dir" && opt.value == "/new-dir" {
+                saw_dir = true
+            }
+            if opt.key == "max-overall-download-limit" && opt.value == "1048576" {
+                saw_limit = true
+            }
+        }
+        assert saw_dir
+        assert saw_limit
+
+        fake_aria2_set_ignored_global_options(
+            state,
+            ["max-overall-download-limit"],
+        )
+        let outcome: Result<(), SangriaError> = try {
+            Aria2.change_global_option([
+                Aria2Option { key: "dir", value: "/third" },
+                Aria2Option { key: "max-overall-download-limit", value: "0" },
+            ])?
+        }
+        match outcome {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 503u16
+                assert err.code == "engine_unavailable"
+                assert err.message.contains("did not apply option 'max-overall-download-limit'")
+            },
+        }
+        let unchanged: Vec<Aria2Option> = Aria2.get_global_option()?
+        for opt in unchanged {
+            if opt.key == "dir" {
+                assert opt.value == "/new-dir"
+            }
+            if opt.key == "max-overall-download-limit" {
+                assert opt.value == "1048576"
+            }
+        }
+        let calls: Vec<str> = fake_aria2_calls(state)
+        assert calls.contains("change_global_option")
+        assert calls.contains("get_global_option")
+    }
+}
+
+test "change_position_reorders_waiting_queue_and_rejects_active_gid" {
+    let state = fake_aria2_new()
+    let engine_state = state.share()
+    defer state.release_mutex()
+    defer engine_state.release_mutex()
+    provide { Aria2.Fake(engine_state) } {
+        let gid1: str = Aria2.add_uri(
+            ["https://example.test/one.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        let gid2: str = Aria2.add_uri(
+            ["https://example.test/two.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        let gid3: str = Aria2.add_uri(
+            ["https://example.test/three.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        let gid4: str = Aria2.add_uri(
+            ["https://example.test/four.bin"],
+            [Aria2Option { key: "dir", value: "/downloads" }],
+        )?
+        Aria2.pause(gid2)?
+        Aria2.pause(gid3)?
+        Aria2.pause(gid4)?
+        let all0: Aria2AllJobs = Aria2.tell_all()?
+        assert all0.waiting.len() == 3u64
+        assert all0.waiting.get(0u64)?.gid == gid2
+        assert all0.waiting.get(1u64)?.gid == gid3
+        assert all0.waiting.get(2u64)?.gid == gid4
+
+        let new_pos: u64 = Aria2.change_position(gid4, 0i64, "POS_SET")?
+        assert new_pos == 0u64
+        let all1: Aria2AllJobs = Aria2.tell_all()?
+        assert all1.waiting.get(0u64)?.gid == gid4
+        assert all1.waiting.get(1u64)?.gid == gid2
+        assert all1.waiting.get(2u64)?.gid == gid3
+
+        let end_pos: u64 = Aria2.change_position(gid4, 0i64, "POS_END")?
+        assert end_pos == 2u64
+        let all2: Aria2AllJobs = Aria2.tell_all()?
+        assert all2.waiting.get(0u64)?.gid == gid2
+        assert all2.waiting.get(1u64)?.gid == gid3
+        assert all2.waiting.get(2u64)?.gid == gid4
+
+        let cur_pos: u64 = Aria2.change_position(gid2, 1i64, "POS_CUR")?
+        assert cur_pos == 1u64
+        let all3: Aria2AllJobs = Aria2.tell_all()?
+        assert all3.waiting.get(0u64)?.gid == gid3
+        assert all3.waiting.get(1u64)?.gid == gid2
+        assert all3.waiting.get(2u64)?.gid == gid4
+
+        let clamped: u64 = Aria2.change_position(gid4, -10i64, "POS_SET")?
+        assert clamped == 0u64
+        let all4: Aria2AllJobs = Aria2.tell_all()?
+        assert all4.waiting.get(0u64)?.gid == gid4
+        assert all4.waiting.get(1u64)?.gid == gid3
+        assert all4.waiting.get(2u64)?.gid == gid2
+
+        let active_outcome: Result<u64, SangriaError> = try {
+            Aria2.change_position(gid1, 0i64, "POS_SET")?
+        }
+        match active_outcome {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 503u16
+                assert err.code == "engine_unavailable"
+                assert err.message.contains("not in the waiting queue")
+            },
+        }
+        let missing_outcome: Result<u64, SangriaError> = try {
+            Aria2.change_position("gid-missing", 0i64, "POS_SET")?
+        }
+        match missing_outcome {
+            .Ok(_) => assert false,
+            .Err(err) => {
+                assert err.status == 404u16
+                assert err.code == "not_found"
+            },
+        }
+        let calls: Vec<str> = fake_aria2_calls(state)
+        assert calls.contains("change_position")
+    }
+}
