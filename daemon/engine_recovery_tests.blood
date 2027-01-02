@@ -1054,13 +1054,16 @@ test "recover_and_actions_fail_503_when_engine_down_and_engine_live_wires_all" {
 
 // --- v0.4.0: speed limit, saved torrents and stall marks across restarts ---
 
-priv fn er_saved_torrent(id: u64, status: str) -> StoredDownload {
+priv fn er_saved_torrent(
+    id: u64,
+    status: str,
+) -> StoredDownload fails { SangriaError } {
     let out: StoredDownload = er_stored(
         id, "torrent", status, "/downloads", "Album", .Some("gone"),
     )
     out.source = "album.torrent"
     out.selected_files = .Some([2u64])
-    out.info_hash = .Some("0123456789abcdef0123456789abcdef01234567")
+    out.info_hash = .Some(engine_test_torrent_hash()?)
     out
 }
 
@@ -1079,8 +1082,8 @@ test "recover_reapplies_the_limit_and_restores_torrents" {
             schema: SCHEMA_VERSION,
             next_id: 100u64,
             downloads: [
-                er_saved_torrent(1u64, "paused"),
-                er_saved_torrent(2u64, "queued"),
+                er_saved_torrent(1u64, "paused")?,
+                er_saved_torrent(2u64, "queued")?,
             ],
         }
         let engine = engine_state_with_options(
@@ -1187,7 +1190,7 @@ test "active_sources_carry_info_hashes" {
         let file: DownloadsFile = DownloadsFile {
             schema: SCHEMA_VERSION,
             next_id: 100u64,
-            downloads: [er_saved_torrent(1u64, "paused")],
+            downloads: [er_saved_torrent(1u64, "paused")?],
         }
         let engine = engine_state_new(file, "host", "/home/test")
         defer engine.release_mutex()
@@ -1207,7 +1210,171 @@ test "active_sources_carry_info_hashes" {
                 assert false
                 return
             }
-            assert entry.info_hash == .Some("0123456789abcdef0123456789abcdef01234567")
+            assert entry.info_hash == .Some(engine_test_torrent_hash()?)
+        }
+    }
+}
+
+test "recover_announces_torrents_it_cannot_restore_exactly_once" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let other: StoredDownload = er_saved_torrent(2u64, "queued")?
+        other.info_hash = .Some("0123456789abcdef0123456789abcdef01234567")
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [
+                er_saved_torrent(1u64, "downloading")?,
+                other,
+                er_saved_torrent(3u64, "downloading")?,
+            ],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                Store.save_torrent(2u64, engine_test_torrent_bytes())?
+                Store.save_torrent(3u64, engine_test_torrent_bytes())?
+                std.sync.Shared.with_mutex<EngineState, ()>(
+                    engine,
+                    |mut st: EngineState| {
+                        for id in [1u64, 2u64] {
+                            st.live.insert(id, LiveMetrics {
+                                speed_bps: 500u64,
+                                eta_seconds: .Some(9u64),
+                                connections: 3u64,
+                                seeders: .Some(1u64),
+                                files: [],
+                                stalled_since_ms: .Some(1u64),
+                            })
+                        }
+                    },
+                )
+                engine_recover(engine, 5000u64)?
+                // 1 has no saved file, 2 has the file of another torrent, 3 is fine.
+                assert er_count_calls(aria, "add_torrent") == 1u64
+                let pushed: Vec<Download> = engine_test_notified(push_log)
+                assert pushed.len() == 2u64
+                for dl in pushed {
+                    assert dl.status == "failed"
+                    assert dl.error.is_some()
+                    assert dl.finished_at_ms == .Some(5000u64)
+                    assert dl.speed_bps == 0u64
+                    assert dl.eta_seconds.is_none()
+                    assert dl.connections == 0u64
+                    assert !dl.stalled
+                    assert er_count_download_events(ev_log, dl.id) == 1u64
+                }
+                assert er_count_server_events(ev_log) == 1u64
+
+                engine_recover(engine, 6000u64)?
+                assert engine_test_notified(push_log).len() == 2u64
+                assert er_count_download_events(ev_log, 1u64) == 1u64
+                assert er_count_download_events(ev_log, 2u64) == 1u64
+            }
+        }
+    }
+}
+
+test "recover_keeps_a_magnet_paused_when_its_selection_is_refused" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let magnet: StoredDownload = er_stored(
+            1u64, "magnet", "preparing", "/downloads", "Release.iso", .Some("gid-m"),
+        )
+        magnet.selected_files = .Some([1u64])
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [
+                magnet,
+            ],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                er_add_jobs(aria, [
+                    er_metadata_job("gid-m", "gid-r", "/downloads"),
+                    er_paused_magnet_job("gid-r", "gid-m", "Release.iso", "/downloads"),
+                ])
+                engine_test_set_faults(faults, [("change_option", "refuse")])
+                engine_recover(engine, 5000u64)?
+                let .Some(stored) = er_stored_get(engine, 1u64) else {
+                    assert false
+                    return
+                }
+                assert stored.gid == .Some("gid-r")
+                assert stored.status == "paused"
+                assert er_count_calls(aria, "unpause") == 0u64
+
+                engine_test_set_faults(faults, [])
+                let _ = engine_resume(engine, 1u64, 6000u64)?
+                assert er_count_calls(aria, "change_option") == 1u64
+                assert er_count_calls(aria, "unpause") == 1u64
+            }
         }
     }
 }

@@ -6,7 +6,7 @@ priv fn benc_test_bytes(raw: str) -> Vec<u8> {
 
 priv fn benc_test_rejects(raw: str) {
     let res: Result<TorrentMeta, SangriaError> =
-        validate_torrent_bytes(benc_test_bytes(raw).view_of())
+        validate_torrent_bytes(benc_test_bytes(raw))
     match res {
         .Ok(_) => {
             assert raw == "expected bad_torrent for this input"
@@ -19,7 +19,7 @@ priv fn benc_test_rejects(raw: str) {
 }
 
 priv fn benc_test_accepts(raw: str) -> str fails { SangriaError } {
-    let meta: TorrentMeta = validate_torrent_bytes(benc_test_bytes(raw).view_of())?
+    let meta: TorrentMeta = validate_torrent_bytes(benc_test_bytes(raw))?
     meta.info_hash
 }
 
@@ -172,7 +172,7 @@ test "bencode enforces the 4 MiB cap" {
     }
     bytes.push(101u8)
     assert bytes.len() == MAX_TORRENT_BYTES
-    assert validate_torrent_bytes(bytes.view_of()).is_ok()
+    assert validate_torrent_bytes(bytes).is_ok()
 
     let big: Vec<u8> = benc_test_bytes(head.replace("4194210:", "4194211:"))
     for _ in 0u64..(pad + 1u64) {
@@ -180,5 +180,24 @@ test "bencode enforces the 4 MiB cap" {
     }
     big.push(101u8)
     assert big.len() == MAX_TORRENT_BYTES + 1u64
-    assert validate_torrent_bytes(big.view_of()).is_err()
+    assert validate_torrent_bytes(big).is_err()
+}
+
+test "bencode rejects duplicate keys in every dictionary" {
+    let info: str = "4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}e"
+    let _ = benc_test_accepts("d8:announce1:x${info}e")?
+    // Keys the daemon never reads count too, next to each other or not.
+    benc_test_rejects("d8:announce1:x8:announce1:y${info}e")
+    benc_test_rejects("d8:announce1:x1:bi1e8:announce1:x${info}e")
+    benc_test_rejects("d${info}${info}e")
+    benc_test_rejects(
+        "d4:infod6:lengthi5e4:name1:a12:piece lengthi16384e${BENC_TEST_PIECES}1:xi1e1:xi1eee",
+    )
+    benc_test_rejects(benc_test_multi("d1:xi1e1:xi1e6:lengthi5e4:pathl1:aee"))
+    // Extension dicts, directly and inside a list; empty keys are keys.
+    benc_test_rejects("d3:extd1:ai1e1:bi1e1:ai1ee${info}e")
+    benc_test_rejects("d3:extld1:ad1:ci1e1:ci1eeee${info}e")
+    benc_test_rejects("d3:extd0:i1e0:i1ee${info}e")
+    // The same key in different dicts is fine, and so is any key order.
+    let _ = benc_test_accepts("d3:extd1:bd1:bi1ee1:ai1e2:aai1ee1:b0:${info}e")?
 }

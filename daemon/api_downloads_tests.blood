@@ -1596,11 +1596,30 @@ test "api_torrent_queue_and_settings_endpoints" {
             assert reset.json<ServerInfo>()?.max_overall_download_limit_bps == 1000u64
             assert t23_last_settings(eng_state)
                 == .Some(UpdateSettingsRequest { max_overall_download_limit_bps: .None })
+            assert srv.call(t23_patch_settings("7")).status == 200u16
             for value in ["-1", "1.5", "\"10M\"", "18446744073709551616"] {
                 t23_expect_error(
-                    srv.call(t23_patch_settings(value)), 400u16, "bad_json",
+                    srv.call(t23_patch_settings(value)), 422u16, "bad_request",
                 )?
             }
+            for value in ["true", "[]", "{}", "1e3", "\"\""] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings(value)), 422u16, "bad_request",
+                )?
+            }
+            // Only an explicit null resets the limit; a missing key never does.
+            for body in ["{}", "{\"max_overall_limit\":1}", "{\"a\":null}"] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings_body(body)), 422u16, "missing_parameter",
+                )?
+            }
+            for body in ["", "{", "[]", "null", "5"] {
+                t23_expect_error(
+                    srv.call(t23_patch_settings_body(body)), 400u16, "bad_json",
+                )?
+            }
+            assert t23_last_settings(eng_state)
+                == .Some(UpdateSettingsRequest { max_overall_download_limit_bps: .Some(7u64) })
 
             // The detail of a full disk reaches the client; other errors stay plain.
             t23_set_v04_error(
@@ -1629,8 +1648,12 @@ test "api_torrent_queue_and_settings_endpoints" {
 }
 
 priv fn t23_patch_settings(value: str) -> http.TestReq {
+    t23_patch_settings_body("{\"max_overall_download_limit_bps\":$value}")
+}
+
+priv fn t23_patch_settings_body(body: str) -> http.TestReq {
     http.TestReq.patch("/api/settings")
         .host("localhost")
         .header("Content-Type", "application/json")
-        .body_text("{\"max_overall_download_limit_bps\":$value}")
+        .body_text(body)
 }

@@ -40,9 +40,9 @@ pub fn bad_torrent_error() -> SangriaError {
     sangria_error(422u16, "bad_torrent", "The torrent file is not valid.")
 }
 
-priv fn benc_at(b: [u8], pos: u64) -> u8 {
+priv fn benc_at(b: Vec<u8>, pos: u64) -> u8 {
     // 0 never starts or ends a bencode element, so it doubles as "no byte".
-    if pos < b.len { b[pos] } else { 0u8 }
+    b.get_cloned(pos) ?? 0u8
 }
 
 priv fn benc_is_digit(c: u8) -> bool {
@@ -51,17 +51,17 @@ priv fn benc_is_digit(c: u8) -> bool {
 
 /// Decimal digits at `pos` without leading zeros, at most i64::MAX.
 /// Returns the value and the offset after the last digit.
-priv fn benc_digits(b: [u8], pos: u64) -> Option<(u64, u64)> {
+priv fn benc_digits(b: Vec<u8>, pos: u64) -> Option<(u64, u64)> {
     if !benc_is_digit(benc_at(b, pos)) {
         return .None
     }
-    if b[pos] == 48u8 && benc_is_digit(benc_at(b, pos + 1u64)) {
+    if benc_at(b, pos) == 48u8 && benc_is_digit(benc_at(b, pos + 1u64)) {
         return .None
     }
     let value: u64 = 0u64
     let i: u64 = pos
     while benc_is_digit(benc_at(b, i)) {
-        let digit: u64 = (b[i] - 48u8).to_u64()
+        let digit: u64 = (benc_at(b, i) - 48u8).to_u64()
         if value > (BENC_MAX_INT - digit) / 10u64 {
             return .None
         }
@@ -72,20 +72,20 @@ priv fn benc_digits(b: [u8], pos: u64) -> Option<(u64, u64)> {
 }
 
 /// `<len>:<bytes>`; the span covers the content bytes only.
-priv fn benc_string(b: [u8], pos: u64) -> Option<BencSpan> {
+priv fn benc_string(b: Vec<u8>, pos: u64) -> Option<BencSpan> {
     let (len, colon): (u64, u64) = benc_digits(b, pos)?
     if benc_at(b, colon) != 58u8 {
         return .None
     }
     let start: u64 = colon + 1u64
-    if len > b.len - start {
+    if len > b.len() - start {
         return .None
     }
     .Some(BencSpan { start, end: start + len })
 }
 
 /// `i<int>e`
-priv fn benc_int(b: [u8], pos: u64) -> Option<BencInt> {
+priv fn benc_int(b: Vec<u8>, pos: u64) -> Option<BencInt> {
     if benc_at(b, pos) != 105u8 {
         return .None
     }
@@ -101,9 +101,43 @@ priv fn benc_int(b: [u8], pos: u64) -> Option<BencInt> {
     .Some(BencInt { negative, magnitude, end: stop + 1u64 })
 }
 
+/// Compares two spans. `benc_string` only returns spans that lie inside `b`.
+priv fn benc_cmp(b: Vec<u8>, x: BencSpan, y: BencSpan) -> Ordering {
+    let all: [u8] = b.view_of()
+    std.bytes.cmp(all[x.start..x.end], all[y.start..y.end])
+}
+
+/// True when no two keys are equal. Valid files list them in ascending order,
+/// so sorting is only needed for the others.
+priv fn benc_keys_unique(b: Vec<u8>, mut keys: Vec<BencSpan>) -> bool {
+    for sorted in [false, true] {
+        if sorted {
+            keys.sort_by(|x: BencSpan, y: BencSpan| -> Ordering { benc_cmp(b, x, y) })
+        }
+        let ascending: bool = true
+        let previous: Option<BencSpan> = .None
+        for key in keys {
+            if previous is .Some(before) {
+                match benc_cmp(b, before, key) {
+                    .Less => (),
+                    .Equal => return false,
+                    .Greater => ascending = false,
+                }
+            }
+            previous = .Some(key)
+        }
+        if ascending {
+            return true
+        }
+    }
+    true
+}
+
 /// Checks the element at `pos` and returns the offset just past it. `depth` is
-/// the number of lists and dicts already open around it.
-priv fn benc_skip(b: [u8], pos: u64, depth: u64) -> Option<u64> {
+/// the number of lists and dicts already open around it. With `unique`, every
+/// dict inside must have distinct keys; `validate_torrent_bytes` checks that
+/// once for the whole file.
+priv fn benc_skip(b: Vec<u8>, pos: u64, depth: u64, unique: bool) -> Option<u64> {
     let c: u8 = benc_at(b, pos)
     if c == 105u8 {
         let value: BencInt = benc_int(b, pos)?
@@ -114,13 +148,20 @@ priv fn benc_skip(b: [u8], pos: u64, depth: u64) -> Option<u64> {
         if depth >= BENC_MAX_DEPTH {
             return .None
         }
+        let keys: Vec<BencSpan> = Vec.new<BencSpan>()
         let cur: u64 = pos + 1u64
         while benc_at(b, cur) != 101u8 {
             if is_dict {
                 let key: BencSpan = benc_string(b, cur)?
+                if unique {
+                    keys.push(key)
+                }
                 cur = key.end
             }
-            cur = benc_skip(b, cur, depth + 1u64)?
+            cur = benc_skip(b, cur, depth + 1u64, unique)?
+        }
+        if !benc_keys_unique(b, mut keys) {
+            return .None
         }
         return .Some(cur + 1u64)
     }
@@ -128,17 +169,16 @@ priv fn benc_skip(b: [u8], pos: u64, depth: u64) -> Option<u64> {
     .Some(text.end)
 }
 
-priv fn benc_span_is(b: [u8], span: BencSpan, expected: str) -> bool {
-    b[span.start..span.end] == std.bytes.of_str(expected).view_of()
+priv fn benc_span_is(b: Vec<u8>, span: BencSpan, expected: str) -> bool {
+    b.view_of()[span.start..span.end] == std.bytes.of_str(expected).view_of()
 }
 
 /// Finds the value offset for `key` in the dict at `pos`. `Invalid` means the
-/// element is not a dict or repeats `key`.
-priv fn benc_find(b: [u8], pos: u64, key: str) -> BencLookup {
+/// element is not a dict. Keys are already known to be unique.
+priv fn benc_find(b: Vec<u8>, pos: u64, key: str) -> BencLookup {
     if benc_at(b, pos) != 100u8 {
         return .Invalid
     }
-    let found: BencLookup = .Missing
     let cur: u64 = pos + 1u64
     while benc_at(b, cur) != 101u8 {
         let name: BencSpan = match benc_string(b, cur) {
@@ -146,26 +186,23 @@ priv fn benc_find(b: [u8], pos: u64, key: str) -> BencLookup {
             .None => return .Invalid,
         }
         if benc_span_is(b, name, key) {
-            if found != .Missing {
-                return .Invalid
-            }
-            found = .Found(name.end)
+            return .Found(name.end)
         }
-        cur = match benc_skip(b, name.end, 0u64) {
+        cur = match benc_skip(b, name.end, 0u64, false) {
             .Some(next) => next,
             .None => return .Invalid,
         }
     }
-    found
+    .Missing
 }
 
-priv fn benc_non_negative(b: [u8], pos: u64) -> Option<u64> {
+priv fn benc_non_negative(b: Vec<u8>, pos: u64) -> Option<u64> {
     let value: BencInt = benc_int(b, pos)?
     if value.negative { .None } else { .Some(value.magnitude) }
 }
 
 /// One path component: not empty, `.` or `..`, and without `/` or NUL.
-priv fn benc_safe_segment(b: [u8], pos: u64) -> Option<u64> {
+priv fn benc_safe_segment(b: Vec<u8>, pos: u64) -> Option<u64> {
     let span: BencSpan = benc_string(b, pos)?
     if span.start == span.end
         || benc_span_is(b, span, ".")
@@ -175,7 +212,8 @@ priv fn benc_safe_segment(b: [u8], pos: u64) -> Option<u64> {
     }
     let i: u64 = span.start
     while i < span.end {
-        if b[i] == 47u8 || b[i] == 0u8 {
+        let c: u8 = benc_at(b, i)
+        if c == 47u8 || c == 0u8 {
             return .None
         }
         i = i + 1u64
@@ -184,7 +222,7 @@ priv fn benc_safe_segment(b: [u8], pos: u64) -> Option<u64> {
 }
 
 /// Non-empty list of safe path components.
-priv fn benc_safe_path(b: [u8], pos: u64) -> bool {
+priv fn benc_safe_path(b: Vec<u8>, pos: u64) -> bool {
     if benc_at(b, pos) != 108u8 || benc_at(b, pos + 1u64) == 101u8 {
         return false
     }
@@ -199,7 +237,7 @@ priv fn benc_safe_path(b: [u8], pos: u64) -> bool {
 }
 
 /// Validates one `files` entry and returns its length.
-priv fn benc_file_length(b: [u8], pos: u64) -> Option<u64> {
+priv fn benc_file_length(b: Vec<u8>, pos: u64) -> Option<u64> {
     let .Found(path_pos) = benc_find(b, pos, "path") else { return .None }
     if !benc_safe_path(b, path_pos) {
         return .None
@@ -218,7 +256,7 @@ priv fn benc_file_length(b: [u8], pos: u64) -> Option<u64> {
     benc_non_negative(b, length_pos)
 }
 
-priv fn benc_files_valid(b: [u8], pos: u64) -> bool {
+priv fn benc_files_valid(b: Vec<u8>, pos: u64) -> bool {
     if benc_at(b, pos) != 108u8 || benc_at(b, pos + 1u64) == 101u8 {
         return false
     }
@@ -233,7 +271,7 @@ priv fn benc_files_valid(b: [u8], pos: u64) -> bool {
             return false
         }
         total = total + length
-        cur = match benc_skip(b, cur, 0u64) {
+        cur = match benc_skip(b, cur, 0u64, false) {
             .Some(next) => next,
             .None => return false,
         }
@@ -241,7 +279,7 @@ priv fn benc_files_valid(b: [u8], pos: u64) -> bool {
     true
 }
 
-priv fn benc_info_valid(b: [u8], info: u64) -> bool {
+priv fn benc_info_valid(b: Vec<u8>, info: u64) -> bool {
     let .Found(name_pos) = benc_find(b, info, "name") else { return false }
     if benc_safe_segment(b, name_pos).is_none() {
         return false
@@ -284,11 +322,11 @@ priv fn benc_info_valid(b: [u8], info: u64) -> bool {
 
 /// Validates a whole `.torrent` file and returns its lower-case hex info-hash.
 /// Every rejection is `422 bad_torrent`.
-pub fn validate_torrent_bytes(bytes: [u8]) -> Result<TorrentMeta, SangriaError> {
-    if bytes.len == 0u64 || bytes.len > MAX_TORRENT_BYTES || bytes[0] != 100u8 {
+pub fn validate_torrent_bytes(bytes: Vec<u8>) -> Result<TorrentMeta, SangriaError> {
+    if bytes.len() > MAX_TORRENT_BYTES || benc_at(bytes, 0u64) != 100u8 {
         return .Err(bad_torrent_error())
     }
-    if benc_skip(bytes, 0u64, 0u64) != .Some(bytes.len) {
+    if benc_skip(bytes, 0u64, 0u64, true) != .Some(bytes.len()) {
         return .Err(bad_torrent_error())
     }
     let .Found(info) = benc_find(bytes, 0u64, "info") else {
@@ -297,10 +335,10 @@ pub fn validate_torrent_bytes(bytes: [u8]) -> Result<TorrentMeta, SangriaError> 
     if !benc_info_valid(bytes, info) {
         return .Err(bad_torrent_error())
     }
-    let info_end: u64 = match benc_skip(bytes, info, 0u64) {
+    let info_end: u64 = match benc_skip(bytes, info, 0u64, false) {
         .Some(end) => end,
         .None => return .Err(bad_torrent_error()),
     }
-    let digest: [u8; 20] = std.crypto.sha1(bytes[info..info_end])
+    let digest: [u8; 20] = std.crypto.sha1(bytes.view_of()[info..info_end])
     .Ok(TorrentMeta { info_hash: std.enc.hex_str(digest) })
 }

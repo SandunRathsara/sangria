@@ -77,14 +77,7 @@ priv fn engine_rec_readd(
             if err.code == "engine_unavailable" {
                 return .Err(err)
             }
-            dl.gid = .None
-            dl.status = "failed"
-            dl.finished_at_ms = .Some(now_ms)
-            dl.error = .Some(DownloadError {
-                code: "interrupted",
-                message: err.message.clone(),
-                aria2_code: .None,
-            })
+            engine_mark_interrupted(mut dl, err.message, now_ms)
             .Ok(dl)
         },
     }
@@ -95,7 +88,7 @@ priv fn engine_rec_reconcile_one(
     job_map: Map<str, Aria2Job>,
     mut claimed: Set<str>,
     now_ms: u64,
-) -> Result<StoredDownload, SangriaError> needs { Aria2, Store } {
+) -> Result<StoredDownload, SangriaError> needs { Aria2, Store, std.sys.Stdio } {
     let dl: StoredDownload = input.clone()
     let finished: bool = dl.status == "completed"
         || dl.status == "failed"
@@ -126,10 +119,18 @@ priv fn engine_rec_reconcile_one(
                                 engine_rec_best_effort_pause(next_gid)
                             }
                         } else if next_job.status == "paused" {
-                            let _ = engine_unpause_selected(
-                                next_gid,
-                                dl.selected_files,
-                            )
+                            let resumed: Result<(), SangriaError> =
+                                try engine_unpause_selected(
+                                    next_gid,
+                                    dl.selected_files,
+                                )
+                            if resumed is .Err(err) {
+                                // Resume applies the selection again.
+                                dl.status = "paused"
+                                std.sys.Stdio.eprintln(
+                                    "sangria: torrent job $next_gid stays paused: ${err.message}",
+                                )
+                            }
                         }
                     }
                     return .Ok(dl)
@@ -202,6 +203,9 @@ pub fn engine_recover(
         )
     let claimed: Set<str> = Set.new<str>()
     let updated: Vec<StoredDownload> = Vec.new<StoredDownload>()
+    // Downloads that recovery itself had to give up. The tick skips finished
+    // downloads, so these are announced here.
+    let gave_up: Set<u64> = Set.new<u64>()
     for item in snapshot {
         let reconciled: StoredDownload = engine_rec_reconcile_one(
             item,
@@ -209,6 +213,9 @@ pub fn engine_recover(
             mut claimed,
             now_ms,
         )?
+        if reconciled.status == "failed" && item.status != "failed" {
+            let _ = gave_up.insert(item.id)
+        }
         updated.push(reconciled)
     }
     for job in initial_jobs.active {
@@ -226,13 +233,13 @@ pub fn engine_recover(
             engine_rec_best_effort_remove_result(job.gid)
         }
     }
-    let save_res: Result<(), SangriaError> =
+    let (save_res, failed): (Result<(), SangriaError>, Vec<Download>) =
         std.sync.Shared.with_mutex<
             EngineState,
-            Result<(), SangriaError>,
+            (Result<(), SangriaError>, Vec<Download>),
         >(
             state,
-            |mut st: EngineState| -> Result<(), SangriaError> {
+            |mut st: EngineState| -> (Result<(), SangriaError>, Vec<Download>) {
                 st.downloads_file.downloads = updated.clone()
                 // Time without a running engine must not count as a stall.
                 let ids: Vec<u64> = st.live.keys_view().to_vec()
@@ -243,14 +250,22 @@ pub fn engine_recover(
                         st.live.insert(id, metrics)
                     }
                 }
+                let failed: Vec<Download> = Vec.new<Download>()
+                for item in updated {
+                    if gave_up.contains(item.id) {
+                        failed.push(engine_note_failed(mut st, item))
+                    }
+                }
                 let saved: Result<(), SangriaError> =
                     try Store.save_downloads(st.downloads_file)
-                match saved {
-                    .Ok(()) => .Ok(()),
-                    .Err(err) => .Err(err),
-                }
+                (saved, failed)
             },
         )
+    // Before a save error returns: the next attempt finds them already failed.
+    for dl in failed {
+        Events.publish(SseEvent.Download(dl.clone()))
+        Push.notify(dl)
+    }
     save_res?
     let fresh_res: Result<Aria2AllJobs, SangriaError> =
         try Aria2.tell_all()

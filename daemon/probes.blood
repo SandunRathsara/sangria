@@ -66,12 +66,7 @@ priv fn best_effort_remove_result(gid: str) needs { Aria2 } {
 }
 
 priv fn cleanup_entry_jobs(entry: ProbeEntry) needs { Aria2 } {
-    if entry.gid is .Some(gid) {
-        best_effort_remove(gid)
-    }
-    if entry.followed_gid is .Some(followed_gid) {
-        best_effort_remove(followed_gid)
-    }
+    engine_drop_jobs(entry.gid, entry.followed_gid)
 }
 
 priv struct ProbeJobSpec {
@@ -520,7 +515,8 @@ priv fn tick_magnet_probe(
     } else if metadata_status == "complete" {
         let followed_opt: Option<str> = metadata_job.followed_by.get_cloned(0u64)
         if followed_opt is .Some(r_gid) {
-            best_effort_remove_result(metadata_gid)
+            // The metadata job is the only link to the real one, so it stays until
+            // that is stored. Without a status the next tick tries again.
             let r_opt: Option<Aria2Job> = match by_gid.lookup_str(r_gid.clone()) {
                 .Some(found) => .Some(found),
                 .None => {
@@ -603,14 +599,19 @@ priv fn tick_magnet_probe(
                     duplicate_of: duplicate,
                 }
                 state_set_info_hash(state, id, info_hash)
-                let _ = state_update_probe(
+                let stored: Option<Probe> = state_update_probe(
                     state,
                     id,
                     updated,
                     .None,
                     .Some(r_gid.clone()),
                 )
-                Events.publish(SseEvent.Probe(updated))
+                // Cancelled or started meanwhile: whoever took the probe has the
+                // metadata job and needs its result to find the real one.
+                if stored.is_some() {
+                    best_effort_remove_result(metadata_gid)
+                    Events.publish(SseEvent.Probe(updated))
+                }
             }
         } else {
             best_effort_remove_result(metadata_gid)
@@ -835,7 +836,7 @@ pub layer Probes.Live(
     ) -> Probe fails { SangriaError } {
         let bytes: Vec<u8> = decode_torrent_upload(torrent_b64)?
         // aria2 must never see a file that fails this check (SIGFPE guard).
-        let meta: TorrentMeta = validate_torrent_bytes(bytes.view_of())?
+        let meta: TorrentMeta = validate_torrent_bytes(bytes)?
         let source: str = torrent_source_name(filename)
         let gid: str = Aria2.add_torrent(
             std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard),

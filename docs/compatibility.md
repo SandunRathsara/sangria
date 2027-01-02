@@ -147,7 +147,8 @@ POST /api/downloads
     "location_id"?: number | null,
     "dir"?: string | null,
     "name"?: string | null,
-    "select_files"?: [number] | null,      (1-based; null = all files)
+    "select_files"?: [number] | null,      (1-based; null = all files;
+                                            torrents only, else 422)
     "ignore_space_check"?: boolean }       (defaults to false)
   exactly one of location_id and dir must be non-null
 POST /api/downloads/{id}/pause             {}
@@ -156,7 +157,8 @@ POST /api/downloads/{id}/retry             {}
 POST /api/downloads/{id}/queue             { "action": "top" | "up" | "down" }
 PATCH /api/settings
   { "max_overall_download_limit_bps": number | null }
-  0 = unlimited; null = back to the config.toml default
+  0 = unlimited; null = back to the config.toml default;
+  the key is required: without it 422 missing_parameter
 POST /api/downloads/pause-all              {}
 POST /api/downloads/resume-all             {}
 POST /api/downloads/clear-finished         {}

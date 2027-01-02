@@ -1710,7 +1710,7 @@ pub fn engine_test_torrent_bytes() -> Vec<u8> {
 }
 
 pub fn engine_test_torrent_hash() -> str fails { SangriaError } {
-    validate_torrent_bytes(engine_test_torrent_bytes().view_of())?.info_hash
+    validate_torrent_bytes(engine_test_torrent_bytes())?.info_hash
 }
 
 pub fn engine_test_album_files(dir: str) -> Vec<Aria2FileEntry> {
@@ -2052,8 +2052,9 @@ test "start_preflight_reserves_unfinished_downloads_on_the_same_mount" {
             Push.Recorder(push_handle),
             DiskSpace.EngineTestStub(disk_handle, engine_for_disk),
         } {
-            // 300 + 400 bytes are still to come on "/"; /other is another mount.
-            let exact: u64 = 104_857_600u64 + 1000u64 + 700u64
+            // 300 bytes are still to come on "/". The paused download reserves
+            // nothing and /other is another mount.
+            let exact: u64 = 104_857_600u64 + 1000u64 + 300u64
             engine_test_disk_set(disk, "/downloads/sub", "/", exact)
             engine_test_disk_set(disk, "/other", "/mnt", exact)
             engine_test_disk_set(disk, "/downloads", "/", exact - 1u64)
@@ -2064,9 +2065,20 @@ test "start_preflight_reserves_unfinished_downloads_on_the_same_mount" {
             let err: SangriaError = engine_test_fails_with(
                 try engine_start(engine, req, 1000u64), 422u16, "insufficient_space",
             )
-            assert err.available_bytes == .Some(exact - 1u64 - 700u64)
+            assert err.available_bytes == .Some(exact - 1u64 - 300u64)
             engine_test_disk_set(disk, "/downloads", "/", exact)
             let _ = engine_start(engine, req, 1000u64)?
+            // The new one waits too and now takes its 1000 bytes; a queued
+            // download on the same mount counts like an active one.
+            engine_test_add_probe(probe_state, engine_test_taken(
+                engine_test_http_probe(8u64, "b.bin", .Some(1000u64)), .None, .None, "",
+            ))
+            let next: StartDownloadRequest = engine_test_request(8u64, .None, false)
+            let _ = engine_test_fails_with(
+                try engine_start(engine, next, 1000u64), 422u16, "insufficient_space",
+            )
+            engine_test_disk_set(disk, "/downloads", "/", exact + 1000u64)
+            let _ = engine_start(engine, next, 1000u64)?
         }
     }
 }
@@ -2103,7 +2115,7 @@ test "start_preflight_fails_open_when_free_space_is_unknown" {
             schema: SCHEMA_VERSION,
             next_id: 50u64,
             downloads: [
-                engine_test_unfinished(1u64, "paused", "/hung", .Some(500u64), 0u64, "a"),
+                engine_test_unfinished(1u64, "queued", "/hung", .Some(500u64), 0u64, "a"),
             ],
         }
         let engine = engine_state_new(file, "host", "/home/test")
@@ -2203,6 +2215,25 @@ test "start_validates_select_files_without_consuming_the_probe" {
                     422u16,
                     "bad_request",
                 )
+            }
+            // HTTP and FTP downloads have no file list, so any value is refused.
+            for kind in ["http", "ftp"] {
+                let id: u64 = if kind == "http" { 9u64 } else { 10u64 }
+                let single: Probe = engine_test_http_probe(id, "a.bin", .Some(1000u64))
+                single.kind = kind.clone()
+                engine_test_add_probe(
+                    probe_state, engine_test_taken(single, .None, .None, ""),
+                )
+                let lists: Vec<Vec<u64>> = [[], [1u64], [2u64]]
+                for list in lists {
+                    let _ = engine_test_fails_with(
+                        try engine_start(
+                            engine, engine_test_request(id, .Some(list.clone()), false), 1000u64,
+                        ),
+                        422u16,
+                        "bad_request",
+                    )
+                }
             }
             // Without a file list only the shape can be checked.
             let _ = engine_test_fails_with(
@@ -2902,6 +2933,713 @@ test "tick_assigns_queue_positions_and_skips_paused_jobs" {
             assert engine_detail(engine, 1u64)?.queue_position.is_none()
             assert engine_detail(engine, 2u64)?.queue_position == .Some(0u64)
             assert engine_detail(engine, 4u64)?.queue_position == .Some(1u64)
+        }
+    }
+}
+
+// --- v0.4.0: an aria2 that fails in ways `Aria2.Fake` cannot ---
+
+pub struct EngineFaultState {
+    /// Method name and what happens to its calls: "refuse" fails it, "lost" runs
+    /// it but reports a failure, "ignore" reports success without running it.
+    pub modes: Map<str, str>,
+    /// Waiting job that aria2 starts right after a queue move.
+    pub start_on_move: Option<str>,
+}
+
+pub fn engine_test_faults_new() -> std.sync.Shared<std.sync.Mutex<EngineFaultState>> {
+    std.sync.Shared.new_mutex<EngineFaultState>(EngineFaultState {
+        modes: Map.new<str, str>(),
+        start_on_move: .None,
+    })
+}
+
+pub fn engine_test_set_faults(
+    faults: std.sync.Shared<std.sync.Mutex<EngineFaultState>>,
+    modes: Vec<(str, str)>,
+) {
+    std.sync.Shared.with_mutex<EngineFaultState, ()>(
+        faults,
+        |mut st: EngineFaultState| {
+            st.modes = Map.new<str, str>()
+            for (name, mode) in modes {
+                st.modes.insert(name.clone(), mode.clone())
+            }
+        },
+    )
+}
+
+/// Fails for "refuse"; true when the call must not reach the fake.
+priv fn engine_test_fault_before(
+    faults: std.sync.Shared<std.sync.Mutex<EngineFaultState>>,
+    name: str,
+) -> bool fails { SangriaError } {
+    let mode: Option<str> =
+        std.sync.Shared.with_mutex<EngineFaultState, Option<str>>(
+            faults,
+            |mut st: EngineFaultState| -> Option<str> { st.modes.lookup(name) },
+        )
+    if mode == .Some("refuse") {
+        fail sangria_error(503u16, "engine_unavailable", "$name was refused.")
+    }
+    mode == .Some("ignore")
+}
+
+priv fn engine_test_fault_after(
+    faults: std.sync.Shared<std.sync.Mutex<EngineFaultState>>,
+    name: str,
+) fails { SangriaError } {
+    let mode: Option<str> =
+        std.sync.Shared.with_mutex<EngineFaultState, Option<str>>(
+            faults,
+            |mut st: EngineFaultState| -> Option<str> { st.modes.lookup(name) },
+        )
+    if mode == .Some("lost") {
+        fail sangria_error(503u16, "engine_unavailable", "The answer of $name was lost.")
+    }
+}
+
+// Wraps the fake. Selection and unpause calls also lock the engine state, so code
+// that made them while holding that mutex could not pass these tests.
+pub layer Aria2.EngineTestFaults(
+    faults: std.sync.Shared<std.sync.Mutex<EngineFaultState>>,
+    fake: std.sync.Shared<std.sync.Mutex<FakeAria2State>>,
+    engine: std.sync.Shared<std.sync.Mutex<EngineState>>,
+): Aria2 needs { Aria2 } {
+    fn add_uri(uris: Vec<str>, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "add_uri")?
+        let out: str = Aria2.add_uri(uris, options)?
+        engine_test_fault_after(faults, "add_uri")?
+        out
+    }
+
+    fn add_torrent(torrent_b64: str, options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "add_torrent")?
+        let out: str = Aria2.add_torrent(torrent_b64, options)?
+        engine_test_fault_after(faults, "add_torrent")?
+        out
+    }
+
+    fn tell_all() -> Aria2AllJobs fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "tell_all")?
+        let out: Aria2AllJobs = Aria2.tell_all()?
+        engine_test_fault_after(faults, "tell_all")?
+        out
+    }
+
+    fn tell_status(gid: str) -> Aria2Job fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "tell_status")?
+        let out: Aria2Job = Aria2.tell_status(gid)?
+        engine_test_fault_after(faults, "tell_status")?
+        out
+    }
+
+    fn get_files(gid: str) -> Vec<Aria2FileEntry> fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "get_files")?
+        let out: Vec<Aria2FileEntry> = Aria2.get_files(gid)?
+        engine_test_fault_after(faults, "get_files")?
+        out
+    }
+
+    fn pause(gid: str) fails { SangriaError } {
+        if !engine_test_fault_before(faults, "pause")? {
+            Aria2.pause(gid)?
+        }
+        engine_test_fault_after(faults, "pause")?
+    }
+
+    fn unpause(gid: str) fails { SangriaError } {
+        let _ = std.sync.Shared.with_mutex<EngineState, u64>(
+            engine,
+            |mut st: EngineState| -> u64 { st.downloads_file.next_id },
+        )
+        if !engine_test_fault_before(faults, "unpause")? {
+            Aria2.unpause(gid)?
+        }
+        engine_test_fault_after(faults, "unpause")?
+    }
+
+    fn remove(gid: str, force: bool) fails { SangriaError } {
+        if !engine_test_fault_before(faults, "remove")? {
+            Aria2.remove(gid, force)?
+        }
+        engine_test_fault_after(faults, "remove")?
+    }
+
+    fn remove_result(gid: str) fails { SangriaError } {
+        if !engine_test_fault_before(faults, "remove_result")? {
+            Aria2.remove_result(gid)?
+        }
+        engine_test_fault_after(faults, "remove_result")?
+    }
+
+    fn change_option(gid: str, options: Vec<Aria2Option>) fails { SangriaError } {
+        let _ = std.sync.Shared.with_mutex<EngineState, u64>(
+            engine,
+            |mut st: EngineState| -> u64 { st.downloads_file.next_id },
+        )
+        if !engine_test_fault_before(faults, "change_option")? {
+            Aria2.change_option(gid, options)?
+        }
+        engine_test_fault_after(faults, "change_option")?
+    }
+
+    fn change_global_option(options: Vec<Aria2Option>) fails { SangriaError } {
+        if !engine_test_fault_before(faults, "change_global_option")? {
+            Aria2.change_global_option(options)?
+        }
+        engine_test_fault_after(faults, "change_global_option")?
+    }
+
+    fn get_global_option() -> Vec<Aria2Option> fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "get_global_option")?
+        let out: Vec<Aria2Option> = Aria2.get_global_option()?
+        engine_test_fault_after(faults, "get_global_option")?
+        out
+    }
+
+    fn change_position(gid: str, pos: i64, how: str) -> u64 fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "change_position")?
+        let out: u64 = Aria2.change_position(gid, pos, how)?
+        let started: Option<str> =
+            std.sync.Shared.with_mutex<EngineFaultState, Option<str>>(
+                faults,
+                |mut st: EngineFaultState| -> Option<str> { st.start_on_move.clone() },
+            )
+        if started is .Some(other) {
+            engine_test_set_job(fake, other, "active")
+        }
+        engine_test_fault_after(faults, "change_position")?
+        out
+    }
+
+    fn version() -> str fails { SangriaError } {
+        let _ = engine_test_fault_before(faults, "version")?
+        let out: str = Aria2.version()?
+        engine_test_fault_after(faults, "version")?
+        out
+    }
+
+    fn save_session() fails { SangriaError } {
+        if !engine_test_fault_before(faults, "save_session")? {
+            Aria2.save_session()?
+        }
+        engine_test_fault_after(faults, "save_session")?
+    }
+
+    fn shutdown() fails { SangriaError } {
+        if !engine_test_fault_before(faults, "shutdown")? {
+            Aria2.shutdown()?
+        }
+        engine_test_fault_after(faults, "shutdown")?
+    }
+}
+
+test "tick_keeps_a_magnet_paused_when_its_selection_is_refused" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let loc_state = engine_test_locations_new(ResolvedDir {
+            dir: "/downloads",
+            location_id: .Some(1u64),
+            location_name: "Downloads",
+        })
+        let loc_state_1 = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_state_1.release_mutex()
+        let probe_state = engine_test_probes_new([])
+        let probe_state_1 = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_state_1.release_mutex()
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+            Locations.EngineTestStub(loc_state_1),
+            Probes.EngineTestStub(probe_state_1),
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                let meta: str = Aria2.add_uri(
+                    ["magnet:?xt=urn:btih:abc"],
+                    [Aria2Option { key: "dir", value: "/downloads" }],
+                )?
+
+                engine_test_add_probe(
+                    probe_state, engine_test_album_probe(7u64, "magnet", "probing", meta),
+                )
+                let _ = engine_start(
+                    engine, engine_test_request(7u64, .Some([2u64]), false), 1000u64,
+                )?
+                let real: str = fake_aria2_complete_magnet_metadata(
+                    aria, meta, "Album", engine_test_album_files("/downloads"), true,
+                )
+                engine_test_clear_events(ev_log)
+                engine_test_set_faults(faults, [("change_option", "refuse")])
+                engine_tick(engine, Aria2.tell_all()?, 2000u64)
+                engine_tick(engine, Aria2.tell_all()?, 3000u64)
+                assert engine_test_count(fake_aria2_calls(aria), "unpause") == 0u64
+                let .Some(stored) = engine_test_stored(engine, 50u64) else {
+                    assert false
+                    return
+                }
+                assert stored.gid == .Some(real.clone())
+                assert stored.status == "paused"
+                assert stored.selected_files == .Some([2u64])
+                match engine_test_events(ev_log).get_cloned(0u64) {
+                    .Some(SseEvent.Download(dl)) => assert dl.status == "paused",
+                    _ => assert false,
+                }
+
+                // Resume applies the pending selection before anything runs.
+                engine_test_set_faults(faults, [])
+                let _ = engine_resume(engine, 50u64, 4000u64)?
+                let .Some(job) = fake_aria2_get_job(aria, real) else {
+                    assert false
+                    return
+                }
+                assert job.status == "active"
+                for file in job.files {
+                    assert file.selected == (file.index == 2u64)
+                }
+            }
+        }
+    }
+}
+
+test "tick_waits_with_the_handoff_until_the_real_job_is_readable" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let loc_state = engine_test_locations_new(ResolvedDir {
+            dir: "/downloads",
+            location_id: .Some(1u64),
+            location_name: "Downloads",
+        })
+        let loc_state_1 = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_state_1.release_mutex()
+        let probe_state = engine_test_probes_new([])
+        let probe_state_1 = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_state_1.release_mutex()
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+            Locations.EngineTestStub(loc_state_1),
+            Probes.EngineTestStub(probe_state_1),
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                let meta: str = Aria2.add_uri(
+                    ["magnet:?xt=urn:btih:abc"],
+                    [Aria2Option { key: "dir", value: "/downloads" }],
+                )?
+
+                engine_test_add_probe(
+                    probe_state, engine_test_album_probe(7u64, "magnet", "probing", meta),
+                )
+                let _ = engine_start(
+                    engine, engine_test_request(7u64, .Some([2u64]), false), 1000u64,
+                )?
+                let real: str = fake_aria2_complete_magnet_metadata(
+                    aria, meta, "Album", engine_test_album_files("/downloads"), true,
+                )
+                // The job list was read just before the real job appeared in it.
+                let early: Aria2AllJobs = Aria2.tell_all()?
+                early.waiting = []
+                engine_test_set_faults(faults, [("tell_status", "refuse")])
+                engine_tick(engine, early, 2000u64)
+                let .Some(before) = engine_test_stored(engine, 50u64) else {
+                    assert false
+                    return
+                }
+                assert before.gid == .Some(meta.clone())
+                assert before.status == "preparing"
+                assert fake_aria2_get_job(aria, meta).is_some()
+
+                engine_test_set_faults(faults, [])
+                engine_tick(engine, Aria2.tell_all()?, 3000u64)
+                let .Some(after) = engine_test_stored(engine, 50u64) else {
+                    assert false
+                    return
+                }
+                assert after.gid == .Some(real)
+                assert after.status == "downloading"
+                assert fake_aria2_get_job(aria, meta).is_none()
+            }
+        }
+    }
+}
+
+test "tick_does_not_start_the_real_job_of_a_paused_magnet" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let paused: StoredDownload = engine_test_unfinished(
+            1u64, "paused", "/downloads", .None, 0u64, "gid-1",
+        )
+        paused.kind = "magnet"
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [
+                paused,
+            ],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                let meta: str = Aria2.add_uri(
+                    ["magnet:?xt=urn:btih:abc"],
+                    [Aria2Option { key: "dir", value: "/downloads" }],
+                )?
+
+                let real: str = fake_aria2_complete_magnet_metadata(
+                    aria, meta, "Album", engine_test_album_files("/downloads"), true,
+                )
+                engine_tick(engine, Aria2.tell_all()?, 2000u64)
+                let .Some(stored) = engine_test_stored(engine, 1u64) else {
+                    assert false
+                    return
+                }
+                assert stored.gid == .Some(real)
+                assert stored.status == "paused"
+                assert engine_test_count(fake_aria2_calls(aria), "unpause") == 0u64
+            }
+        }
+    }
+}
+
+test "start_fails_cleanly_when_the_torrent_cannot_be_saved" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let loc_state = engine_test_locations_new(ResolvedDir {
+            dir: "/downloads",
+            location_id: .Some(1u64),
+            location_name: "Downloads",
+        })
+        let loc_state_1 = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_state_1.release_mutex()
+        let probe_state = engine_test_probes_new([])
+        let probe_state_1 = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_state_1.release_mutex()
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+            Locations.EngineTestStub(loc_state_1),
+            Probes.EngineTestStub(probe_state_1),
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                let gid: str = Aria2.add_torrent(
+                    "x", [Aria2Option { key: "pause", value: "true" }],
+                )?
+                engine_test_add_probe(
+                    probe_state, engine_test_album_probe(7u64, "torrent", "ready", gid),
+                )
+                // A file where the store needs its folder.
+                std.sys.Fs.make_dir_all("/data")?
+                std.sys.Fs.write("/data/torrents", std.bytes.of_str("x"))?
+                let failed: Result<Download, SangriaError> = try engine_start(
+                    engine, engine_test_request(7u64, .None, false), 1000u64,
+                )
+                assert failed.is_err()
+                // Nothing started, and the preview is still there for another attempt.
+                assert engine_test_take_calls(probe_state) == 0u64
+                assert engine_test_count(fake_aria2_calls(aria), "unpause") == 0u64
+                assert engine_test_count(fake_aria2_calls(aria), "add_torrent") == 1u64
+                assert engine_test_stored(engine, 50u64).is_none()
+                assert engine_test_events(ev_log).is_empty()
+
+                std.sys.Fs.remove_tree("/data/torrents")?
+                let dl: Download = engine_start(
+                    engine, engine_test_request(7u64, .None, false), 1000u64,
+                )?
+                assert Store.load_torrent(dl.id)? == .Some(engine_test_torrent_bytes())
+            }
+        }
+    }
+}
+
+test "start_deletes_the_saved_torrent_when_aria2_refuses_the_job" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let loc_state = engine_test_locations_new(ResolvedDir {
+            dir: "/downloads",
+            location_id: .Some(1u64),
+            location_name: "Downloads",
+        })
+        let loc_state_1 = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_state_1.release_mutex()
+        let probe_state = engine_test_probes_new([])
+        let probe_state_1 = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_state_1.release_mutex()
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+            Locations.EngineTestStub(loc_state_1),
+            Probes.EngineTestStub(probe_state_1),
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                engine_test_add_probe(
+                    probe_state, engine_test_album_probe(7u64, "torrent", "ready", "gone"),
+                )
+                engine_test_set_faults(faults, [("add_torrent", "refuse")])
+                let _ = engine_test_fails_with(
+                    try engine_start(engine, engine_test_request(7u64, .None, false), 1000u64),
+                    503u16,
+                    "engine_unavailable",
+                )
+                assert Store.load_torrent(50u64)?.is_none()
+                assert engine_test_stored(engine, 50u64).is_none()
+            }
+        }
+    }
+}
+
+test "start_in_another_dir_removes_the_real_job_of_a_fresh_magnet" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        let aria = fake_aria2_new()
+        let aria_1 = aria.share()
+        let aria_2 = aria.share()
+        defer aria.release_mutex()
+        defer aria_1.release_mutex()
+        defer aria_2.release_mutex()
+        let faults = engine_test_faults_new()
+        let faults_1 = faults.share()
+        defer faults.release_mutex()
+        defer faults_1.release_mutex()
+        let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+            std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+        let ev_log_1 = ev_log.share()
+        defer ev_log.release_mutex()
+        defer ev_log_1.release_mutex()
+        let push_log: std.sync.Shared<std.sync.Mutex<Vec<Download>>> =
+            std.sync.Shared.new_mutex<Vec<Download>>([])
+        let push_log_1 = push_log.share()
+        defer push_log.release_mutex()
+        defer push_log_1.release_mutex()
+        let loc_state = engine_test_locations_new(ResolvedDir {
+            dir: "/elsewhere",
+            location_id: .Some(1u64),
+            location_name: "Downloads",
+        })
+        let loc_state_1 = loc_state.share()
+        defer loc_state.release_mutex()
+        defer loc_state_1.release_mutex()
+        let probe_state = engine_test_probes_new([])
+        let probe_state_1 = probe_state.share()
+        defer probe_state.release_mutex()
+        defer probe_state_1.release_mutex()
+        let file: DownloadsFile = DownloadsFile {
+            schema: SCHEMA_VERSION,
+            next_id: 50u64,
+            downloads: [],
+        }
+        let engine = engine_state_with_options(
+            file, "host", "/home/test", EngineOptions {},
+        )
+        let engine_1 = engine.share()
+        defer engine.release_mutex()
+        defer engine_1.release_mutex()
+        let eng_info: EngineInfo = EngineInfo { state: "running", version: .None }
+        provide {
+            Store.Files("/data", 2000u64),
+            Aria2.Fake(aria_1),
+            Supervisor.Fixed(eng_info),
+            Events.Recorder(ev_log_1),
+            Push.Recorder(push_log_1),
+            DiskSpace.Unlimited,
+            Locations.EngineTestStub(loc_state_1),
+            Probes.EngineTestStub(probe_state_1),
+        } {
+            provide { Aria2.EngineTestFaults(faults_1, aria_2, engine_1) } {
+                let meta: str = Aria2.add_uri(
+                    ["magnet:?xt=urn:btih:abc"],
+                    [Aria2Option { key: "dir", value: "/downloads" }],
+                )?
+
+                // The preview still says "probing", but the metadata has just arrived.
+                let real: str = fake_aria2_complete_magnet_metadata(
+                    aria, meta, "Album", engine_test_album_files("/downloads"), true,
+                )
+                engine_test_add_probe(
+                    probe_state, engine_test_album_probe(7u64, "magnet", "probing", meta),
+                )
+                let _ = engine_start(engine, engine_test_request(7u64, .None, false), 1000u64)?
+                assert fake_aria2_get_job(aria, meta).is_none()
+                assert fake_aria2_get_job(aria, real).is_none()
+            }
         }
     }
 }
