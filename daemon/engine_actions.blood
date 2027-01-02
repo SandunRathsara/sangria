@@ -1,29 +1,13 @@
 namespace sangria
 
-// Per-download and bulk engine controls (DL-6, DL-7, SEC-6, api-contract §3.3, §9.7).
+// Per-download and bulk engine controls (DL-6, DL-7, SEC-6, api-contract §3.3,
+// §9.7), queue reordering, and the global download speed limit.
+
+/// Largest limit a JSON client can express exactly (2^53 - 1).
+priv const MAX_DOWNLOAD_LIMIT_BPS: u64 = 9_007_199_254_740_991u64
 
 priv fn ea_is_finished(status: str) -> bool {
     status == "completed" || status == "failed"
-}
-
-priv fn ea_validate_name(name: str) -> bool {
-    let trimmed: str = name.trim()
-    let n: u64 = trimmed.len()
-    if n == 0u64 || n > 255u64 {
-        return false
-    }
-    if trimmed == "." || trimmed == ".." {
-        return false
-    }
-    let i: u64 = 0u64
-    while i < n {
-        let b: u8 = trimmed.byte(i)
-        if b == 47u8 || b == 92u8 || b == 0u8 {
-            return false
-        }
-        i = i + 1u64
-    }
-    true
 }
 
 priv fn ea_not_found(id: u64) -> SangriaError {
@@ -73,6 +57,38 @@ priv fn ea_best_effort_remove_result(gid: str) needs { Aria2 } {
     match res {
         .Ok(()) => (),
         .Err(SangriaError { .. }) => (),
+    }
+}
+
+/// Removes a running job and waits up to one second until aria2 has closed its
+/// files, so a job re-added for the same path resumes the partial data.
+priv fn ea_remove_and_wait(gid: str) needs { Aria2, std.sys.Clock } {
+    let removed: Result<(), SangriaError> = try Aria2.remove(gid, true)
+    if removed.is_ok() {
+        for _ in 0u64..20u64 {
+            let status: Result<Aria2Job, SangriaError> = try Aria2.tell_status(gid)
+            let running: bool = match status {
+                .Ok(job) => job.status == "active"
+                    || job.status == "waiting"
+                    || job.status == "paused",
+                .Err(SangriaError { .. }) => false,
+            }
+            if !running {
+                break
+            }
+            std.time.sleep(std.time.millis(50i64))
+        }
+    }
+    ea_best_effort_remove_result(gid)
+}
+
+/// Drops the saved .torrent of a removed download. A leftover file is harmless
+/// because IDs are never reused.
+priv fn ea_delete_torrent(id: u64) needs { Store, std.sys.Stdio } {
+    let deleted: Result<(), SangriaError> = try Store.delete_torrent(id)
+    match deleted {
+        .Ok(()) => (),
+        .Err(err) => std.sys.Stdio.eprintln("sangria: ${err.message}"),
     }
 }
 
@@ -232,35 +248,38 @@ pub fn engine_retry(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
     id: u64,
     now_ms: u64,
-) -> Download needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+) -> Download needs { Aria2, Supervisor, Store, Events, Push, std.sys.Clock } fails { SangriaError } {
     ea_require_running()?
-    let found: Option<StoredDownload> = std.sync.Shared.with_mutex<EngineState, Option<StoredDownload>>(
-        state,
-        |mut st: EngineState| -> Option<StoredDownload> {
-            ea_find_stored(st.downloads_file.downloads, id)
-        },
-    )
-    let stored: StoredDownload = match found {
-        .Some(v) => v,
+    let found: Option<(StoredDownload, bool)> =
+        std.sync.Shared.with_mutex<EngineState, Option<(StoredDownload, bool)>>(
+            state,
+            |mut st: EngineState| -> Option<(StoredDownload, bool)> {
+                match ea_find_stored(st.downloads_file.downloads, id) {
+                    .Some(item) => {
+                        let stalled: bool =
+                            engine_to_download(item, st.live.lookup(id)).stalled
+                        .Some((item, stalled))
+                    },
+                    .None => .None,
+                }
+            },
+        )
+    let (stored, stalled): (StoredDownload, bool) = match found {
+        .Some(pair) => pair,
         .None => fail ea_not_found(id),
     }
-    if stored.status != "failed" {
-        fail ea_bad_status("Only a failed download can be retried.")
+    if stored.status != "failed" && !stalled {
+        fail ea_bad_status("Only a failed or stalled download can be retried.")
     }
-    let uris: Vec<str> = Vec.new<str>()
-    uris.push(stored.source.clone())
-    let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
-    options.push(Aria2Option { key: "dir", value: stored.dir.clone() })
-    if stored.kind != "magnet" {
-        if ea_validate_name(stored.name) {
-            options.push(Aria2Option {
-                key: "out",
-                value: stored.name.trim().clone(),
-            })
+    let spec: EngineJobSpec = engine_stored_job_spec(stored)
+    if stalled {
+        if stored.gid is .Some(old_gid) {
+            ea_remove_and_wait(old_gid)
         }
+        spec.resume = true
     }
-    let new_gid: str = Aria2.add_uri(uris, options)?
-    let next_status: str = if stored.kind == "magnet" { "preparing" } else { "queued" }
+    let new_gid: str = engine_add_job(spec)?
+    let next_status: str = engine_added_status(spec)
     let result: Result<(Download, ServerInfo), SangriaError> =
         std.sync.Shared.with_mutex<EngineState, Result<(Download, ServerInfo), SangriaError>>(
             state,
@@ -319,7 +338,15 @@ pub fn engine_remove(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
     id: u64,
     delete_files: bool,
-) needs { Aria2, Supervisor, Store, Events, Push, std.sys.Fs } fails { SangriaError } {
+) needs {
+    Aria2,
+    Supervisor,
+    Store,
+    Events,
+    Push,
+    std.sys.Fs,
+    std.sys.Stdio,
+} fails { SangriaError } {
     let info: Option<(StoredDownload, Vec<DownloadFile>)> =
         std.sync.Shared.with_mutex<
             EngineState,
@@ -351,7 +378,12 @@ pub fn engine_remove(
         match fetched {
             .Ok(entries) => {
                 for entry in entries {
-                    if !entry.path.is_empty() && !entry.path.starts_with("[METADATA]") {
+                    // A file that was not selected may belong to another
+                    // download of the same torrent, so it is never deleted.
+                    if entry.selected
+                        && !entry.path.is_empty()
+                        && !entry.path.starts_with("[METADATA]")
+                    {
                         reported.push(entry.path.clone())
                     }
                 }
@@ -363,7 +395,7 @@ pub fn engine_remove(
     }
     if reported.is_empty() {
         for file in cached_files {
-            if !file.path.is_empty() {
+            if file.selected && !file.path.is_empty() {
                 reported.push(std.path.join(stored.dir, file.path))
             }
         }
@@ -408,6 +440,7 @@ pub fn engine_remove(
             },
         )
     let srv: ServerInfo = removed?
+    ea_delete_torrent(id)
     if delete_files {
         safe_delete_download_files(
             stored.dir.clone(),
@@ -583,7 +616,9 @@ pub fn engine_resume_all(
 
 pub fn engine_clear_finished(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
-) -> u64 needs { Supervisor, Store, Events, Push } fails { SangriaError } {
+) -> u64
+    needs { Supervisor, Store, Events, Push, std.sys.Stdio }
+    fails { SangriaError } {
     let result: Result<(Vec<u64>, ServerInfo), SangriaError> =
         std.sync.Shared.with_mutex<
             EngineState,
@@ -630,10 +665,194 @@ pub fn engine_clear_finished(
     let removed_ids: Vec<u64> = pair.0
     let count: u64 = removed_ids.len()
     for id in removed_ids {
+        ea_delete_torrent(id)
         Events.publish(SseEvent.DownloadRemoved(id))
     }
     Events.publish(SseEvent.Server(pair.1))
     count
+}
+
+/// Index in aria2's waiting queue (paused jobs included) that `own[at]` has to
+/// move to, or `.None` when it is already at that end of the queue.
+priv fn ea_queue_target(own: Vec<u64>, at: u64, action: str) -> Option<u64> {
+    if action == "down" {
+        return own.get_cloned(at + 1u64)
+    }
+    if at == 0u64 {
+        return .None
+    }
+    own.get_cloned(if action == "top" { 0u64 } else { at - 1u64 })
+}
+
+pub fn engine_reorder_queue(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    id: u64,
+    action: str,
+) -> Download
+    needs { Aria2, Supervisor, Events, std.sys.Stdio }
+    fails { SangriaError } {
+    if action != "top" && action != "up" && action != "down" {
+        fail sangria_error(
+            422u16,
+            "bad_request",
+            "The queue action must be top, up or down.",
+        )
+    }
+    ea_require_running()?
+    let downloads: Vec<StoredDownload> =
+        std.sync.Shared.with_mutex<EngineState, Vec<StoredDownload>>(
+            state,
+            |mut st: EngineState| -> Vec<StoredDownload> {
+                st.downloads_file.downloads.clone()
+            },
+        )
+    let stored: StoredDownload = match ea_find_stored(downloads, id) {
+        .Some(v) => v,
+        .None => fail ea_not_found(id),
+    }
+    let gid: str = match (stored.status == "queued", stored.gid.clone()) {
+        (true, .Some(value)) => value,
+        _ => fail ea_bad_status("Only a queued download can be moved."),
+    }
+    let waiting: Vec<Aria2Job> = Aria2.tell_all()?.waiting
+    let positions: Map<str, u64> = engine_queue_positions(waiting, downloads)
+    // The job may have started since the last tick.
+    let at: u64 = match positions.lookup(gid) {
+        .Some(position) => position,
+        .None => fail ea_bad_status("The download is no longer queued."),
+    }
+    // Queue indexes of this daemon's waiting downloads, in order.
+    let own: Vec<u64> = Vec.new<u64>()
+    let index: u64 = 0u64
+    for job in waiting {
+        if positions.contains(job.gid) {
+            own.push(index)
+        }
+        index = index + 1u64
+    }
+    if ea_queue_target(own, at, action) is .Some(target) {
+        let _ = Aria2.change_position(gid, target.to_i64(), "POS_SET")?
+        let saved: Result<(), SangriaError> = try Aria2.save_session()
+        match saved {
+            .Ok(()) => (),
+            // aria2 also saves its session every 30 s.
+            .Err(err) => std.sys.Stdio.eprintln(
+                "sangria: cannot save the queue order: ${err.message}",
+            ),
+        }
+        // Mirror the move locally: take the job out, then put it at `target`.
+        if own.get_cloned(at) is .Some(from) {
+            if waiting.try_remove(from) is .Some(moved) {
+                let inserted: Result<(), std.NotFound> =
+                    try waiting.insert(target, moved)
+                match inserted {
+                    .Ok(()) => (),
+                    // Not reachable; the next tick reads the real order anyway.
+                    .Err(std.NotFound { .. }) => (),
+                }
+            }
+        }
+    }
+    let order: Map<str, u64> = engine_queue_positions(waiting, downloads)
+    let result: (Option<Download>, Vec<Download>) =
+        std.sync.Shared.with_mutex<EngineState, (Option<Download>, Vec<Download>)>(
+            state,
+            |mut st: EngineState| -> (Option<Download>, Vec<Download>) {
+                let current: Option<Download> = .None
+                let changed: Vec<Download> = Vec.new<Download>()
+                for item in st.downloads_file.downloads {
+                    if item.status == "queued" {
+                        let metrics: LiveMetrics =
+                            st.live.lookup(item.id) ?? ea_cleared_live([])
+                        metrics.queue_position = order.lookup(item.gid ?? "")
+                        st.live.insert(item.id, metrics.clone())
+                        let dl: Download = engine_to_download(item, .Some(metrics))
+                        if item.id == id {
+                            current = .Some(dl.clone())
+                        }
+                        if st.last_published.lookup(item.id) != .Some(dl.clone()) {
+                            st.last_published.insert(item.id, dl.clone())
+                            changed.push(dl)
+                        }
+                    }
+                }
+                (current, changed)
+            },
+        )
+    for dl in result.1 {
+        Events.publish(SseEvent.Download(dl.clone()))
+    }
+    match result.0 {
+        .Some(dl) => dl.clone(),
+        .None => fail ea_not_found(id),
+    }
+}
+
+/// aria2 option for the global limit; the value is plain bytes per second.
+pub fn engine_limit_option(limit_bps: u64) -> Aria2Option {
+    Aria2Option { key: "max-overall-download-limit", value: "$limit_bps" }
+}
+
+priv fn ea_store_settings(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    file: SettingsFile,
+) needs { Store } fails { SangriaError } {
+    let saved: Result<(), SangriaError> =
+        std.sync.Shared.with_mutex<EngineState, Result<(), SangriaError>>(
+            state,
+            |mut st: EngineState| -> Result<(), SangriaError> {
+                let res: Result<(), SangriaError> = try Store.save_settings(file)
+                if res.is_ok() {
+                    st.settings_file = file
+                }
+                res
+            },
+        )
+    saved?
+}
+
+/// Saves the limit, applies it to a running engine and broadcasts it. When
+/// aria2 refuses it, the previous setting is put back so that the file, the
+/// reported state and the engine agree. With the engine down the new limit is
+/// applied by `engine_recover`.
+pub fn engine_update_settings(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+    req: UpdateSettingsRequest,
+) -> ServerInfo
+    needs { Aria2, Supervisor, Store, Events, Push }
+    fails { SangriaError } {
+    if req.max_overall_download_limit_bps is .Some(limit) {
+        if limit > MAX_DOWNLOAD_LIMIT_BPS {
+            fail sangria_error(422u16, "bad_request", "The speed limit is too large.")
+        }
+    }
+    let (previous, default_bps): (SettingsFile, u64) =
+        std.sync.Shared.with_mutex<EngineState, (SettingsFile, u64)>(
+            state,
+            |mut st: EngineState| -> (SettingsFile, u64) {
+                (st.settings_file, st.default_download_limit_bps)
+            },
+        )
+    let next: SettingsFile = SettingsFile {
+        schema: SCHEMA_VERSION,
+        max_overall_download_limit_bps: req.max_overall_download_limit_bps,
+    }
+    ea_store_settings(state, next)?
+    if Supervisor.state().state == "running" {
+        let limit: u64 = effective_download_limit_bps(next, default_bps)
+        let applied: Result<(), SangriaError> =
+            try Aria2.change_global_option([engine_limit_option(limit)])
+        if applied is .Err(err) {
+            ea_store_settings(state, previous)?
+            fail err
+        }
+    }
+    let srv: ServerInfo = std.sync.Shared.with_mutex<EngineState, ServerInfo>(
+        state,
+        |mut st: EngineState| -> ServerInfo { engine_note_server(mut st) },
+    )
+    Events.publish(SseEvent.Server(srv.clone()))
+    srv
 }
 
 // SEC-6: symlink-safe deletion of files reported by aria2 for one download.

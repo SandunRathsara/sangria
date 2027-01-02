@@ -963,3 +963,241 @@ test "magnet_probe_cancel_removes_paused_r_and_error_retry" {
         }
     }
 }
+
+// --- v0.4.0: uploaded torrents, peek, file indexes ---
+
+priv fn probe_test_upload() -> str {
+    std.enc.base64_str(engine_test_torrent_bytes().view_of(), std.enc.Base64.Standard)
+}
+
+priv fn probe_test_upload_fails(
+    res: Result<Probe, SangriaError>,
+    status: u16,
+    code: str,
+) {
+    match res {
+        .Ok(_) => {
+            assert code == "create_torrent was expected to fail"
+        },
+        .Err(err) => {
+            assert err.code == code
+            assert err.status == status
+        },
+    }
+}
+
+priv fn probe_test_set_active(
+    active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>>,
+    download_id: u64,
+    info_hash: str,
+) {
+    std.sync.Shared.with_mutex<Vec<ActiveSource>, ()>(
+        active,
+        |mut items: Vec<ActiveSource>| {
+            items.push(ActiveSource {
+                download_id,
+                source: "other.torrent",
+                info_hash: .Some(info_hash.clone()),
+            })
+        },
+    )
+}
+
+test "create_torrent_probe_is_ready_and_peek_keeps_it" {
+    let fake = fake_aria2_new()
+    let fake_layer = fake.share()
+    defer fake.release_mutex()
+    defer fake_layer.release_mutex()
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+    provide {
+        Aria2.Fake(fake_layer),
+        Events.Recorder(ev_layer),
+        Probes.Live(probes_layer, "/data/probe", "/downloads", active_layer),
+    } {
+        fake_aria2_set_torrent_fixture(
+            fake, "Album", engine_test_album_files("/downloads"), .None,
+        )
+        let hash: str = engine_test_torrent_hash()?
+        probe_test_set_active(active, 41u64, "ffffffffffffffffffffffffffffffffffffffff")
+        let first: Probe =
+            Probes.create_torrent(.Some(" album.torrent "), probe_test_upload(), 1000u64)?
+        assert first.status == "ready"
+        assert first.kind == "torrent"
+        assert first.source == "album.torrent"
+        assert first.host.is_none()
+        assert first.name == "Album"
+        assert first.total_bytes == .Some(600u64)
+        assert first.file_count == 3u64
+        assert first.files.len() == 3u64
+        assert first.files[1].index == 2u64
+        assert first.files[1].path == "Album/b.txt"
+        assert first.files[1].total_bytes == 200u64
+        assert first.duplicate_of.is_none()
+        assert probe_test_count_events(ev_log, first.id, "ready") == 1u64
+        let options: Vec<Aria2Option> = probe_test_last_options(fake)
+        assert probe_test_option(options, "pause", "true")
+        assert probe_test_option(options, "dir", "/downloads")
+
+        // Same content under another name is a duplicate by info-hash.
+        probe_test_set_active(active, 42u64, hash)
+        let second: Probe =
+            Probes.create_torrent(.None, "\n${probe_test_upload()}\n", 1000u64)?
+        assert second.source == "upload.torrent"
+        assert second.duplicate_of == .Some(42u64)
+
+        let peeked: TakenProbe = Probes.peek(first.id)?
+        assert peeked == Probes.peek(first.id)?
+        assert peeked.probe == first
+        assert peeked.gid == .Some("gid-1")
+        assert peeked.probe_dir == "/downloads"
+        assert peeked.torrent_bytes == .Some(engine_test_torrent_bytes())
+        assert peeked.info_hash == .Some(hash)
+        let taken: TakenProbe = Probes.take(first.id)?
+        assert taken == peeked
+        // The paused job is handed over, not removed.
+        assert fake_aria2_get_job(fake, "gid-1").is_some()
+        assert (try Probes.peek(first.id)).is_err()
+        assert (try Probes.take(first.id)).is_err()
+
+        // An expired upload takes its job along.
+        Probes.tick(Aria2.tell_all()?, 1000u64 + 1_800_000u64)
+        assert Probes.list().is_empty()
+        assert fake_aria2_get_job(fake, "gid-2").is_none()
+    }
+}
+
+test "create_torrent_rejects_bad_uploads_before_aria2_sees_them" {
+    let fake = fake_aria2_new()
+    let fake_layer = fake.share()
+    defer fake.release_mutex()
+    defer fake_layer.release_mutex()
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+    provide {
+        Aria2.Fake(fake_layer),
+        Events.Recorder(ev_layer),
+        Probes.Live(probes_layer, "/data/probe", "/downloads", active_layer),
+    } {
+        let zero_piece: str = "d4:infod6:lengthi5e4:name1:a12:piece lengthi0e6:pieces20:aaaaaaaaaaaaaaaaaaaaee"
+        let encoded: str = std.enc.base64_str(
+            std.bytes.of_str(zero_piece).view_of(), std.enc.Base64.Standard,
+        )
+        for upload in ["", "   ", "%%%%", "abc", "aGVsbG8=", encoded] {
+            probe_test_upload_fails(
+                try Probes.create_torrent(.None, upload, 1000u64), 422u16, "bad_torrent",
+            )
+        }
+        let big: Vec<u8> = Vec.filled<u8>(MAX_TORRENT_BYTES + 1u64, 100u8)
+        probe_test_upload_fails(
+            try Probes.create_torrent(
+                .None, std.enc.base64_str(big.view_of(), std.enc.Base64.Standard), 1000u64,
+            ),
+            413u16,
+            "body_too_large",
+        )
+        assert fake_aria2_calls(fake).is_empty()
+
+        fake_aria2_set_unavailable(fake, true)
+        probe_test_upload_fails(
+            try Probes.create_torrent(.None, probe_test_upload(), 1000u64),
+            503u16,
+            "engine_unavailable",
+        )
+        assert Probes.list().is_empty()
+
+        // A long name is cut on a character boundary.
+        fake_aria2_set_unavailable(fake, false)
+        let name: str = "a"
+        for _ in 0u64..200u64 {
+            name.push("é")
+        }
+        let long: Probe = Probes.create_torrent(.Some(name), probe_test_upload(), 1000u64)?
+        assert long.source.len() == 255u64
+    }
+}
+
+test "magnet_probe_lists_1000_indexed_files_and_its_info_hash" {
+    let fake = fake_aria2_new()
+    let fake_layer = fake.share()
+    defer fake.release_mutex()
+    defer fake_layer.release_mutex()
+    let ev_log: std.sync.Shared<std.sync.Mutex<Vec<SseEvent>>> =
+        std.sync.Shared.new_mutex<Vec<SseEvent>>([])
+    let ev_layer = ev_log.share()
+    defer ev_log.release_mutex()
+    defer ev_layer.release_mutex()
+    let probes_state = probes_state_new()
+    let probes_layer = probes_state.share()
+    defer probes_state.release_mutex()
+    defer probes_layer.release_mutex()
+    let active: std.sync.Shared<std.sync.Mutex<Vec<ActiveSource>>> =
+        std.sync.Shared.new_mutex<Vec<ActiveSource>>([])
+    let active_layer = active.share()
+    defer active.release_mutex()
+    defer active_layer.release_mutex()
+    provide {
+        Aria2.Fake(fake_layer),
+        Events.Recorder(ev_layer),
+        Probes.Live(probes_layer, "/data/probe", "/downloads", active_layer),
+    } {
+        let magnet: str = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Big"
+        let created: CreateProbesResponse = Probes.create(magnet, 1000u64)?
+        let id: u64 = created.probes[0].id
+        let files: Vec<Aria2FileEntry> = Vec.new<Aria2FileEntry>()
+        for n in 1u64..1202u64 {
+            files.push(Aria2FileEntry {
+                // aria2 always sends an index; a missing one falls back to the order.
+                index: if n == 30u64 { 0u64 } else { n },
+                path: "/downloads/Big/$n",
+                length: 1u64,
+                completed_length: 0u64,
+            })
+        }
+        let hash: str = "0123456789ABCDEF0123456789abcdef01234567"
+        fake_aria2_set_job_info_hash(fake, "gid-1", .Some(hash.clone()))
+        let lower: str = std.text.ascii_lower_str(hash)
+        probe_test_set_active(active, 9u64, lower)
+        let _ = fake_aria2_complete_magnet_metadata(fake, "gid-1", "Big", files, true)
+        Probes.tick(Aria2.tell_all()?, 2000u64)
+        let ready: Probe = Probes.get(id)?
+        assert ready.status == "ready"
+        assert ready.file_count == 1201u64
+        assert ready.files.len() == 1000u64
+        assert ready.total_bytes == .Some(1201u64)
+        let expected: u64 = 0u64
+        for file in ready.files {
+            expected = expected + 1u64
+            assert file.index == expected
+        }
+        assert ready.duplicate_of == .Some(9u64)
+        let taken: TakenProbe = Probes.take(id)?
+        assert taken.info_hash == .Some(lower)
+        assert taken.followed_gid == .Some("gid-2")
+        assert taken.torrent_bytes.is_none()
+    }
+}

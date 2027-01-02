@@ -11,6 +11,9 @@ priv const RT_PROBES_CREATE: u32 = 10u32
 priv const RT_PROBE_GET: u32 = 11u32
 priv const RT_PROBE_RETRY: u32 = 12u32
 priv const RT_PROBE_DELETE: u32 = 13u32
+priv const RT_PROBE_CREATE_TORRENT: u32 = 14u32
+priv const RT_DOWNLOAD_QUEUE: u32 = 15u32
+priv const RT_SETTINGS_PATCH: u32 = 16u32
 
 priv const RT_DOWNLOADS_CREATE: u32 = 20u32
 priv const RT_DOWNLOADS_LIST: u32 = 21u32
@@ -76,6 +79,7 @@ pub layer SangriaExchange(
 
         // §3.2 Probes
         b.add(http.Method.Post, "/api/probes", RT_PROBES_CREATE)?
+        b.add(http.Method.Post, "/api/probes/torrent", RT_PROBE_CREATE_TORRENT)?
         b.add(http.Method.Get, "/api/probes/{id}", RT_PROBE_GET)?
         b.add(http.Method.Post, "/api/probes/{id}/retry", RT_PROBE_RETRY)?
         b.add(http.Method.Delete, "/api/probes/{id}", RT_PROBE_DELETE)?
@@ -90,7 +94,9 @@ pub layer SangriaExchange(
         b.add(http.Method.Post, "/api/downloads/{id}/pause", RT_DOWNLOAD_PAUSE)?
         b.add(http.Method.Post, "/api/downloads/{id}/resume", RT_DOWNLOAD_RESUME)?
         b.add(http.Method.Post, "/api/downloads/{id}/retry", RT_DOWNLOAD_RETRY)?
+        b.add(http.Method.Post, "/api/downloads/{id}/queue", RT_DOWNLOAD_QUEUE)?
         b.add(http.Method.Delete, "/api/downloads/{id}", RT_DOWNLOAD_DELETE)?
+        b.add(http.Method.Patch, "/api/settings", RT_SETTINGS_PATCH)?
 
         // §3.4 Locations and folder browser
         b.add(http.Method.Get, "/api/locations", RT_LOCATIONS_LIST)?
@@ -124,6 +130,10 @@ pub layer SangriaExchange(
         mut req: http.Request,
         _body: http.CompletedBody,
     ) -> http.Outcome {
+        // Chunked bodies carry no Content-Length, so check_head cannot cap them.
+        if check_request_body_size(req) is .Some(too_large) {
+            return http.Outcome.Reply(too_large)
+        }
         if http.unmatched_response(req) is .Some(resp) {
             let raw_path: str = routes_path_str(req)
             if raw_path == "/api" || raw_path.starts_with("/api/") {
@@ -149,6 +159,7 @@ pub layer SangriaExchange(
             RT_HEALTH => handle_health(),
             RT_STATE => handle_state(),
             RT_PROBES_CREATE => handle_probes_create(req, now_ms),
+            RT_PROBE_CREATE_TORRENT => handle_probe_create_torrent(req, now_ms),
             RT_PROBE_GET => handle_probe_get(req),
             RT_PROBE_RETRY => handle_probe_retry(req, now_ms),
             RT_PROBE_DELETE => handle_probe_delete(req),
@@ -158,6 +169,8 @@ pub layer SangriaExchange(
             RT_DOWNLOAD_PAUSE => handle_download_pause(req, now_ms),
             RT_DOWNLOAD_RESUME => handle_download_resume(req, now_ms),
             RT_DOWNLOAD_RETRY => handle_download_retry(req, now_ms),
+            RT_DOWNLOAD_QUEUE => handle_download_queue(req),
+            RT_SETTINGS_PATCH => handle_settings_patch(req),
             RT_DOWNLOAD_DELETE => handle_download_delete(req),
             RT_DOWNLOADS_PAUSE_ALL => handle_downloads_pause_all(now_ms),
             RT_DOWNLOADS_RESUME_ALL => handle_downloads_resume_all(now_ms),

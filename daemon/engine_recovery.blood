@@ -1,8 +1,8 @@
 namespace sangria
 
 // Engine recovery after daemon startup or aria2 restart (REL-3, DMN-5),
-// orphan sweep, magnet job following across restarts, and the Engine.Live
-// service layer (api-contract §3.3, §9.3).
+// orphan sweep, magnet job following across restarts, re-applying the global
+// speed limit, and the Engine.Live service layer (api-contract §3.3, §9.3).
 
 priv fn engine_rec_engine_unavailable() -> SangriaError {
     sangria_error(
@@ -51,44 +51,16 @@ priv fn engine_rec_best_effort_pause(gid: str) needs { Aria2 } {
     }
 }
 
-priv fn engine_rec_best_effort_unpause(gid: str) needs { Aria2 } {
-    let res: Result<(), SangriaError> = try Aria2.unpause(gid)
-    match res {
-        .Ok(()) => (),
-        .Err(SangriaError { .. }) => (),
-    }
-}
-
 priv fn engine_rec_readd(
     input: StoredDownload,
     mut claimed: Set<str>,
     now_ms: u64,
-) -> Result<StoredDownload, SangriaError> needs { Aria2 } {
+) -> Result<StoredDownload, SangriaError> needs { Aria2, Store } {
     let dl: StoredDownload = input.clone()
-    let uris: Vec<str> = Vec.new<str>()
-    uris.push(dl.source.clone())
-    let options: Vec<Aria2Option> = Vec.new<Aria2Option>()
-    options.push(Aria2Option {
-        key: "dir",
-        value: dl.dir.clone(),
-    })
-    if dl.kind != "magnet" {
-        if engine_validate_override_name(dl.name) {
-            options.push(Aria2Option {
-                key: "out",
-                value: dl.name.trim().clone(),
-            })
-        }
-    }
     let was_paused: bool = dl.status == "paused"
-    if was_paused {
-        options.push(Aria2Option {
-            key: "pause",
-            value: "true",
-        })
-    }
-    let added: Result<str, SangriaError> =
-        try Aria2.add_uri(uris, options)
+    let spec: EngineJobSpec = engine_stored_job_spec(dl)
+    spec.paused = was_paused
+    let added: Result<str, SangriaError> = try engine_add_job(spec)
     match added {
         .Ok(new_gid) => {
             dl.gid = .Some(new_gid.clone())
@@ -97,11 +69,7 @@ priv fn engine_rec_readd(
                 // Keep the stored paused state even if the engine restarted it.
                 engine_rec_best_effort_pause(new_gid.clone())
             } else {
-                dl.status = if dl.kind == "magnet" {
-                    "preparing"
-                } else {
-                    "queued"
-                }
+                dl.status = engine_added_status(spec)
             }
             .Ok(dl)
         },
@@ -127,7 +95,7 @@ priv fn engine_rec_reconcile_one(
     job_map: Map<str, Aria2Job>,
     mut claimed: Set<str>,
     now_ms: u64,
-) -> Result<StoredDownload, SangriaError> needs { Aria2 } {
+) -> Result<StoredDownload, SangriaError> needs { Aria2, Store } {
     let dl: StoredDownload = input.clone()
     let finished: bool = dl.status == "completed"
         || dl.status == "failed"
@@ -158,7 +126,10 @@ priv fn engine_rec_reconcile_one(
                                 engine_rec_best_effort_pause(next_gid)
                             }
                         } else if next_job.status == "paused" {
-                            engine_rec_best_effort_unpause(next_gid)
+                            let _ = engine_unpause_selected(
+                                next_gid,
+                                dl.selected_files,
+                            )
                         }
                     }
                     return .Ok(dl)
@@ -176,17 +147,49 @@ priv fn engine_rec_reconcile_one(
     engine_rec_readd(dl, mut claimed, now_ms)
 }
 
+// A restarted aria2 reads the limit from the daemon's start, so a limit changed
+// at runtime is applied again. Downloads recover even when this fails.
+priv fn engine_rec_apply_limit(
+    state: std.sync.Shared<std.sync.Mutex<EngineState>>,
+) needs { Aria2, std.sys.Stdio } {
+    let limit: u64 = std.sync.Shared.with_mutex<EngineState, u64>(
+        state,
+        |mut st: EngineState| -> u64 {
+            effective_download_limit_bps(
+                st.settings_file,
+                st.default_download_limit_bps,
+            )
+        },
+    )
+    let applied: Result<(), SangriaError> =
+        try Aria2.change_global_option([engine_limit_option(limit)])
+    match applied {
+        .Ok(()) => (),
+        .Err(err) => std.sys.Stdio.eprintln(
+            "sangria: cannot apply the download speed limit: ${err.message}",
+        ),
+    }
+}
+
 // Reconcile stored downloads against aria2 after startup or aria2 restart
 // (REL-3, DMN-5). Also removes orphan aria2 jobs that belong to no stored
 // download (stale probes, orphans).
 pub fn engine_recover(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
     now_ms: u64,
-) needs { Aria2, Supervisor, Store, Events, Push } fails { SangriaError } {
+) needs {
+    Aria2,
+    Supervisor,
+    Store,
+    Events,
+    Push,
+    std.sys.Stdio,
+} fails { SangriaError } {
     let sup: EngineInfo = Supervisor.state()
     if sup.state != "running" {
         fail engine_rec_engine_unavailable()
     }
+    engine_rec_apply_limit(state)
     let initial_jobs: Aria2AllJobs = Aria2.tell_all()?
     let job_map: Map<str, Aria2Job> =
         engine_rec_job_map(initial_jobs)
@@ -231,6 +234,15 @@ pub fn engine_recover(
             state,
             |mut st: EngineState| -> Result<(), SangriaError> {
                 st.downloads_file.downloads = updated.clone()
+                // Time without a running engine must not count as a stall.
+                let ids: Vec<u64> = st.live.keys_view().to_vec()
+                for id in ids {
+                    if st.live.lookup(id) is .Some(metrics) {
+                        metrics.last_progress_ms = .None
+                        metrics.stalled_since_ms = .None
+                        st.live.insert(id, metrics)
+                    }
+                }
                 let saved: Result<(), SangriaError> =
                     try Store.save_downloads(st.downloads_file)
                 match saved {
@@ -248,7 +260,7 @@ pub fn engine_recover(
     }
 }
 
-// Synchronize unfinished download (id, source) pairs into `active_sources` so
+// Synchronize unfinished download (id, source, info-hash) entries into `active_sources` so
 // Probes.Live detects duplicates accurately (ADD-12).
 pub fn engine_sync_active_sources(
     state: std.sync.Shared<std.sync.Mutex<EngineState>>,
@@ -266,6 +278,7 @@ pub fn engine_sync_active_sources(
                         out.push(ActiveSource {
                             download_id: item.id,
                             source: item.source.clone(),
+                            info_hash: item.info_hash.clone(),
                         })
                     }
                 }
@@ -294,7 +307,10 @@ pub layer Engine.Live(
     Store,
     Events,
     Push,
+    DiskSpace,
     std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Stdio,
 } {
     fn state() -> StateSnapshot fails { SangriaError } {
         engine_snapshot(state)?
@@ -363,11 +379,11 @@ pub layer Engine.Live(
         engine_sync_active_sources(state, active_sources)
     }
 
-    fn reorder_queue(_id: u64, _action: str) -> Download fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "reorder_queue not implemented yet.")
+    fn reorder_queue(id: u64, action: str) -> Download fails { SangriaError } {
+        engine_reorder_queue(state, id, action)?
     }
 
-    fn update_settings(_req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
-        fail sangria_error(500u16, "internal", "update_settings not implemented yet.")
+    fn update_settings(req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
+        engine_update_settings(state, req)?
     }
 }
