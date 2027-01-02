@@ -6,6 +6,8 @@ namespace sangria
 pub fn default_config() -> Config {
     Config {
         server_port: 7264u16,
+        server_bind: "127.0.0.1",
+        server_log_level: "info",
         server_allowed_hosts: Vec.new<str>(),
         aria2_path: "aria2c",
         aria2_rpc_port: 7265u16,

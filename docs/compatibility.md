@@ -427,6 +427,8 @@ to the home directory.
 | Key | Type | Default |
 |---|---|---|
 | `server.port` | integer `1..65535` | `7264` |
+| `server.bind` | `"127.0.0.1"` or `"0.0.0.0"` (since v0.5.0) | `"127.0.0.1"` |
+| `server.log_level` | `"error"|"warn"|"info"|"debug"` (since v0.5.0) | `"info"` |
 | `server.allowed_hosts` | string array | `[]` |
 | `aria2.path` | non-empty string | `"aria2c"` |
 | `aria2.rpc_port` | integer `1..65535` | `7265` |
@@ -450,8 +452,13 @@ to the built-in Web Push allowlist.
 
 Daemon environment overrides: `SANGRIA_CONFIG` (config file path),
 `SANGRIA_DATA_DIR` (state directory), `SANGRIA_WEB_DIR` (built web directory),
-and `SANGRIA_PORT` (overrides `server.port`; must differ from
-`aria2.rpc_port`).
+`SANGRIA_PORT` (overrides `server.port`; must differ from `aria2.rpc_port`),
+`SANGRIA_BIND` (since v0.5.0; overrides `server.bind`),
+`SANGRIA_DEFAULT_DIR` (since v0.5.0; overrides `downloads.default_dir`),
+`SANGRIA_ALLOWED_HOSTS` (since v0.5.0; comma-separated hosts merged into
+`server.allowed_hosts`), `SANGRIA_LOG_LEVEL` (since v0.5.0; overrides
+`server.log_level`), and `SANGRIA_NO_TAILSCALE=1` (since v0.5.0; omits
+Tailscale checks in `doctor` and `diagnostics`).
 
 During a downgrade, `--allow-unknown-config` or the exact environment value
 `SANGRIA_ALLOW_UNKNOWN_CONFIG=1` tells the daemon to skip unknown top-level
@@ -501,15 +508,40 @@ and the store to return its empty default.
   store, push, or server failure.
 - `sangria version` (`--version`, `-V`) — prints `sangria <version>`. Exit
   `0` on success; exit `1` on write failure.
-- `sangria doctor` — prints one `OK`/`FAIL` line per diagnostic check. Exit
-  `0` when all checks pass; exit `1` when any check fails or config cannot
-  load.
+- `sangria health` (since v0.5.0) — probes `http://127.0.0.1:<port>/api/health`
+  with zero disk writes. Exit `0` iff `ok == true`; exit `1` otherwise.
+- `sangria doctor [--json] [--no-tailscale]` — prints one `OK`/`FAIL` line
+  per diagnostic check, or `{ "version", "ok", "checks": [...] }` with
+  `--json` (since v0.5.0). `--no-tailscale` or `SANGRIA_NO_TAILSCALE=1` omits
+  `tailscale` and `tailscale_serve`. Exit `0` when all checks pass; exit `1`
+  when any check fails or config cannot load.
+- `sangria setup [--uninstall] [--no-service] [--no-tailscale] [--port N]
+  [--https-port N] [--no-sudo]` (since v0.5.0) — writes default `config.toml`
+  if missing, installs/enables or removes the user service (systemd on Linux,
+  LaunchAgent on macOS) with an upgrade-safe binary path, and configures
+  `tailscale serve` idempotently. Never blocks on non-interactive `sudo`.
+- `sangria export <archive.tar.gz> [--include-push] [--force]` (since v0.5.0)
+  — writes a mode-`0600` `.tar.gz` backup of `config.toml`, state JSONs,
+  `torrents/*.torrent`, and `manifest.json` (SHA-256 checksums). Excludes
+  `vapid.json` and `push.json` unless `--include-push` is passed. Never
+  touches downloaded payload files.
+- `sangria import <archive.tar.gz> [--force] [--skip-push]` (since v0.5.0) —
+  validates archive structure, 64 MiB cap, SHA-256 digests, and parses before
+  writing. Refuses while Sangria is running on the configured port and refuses
+  to overwrite existing state without `--force`. Restores push keys if present
+  unless `--skip-push` is passed; warns on missing old-host directories.
+- `sangria diagnostics [output.tar.gz] [--include-urls] [--no-tailscale]`
+  (since v0.5.0) — writes a secret-redacted mode-`0600` `.tar.gz` support
+  bundle containing `doctor.json`, sanitized `config.toml`, sanitized tail of
+  `aria2.log`, `settings.json`, and `downloads_summary.json` (URLs redacted
+  by default unless `--include-urls`). Never includes `vapid.json`,
+  `push.json`, `aria2.conf`, `torrents/`, `aria2.session`, or `dht.dat`.
 
-The downgrade flag is accepted as `sangria --allow-unknown-config`,
-`sangria serve --allow-unknown-config` or `sangria doctor --allow-unknown-config`.
-An unknown command, unknown flag or extra argument prints
-`usage: sangria <serve|version|doctor> [--allow-unknown-config]` to stderr
-and exits `2`. Version commands accept no additional arguments.
+The downgrade flag `--allow-unknown-config` is accepted by `sangria`,
+`sangria serve`, `sangria doctor`, `sangria health`, `sangria export`,
+`sangria import`, and `sangria diagnostics`. An unknown command, unknown flag,
+or invalid argument prints usage to stderr and exits `2`. Version commands
+accept no additional arguments.
 
 ## Installer (`install.sh`)
 

@@ -1,7 +1,7 @@
 namespace sangria
 
 test "version constant is semver" {
-    assert VERSION == "0.4.0"
+    assert VERSION == "0.5.0"
 }
 
 test "doctor parsers handle aria2 and tailscale output" {

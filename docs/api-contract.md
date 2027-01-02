@@ -421,7 +421,9 @@ requests made. The line never contains the endpoint, a key or the error detail. 
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `server.port` | integer | `7264` | Loopback port of the daemon |
+| `server.port` | integer | `7264` | Port of the daemon (loopback by default) |
+| `server.bind` | string | `"127.0.0.1"` | Bind address (`"127.0.0.1"` or `"0.0.0.0"`; opt-in `"0.0.0.0"` is for containers behind `-p 127.0.0.1:7264:7264`) |
+| `server.log_level` | string | `"info"` | Log verbosity (`"error"`, `"warn"`, `"info"`, `"debug"`); gates daemon stderr and maps to `aria2c --console-log-level` |
 | `server.allowed_hosts` | array of strings | `[]` | Extra accepted `Host` names (SEC-2) |
 | `aria2.path` | string | `"aria2c"` | Program name or absolute path |
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
@@ -469,7 +471,7 @@ unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`,
 `unknown or unsupported option '<key>'`. Allowlisted options are written before Sangria's
 security-critical managed directives in `<data>/aria2.conf` so managed values win.
 
-A leading `~/` in path values is expanded to the home directory. Environment overrides for development, tests, and downgrades: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`, `SANGRIA_ALLOW_UNKNOWN_CONFIG=1`.
+A leading `~/` in path values is expanded to the home directory. Environment overrides for containers, development, tests, and downgrades: `SANGRIA_CONFIG` (path of the config file), `SANGRIA_DATA_DIR`, `SANGRIA_WEB_DIR`, `SANGRIA_PORT`, `SANGRIA_BIND` (`"127.0.0.1"` or `"0.0.0.0"`), `SANGRIA_DEFAULT_DIR`, `SANGRIA_ALLOWED_HOSTS` (comma-separated, merged into `server.allowed_hosts`), `SANGRIA_LOG_LEVEL` (`error`|`warn`|`info`|`debug`), `SANGRIA_NO_TAILSCALE=1`, and `SANGRIA_ALLOW_UNKNOWN_CONFIG=1`.
 
 ---
 

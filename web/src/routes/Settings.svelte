@@ -36,7 +36,7 @@
     onNavigate?: (path: string) => void;
   }
 
-  let { appVersion = '0.4.0', onNavigate }: Props = $props();
+  let { appVersion = '0.5.0', onNavigate }: Props = $props();
 
   const notificationsEnabled = $derived(serverStore.info?.push.enabled !== false);
   const detectedSupport = $derived(detectPushSupport(serverStore.info?.push.enabled !== false));

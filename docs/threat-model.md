@@ -67,6 +67,33 @@ user is inside the trust boundary; the data file modes protect against other
 local users and casual disclosure, not against same-user malware or local
 access to the loopback HTTP API.
 
+### Container deployments and opt-in `server.bind = "0.0.0.0"`
+
+By default, Sangria binds exclusively to `127.0.0.1` (`server.bind = "127.0.0.1"`).
+In OCI container bridge networks, a container-internal loopback listener is
+unreachable from the host, so the official `Containerfile` sets
+`SANGRIA_BIND=0.0.0.0` alongside `-p 127.0.0.1:7264:7264` in Compose/docs so
+the **host** still exposes the daemon only on loopback (and via `tailscale serve`).
+Never set `server.bind = "0.0.0.0"` or `SANGRIA_BIND=0.0.0.0` on a bare host
+or publish `-p 7264:7264` on a public/LAN interface: the HTTP API has no
+built-in authentication beyond the Host/Origin guards.
+
+### Backups (`sangria export`/`import`) and diagnostic bundles (`sangria diagnostics`)
+
+- `sangria export` writes a mode-`0600` `.tar.gz` containing configuration,
+  state JSON, and `.torrent` files. It omits `vapid.json` and `push.json` by
+  default (`--include-push` opts in). Treat any exported archive—especially
+  with `--include-push` or credentialed `aria2.extra_options`—as private.
+- `sangria import` enforces a strict member allowlist, rejects symlinks and
+  path traversal, caps decompression at 64 MiB (4 MiB per `.torrent`), verifies
+  all SHA-256 digests and parses before modifying disk, and refuses while the
+  daemon is live.
+- `sangria diagnostics` is designed to be safe to share in public issue
+  reports: it excludes `vapid.json`, `push.json`, `aria2.conf`, `torrents/`,
+  `aria2.session`, and `dht.dat`, scrubs credentialed `aria2.extra_options` and
+  `aria2.log` tokens/URLs, and omits download URLs/filenames unless
+  `--include-urls` is explicitly passed.
+
 ### Remote download servers, redirectors and torrent metadata
 
 Download sources, HTTP redirects, server responses, file metadata and
@@ -342,11 +369,12 @@ the repository at this revision.
 
 ### SEC-1 — Loopback-only daemon and aria2 RPC
 
-- **Implementation:** `daemon/main.blood` (`run_serve` calls `http.listen`
-  and reports bind errors for `127.0.0.1`; pinned `http` package binds
-  loopback only); `daemon/aria2_supervisor.blood` (`render_aria2_config`
-  emits `rpc-listen-all=false`, `rpc-listen-port=...` and
-  `rpc-allow-origin-all=false`); `daemon/aria2_rpc.blood` calls
+- **Implementation:** `daemon/main.blood` (`run_serve` binds `cfg.server_bind`,
+  defaulting to `127.0.0.1` via `http.listen_on(http.LOOPBACK, port)`; opt-in
+  `"0.0.0.0"` uses `http.ANY_ADDR` for container bridge networks where the
+  host publishes `-p 127.0.0.1:7264:7264`); `daemon/aria2_supervisor.blood`
+  (`render_aria2_config` emits `rpc-listen-all=false`, `rpc-listen-port=...`
+  and `rpc-allow-origin-all=false`); `daemon/aria2_rpc.blood` calls
   `127.0.0.1:<rpc_port>`.
 - **Tests:** `daemon/aria2_supervisor_tests.blood`
   `renders_aria2_conf_with_and_without_session_and_extra_options` asserts

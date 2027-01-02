@@ -424,6 +424,8 @@ pub struct SettingsFile {
 @derive(std.Eq, std.Show)
 pub struct Config {
     pub server_port: u16 = 7264u16,
+    pub server_bind: str = "127.0.0.1",
+    pub server_log_level: str = "info",
     pub server_allowed_hosts: Vec<str> = [],
     pub aria2_path: str = "aria2c",
     pub aria2_rpc_port: u16 = 7265u16,
@@ -494,6 +496,21 @@ pub struct DiskSpaceInfo {
     pub mount_point: str,
     pub available_bytes: u64,
     pub total_bytes: u64,
+}
+
+// Structured diagnostics output for `sangria doctor --json` and `sangria diagnostics`
+@derive(std.Json, std.Eq, std.Show)
+pub struct DoctorCheck {
+    pub name: str,
+    pub ok: bool,
+    pub detail: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct DoctorReport {
+    pub version: str,
+    pub ok: bool,
+    pub checks: Vec<DoctorCheck>,
 }
 
 // Unified domain error mapped to HTTP status + api-contract §5.1 codes

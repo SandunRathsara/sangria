@@ -1,13 +1,7 @@
 namespace sangria
 
 // `sangria doctor` diagnostics (DMN-7): one line per check with OK/FAIL,
-// non-zero exit if any check fails.
-
-pub struct DoctorCheck {
-    pub name: str,
-    pub ok: bool,
-    pub detail: str,
-}
+// JSON output (`--json`), optional `--no-tailscale`, and non-zero exit if any check fails.
 
 pub fn doctor_format_line(check: DoctorCheck) -> str {
     let tag: str = if check.ok { "OK" } else { "FAIL" }
@@ -324,7 +318,7 @@ priv fn doctor_check_disk_space(cfg: Config) -> DoctorCheck needs { DiskSpace } 
     }
 }
 
-priv fn doctor_probe_sangria_health(port: u16) -> bool
+pub fn probe_sangria_health(port: u16) -> bool
     needs { std.sys.Net, std.sys.Dns, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots } {
     let client_cfg: http.ClientFetchConfig = http.ClientFetchConfig {
         allow_http: true,
@@ -364,7 +358,7 @@ priv fn doctor_check_port(port: u16) -> DoctorCheck
             }
         },
         .Err(_) => {
-            if doctor_probe_sangria_health(port) {
+            if probe_sangria_health(port) {
                 DoctorCheck {
                     name: "port",
                     ok: true,
@@ -467,7 +461,7 @@ priv fn doctor_check_tailscale_serve(port: u16) -> DoctorCheck needs { std.sys.P
     }
 }
 
-pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
+pub fn doctor_collect_report(cfg: Config, no_tailscale: bool) -> DoctorReport needs { std.sys.Host } {
     let checks: Vec<DoctorCheck> = Vec.new<DoctorCheck>()
     checks.push(doctor_check_aria2(cfg))
     checks.push(doctor_check_aria2_options(cfg))
@@ -479,14 +473,26 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
     }
     checks.push(disk_check)
     checks.push(doctor_check_port(cfg.server_port))
-    checks.push(doctor_check_tailscale())
-    checks.push(doctor_check_tailscale_serve(cfg.server_port))
-
+    if !no_tailscale {
+        checks.push(doctor_check_tailscale())
+        checks.push(doctor_check_tailscale_serve(cfg.server_port))
+    }
     let all_ok: bool = true
     for check in checks {
         if !check.ok {
             all_ok = false
         }
+    }
+    DoctorReport {
+        version: VERSION,
+        ok: all_ok,
+        checks,
+    }
+}
+
+pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
+    let report: DoctorReport = doctor_collect_report(cfg, false)
+    for check in report.checks {
         let line: str = doctor_format_line(check)
         std.sys.Stdio.write_out("$line\n") catch {
             std.sys.IoError { .. } => {
@@ -494,5 +500,5 @@ pub fn run_doctor(cfg: Config) -> u8 needs { std.sys.Host } {
             },
         }
     }
-    if all_ok { 0u8 } else { 1u8 }
+    if report.ok { 0u8 } else { 1u8 }
 }
