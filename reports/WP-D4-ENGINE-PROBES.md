@@ -13,8 +13,10 @@ Each report update follows in its own commit.
 
 ## STRIKE 1 SUMMARY
 
-All findings are fixed. Each one has a regression test, and undoing the fix makes
-that test fail (21 such reversals were tried).
+All findings are fixed. B1-B3, B5, B6 and M1-M6 have regression tests that fail
+when the fix is undone (21 such reversals were tried). B4 and N2 have tests too,
+but were not checked that way. N1 changes no behaviour, so the existing validator
+tests cover it.
 
 - **B1, M1** Retry checks the saved torrent and its info-hash before it touches
   the old job. It adds a new job only after aria2 confirms the old one is gone
