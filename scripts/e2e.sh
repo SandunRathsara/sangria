@@ -251,6 +251,30 @@ start_daemon() {
   fail "daemon did not report engine_state running within 20 s"
 }
 
+run_doctor() {
+  # Use the real local tools, without consulting a developer's tailnet.
+  # This disposable port deliberately has no tailscale serve entry.
+  doctor_bin="$TMP_DIR/doctor-bin"
+  mkdir "$doctor_bin"
+  ln -s "$(command -v aria2c)" "$doctor_bin/aria2c"
+  ln -s "$(command -v df)" "$doctor_bin/df"
+  doctor_rc=0
+  doctor_output=$(
+    PATH="$doctor_bin" SANGRIA_CONFIG="$TMP_DIR/config.toml" \
+    SANGRIA_DATA_DIR="$TMP_DIR/data" SANGRIA_WEB_DIR="$REPO_ROOT/web/dist" \
+      "$REPO_ROOT/daemon/sangria" doctor 2>&1
+  ) || doctor_rc=$?
+  log "$doctor_output"
+  printf '%s\n' "$doctor_output" | grep -q '^OK disk_space:' ||
+    fail "doctor did not confirm free disk space"
+  if [ "$doctor_rc" -ne 0 ]; then
+    doctor_failures=$(printf '%s\n' "$doctor_output" | grep '^FAIL ' || true)
+    [ "$doctor_rc" -eq 1 ] && [ "$doctor_failures" = 'FAIL tailscale: tailscale CLI not found in PATH
+FAIL tailscale_serve: tailscale CLI not found' ] ||
+      fail "unexpected doctor failure (status $doctor_rc)"
+  fi
+}
+
 run_smoke() {
   node - "$DAEMON_PORT" "$FIXTURE_PORT" "$TMP_DIR" "$TMP_DIR/downloads" <<'NODE'
 import { execFileSync } from 'node:child_process';
@@ -450,6 +474,7 @@ main() {
   prepare_workspace
   start_fixture
   start_daemon
+  run_doctor
   run_smoke
   run_playwright_if_present
 

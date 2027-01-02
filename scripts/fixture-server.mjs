@@ -180,7 +180,14 @@ function serveFile(req, res, options, activeStreams) {
     return;
   }
 
-  streamBody(req, res, { start, length, rateBps }, activeStreams);
+  const send = () => streamBody(req, res, { start, length, rateBps }, activeStreams);
+  if (options.hold) {
+    res.flushHeaders();
+    options.hold.add(send);
+    res.once('close', () => options.hold.delete(send));
+    return;
+  }
+  send();
 }
 
 function streamBody(req, res, options, activeStreams) {
@@ -301,6 +308,8 @@ function createFixtureServer(options = {}) {
   let boundUrl = null;
   const activeStreams = new Set();
   const sockets = new Set();
+  const held = new Set();
+  let stall = true;
 
   // Flaky endpoint state (reset to defaults on start and /__control/reset).
   let flakyFailRemaining = 1;
@@ -344,6 +353,22 @@ function createFixtureServer(options = {}) {
       return;
     }
 
+    if (pathname === '/__control/stall') {
+      if (method !== 'POST') {
+        sendText(res, 405, 'Method Not Allowed\n');
+        return;
+      }
+      // Retry must open a new GET. Leave the old socket stalled until
+      // aria2 cancels it, so completion cannot race the click.
+      stall = false;
+      if (!query.has('retry')) {
+        for (const send of held) send();
+        held.clear();
+      }
+      sendJson(res, 200, { ok: true, held: held.size });
+      return;
+    }
+
     if (pathname === '/__control/flaky' || pathname === '/__control/reset') {
       if (method !== 'POST') {
         sendText(res, 405, 'Method Not Allowed\n');
@@ -351,6 +376,9 @@ function createFixtureServer(options = {}) {
       }
       if (pathname === '/__control/reset') {
         resetFlaky();
+        stall = true;
+        for (const send of held) send();
+        held.clear();
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -408,6 +436,12 @@ function createFixtureServer(options = {}) {
     let fileSpec = null;
     if (pathname === '/files/small.bin') {
       fileSpec = { size: SMALL_SIZE, rateBps: 0, noLength: false };
+    } else if (pathname === '/files/huge-head.bin') {
+      // Only the probe sees 100 TiB. Never let aria2 preallocate that size.
+      const size = method === 'HEAD' ? 100 * 1024 ** 4 : SMALL_SIZE;
+      fileSpec = { size, rateBps: 0, noLength: false };
+    } else if (pathname === '/files/stalled.bin') {
+      fileSpec = { size: SMALL_SIZE, rateBps: 0, noLength: false, hold: stall ? held : null };
     } else if (pathname === '/files/medium.bin') {
       fileSpec = { size: MEDIUM_SIZE, rateBps: MEDIUM_RATE, noLength: false };
     } else if (pathname === '/files/slow.bin') {
@@ -488,6 +522,7 @@ function createFixtureServer(options = {}) {
         isHead: method === 'HEAD',
         noLength: fileSpec.noLength,
         rangeHeader: req.headers.range,
+        hold: fileSpec.hold,
       },
       activeStreams,
     );
@@ -503,6 +538,7 @@ function createFixtureServer(options = {}) {
       throw new Error(`Invalid fixture port: ${requestedPort}`);
     }
     resetFlaky();
+    stall = true;
     httpServer = http.createServer((req, res) => {
       handleRequest(req, res).catch(() => {
         if (!res.headersSent) {
