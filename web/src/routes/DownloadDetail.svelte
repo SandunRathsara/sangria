@@ -66,6 +66,7 @@
     http: { icon: 'http', labelKey: 'kind.http' },
     ftp: { icon: 'ftp', labelKey: 'kind.ftp' },
     magnet: { icon: 'magnet', labelKey: 'kind.magnet' },
+    torrent: { icon: 'magnet', labelKey: 'kind.torrent' },
   };
 
   let {

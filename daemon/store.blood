@@ -456,4 +456,18 @@ pub layer Store.Files(
         let encoded: str = std.json.encode(copy)
         save_serialized(seq, data_dir, VAPID_FILE, encoded)?
     }
+
+    fn load_settings() -> SettingsFile fails { SangriaError } {
+        SettingsFile {}
+    }
+
+    fn save_settings(_file: SettingsFile) fails { SangriaError } {}
+
+    fn save_torrent(_id: u64, _bytes: Vec<u8>) fails { SangriaError } {}
+
+    fn load_torrent(_id: u64) -> Option<Vec<u8>> fails { SangriaError } {
+        .None
+    }
+
+    fn delete_torrent(_id: u64) fails { SangriaError } {}
 }

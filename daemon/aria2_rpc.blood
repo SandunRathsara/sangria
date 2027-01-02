@@ -861,4 +861,20 @@ pub layer Aria2.Rpc(
         let params: str = params_token(secret)
         let _ = rpc_call_string(rpc_port, "aria2.shutdown", params, secret)?
     }
+
+    fn add_torrent(_torrent_b64: str, _options: Vec<Aria2Option>) -> str fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "add_torrent not implemented yet.")
+    }
+
+    fn change_global_option(_options: Vec<Aria2Option>) fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "change_global_option not implemented yet.")
+    }
+
+    fn get_global_option() -> Vec<Aria2Option> fails { SangriaError } {
+        Vec.new<Aria2Option>()
+    }
+
+    fn change_position(_gid: str, _pos: i64, _how: str) -> u64 fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "change_position not implemented yet.")
+    }
 }

@@ -52,7 +52,7 @@ Contents: 1 Conventions · 2 Objects · 3 Endpoints · 4 Event stream · 5 Error
 
 | Field | Type | Notes |
 |---|---|---|
-| `kind` | `"http"` \| `"ftp"` \| `"magnet"` | `http` covers http and https; `ftp` covers ftp and sftp |
+| `kind` | `"http"` \| `"ftp"` \| `"magnet"` \| `"torrent"` | `http` covers http and https; `ftp` covers ftp and sftp; `torrent` is an uploaded `.torrent` file |
 | `source` | string | The link exactly as accepted |
 | `name` | string | File name, or torrent name. Before it is known: the magnet `dn` value, else the last URL path segment, else the host |
 | `dir` | string | Absolute directory on the host |
@@ -64,10 +64,13 @@ Contents: 1 Conventions · 2 Objects · 3 Endpoints · 4 Event stream · 5 Error
 | `completed_bytes` | integer | Never decreases while the status is `downloading` |
 | `speed_bps` | integer | 0 unless `downloading` or `preparing` |
 | `eta_seconds` | integer \| null | null unless `downloading` with known size and speed > 0 |
-| `connections` | integer | Connections (HTTP/FTP) or connected peers (magnet) |
-| `seeders` | integer \| null | Magnet only |
+| `connections` | integer | Connections (HTTP/FTP) or connected peers (magnet/torrent) |
+| `seeders` | integer \| null | Magnet and torrent only |
 | `file_count` | integer | 1 for HTTP/FTP |
 | `error` | Error \| null | Set only when `status` is `failed` (section 5.2) |
+| `queue_position` | integer \| null | 0-based position among `queued` items in execution order; null unless `queued` |
+| `stalled` | boolean | True when `downloading` or `preparing` has transferred 0 bytes past `downloads.stall_timeout_seconds` |
+| `stalled_since_ms` | integer \| null | Timestamp when the current stall period began; null unless `stalled` is true |
 
 ### 2.2 DownloadDetail
 
@@ -77,7 +80,7 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 {
   "average_speed_bps": 4980736,
   "files": [
-    { "path": "Album/01 - Intro.flac", "total_bytes": 31457280, "completed_bytes": 31457280 }
+    { "index": 1, "path": "Album/01 - Intro.flac", "total_bytes": 31457280, "completed_bytes": 31457280, "selected": true }
   ]
 }
 ```
@@ -96,7 +99,7 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
   "name": "Some Name",
   "total_bytes": 1503238553,
   "file_count": 12,
-  "files": [ { "path": "Some Name/disc1.iso", "total_bytes": 734003200 } ],
+  "files": [ { "index": 1, "path": "Some Name/disc1.iso", "total_bytes": 734003200 } ],
   "peers": 14,
   "started_at_ms": 1798560277000,
   "error": null,
@@ -109,7 +112,7 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 | `status` | `probing` \| `ready` \| `failed` |
 | `host` | Host name of the URL; null for magnets |
 | `name`, `total_bytes` | May be filled while still `probing` (from the URL or the magnet's `dn` / `xl`); authoritative once `ready` |
-| `file_count`, `files` | Magnet: known when `ready`; `files` holds the first 20. HTTP/FTP: `file_count` 1 and `files` empty |
+| `file_count`, `files` | Magnet and torrent: known when `ready`; `files` holds up to 1000 entries with 1-based aria2 `index`. HTTP/FTP: `file_count` 1 and `files` empty |
 | `peers` | Magnet only, while probing |
 | `error` | Set only when `failed` (section 5.2) |
 | `duplicate_of` | ID of an unfinished download with the identical `source`, else null |
@@ -172,6 +175,7 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 | Method and path | Request | Response |
 |---|---|---|
 | `POST /api/probes` | `{ "text": "one or more lines" }` | `200` `{ "probes": [Probe], "rejected": [ { "line": 2, "text": "hello", "reason": "not_a_link" } ] }`. Lines are split on `\n`, trimmed, blank lines skipped. More than 50 non-blank lines → `422 too_many_links`. `reason` is one of `not_a_link`, `unsupported_scheme`, `bad_magnet`. Identical lines in one request produce one probe. |
+| `POST /api/probes/torrent` | `{ "filename": "ubuntu.torrent", "torrent_base64": "…" }` | `200` Probe (`kind: "torrent"`). Accepts a base64-encoded `.torrent` file up to 4 MiB decoded (6 MiB HTTP request body limit on this route; all other routes keep 256 KiB). Errors: `413 body_too_large`, `422 bad_torrent`, `503 engine_unavailable`. |
 | `GET /api/probes/{id}` | — | `200` Probe |
 | `POST /api/probes/{id}/retry` | `{}` | `200` Probe, status `probing` again. `409 probe_not_failed` if the probe is not `failed`. |
 | `DELETE /api/probes/{id}` | — | `204`. Cancels and discards. Unknown ID → `204` as well (idempotent). |
@@ -180,12 +184,14 @@ Returned by `GET /api/downloads/{id}`: every Download field plus
 
 | Method and path | Request | Response |
 |---|---|---|
-| `POST /api/downloads` | `{ "probe_id": 7, "location_id": 1, "dir": null, "name": null }` | `201` Download. Exactly one of `location_id` and `dir` is non-null. `name` (optional, HTTP/FTP only) overrides the file name (ADD-11). Allowed for a probe in any status (`probing` and `failed` are "start anyway"). The probe is consumed. Errors: `404 probe_not_found`, `404 location_not_found`, `422 dir_unavailable`, `422 bad_name`, `503 engine_unavailable`. |
+| `POST /api/downloads` | `{ "probe_id": 7, "location_id": 1, "dir": null, "name": null, "select_files": null, "ignore_space_check": false }` | `201` Download. Exactly one of `location_id` and `dir` is non-null. `name` (optional, HTTP/FTP only) overrides the file name (ADD-11). `select_files` (optional, magnet/torrent) is an array of 1-based file indexes (`null`/omitted = all files; empty `[]` → `422 bad_request`). Preflight checks free disk space on the target filesystem (`needed_bytes + in-flight remaining on same mount + 100 MiB <= available_bytes`) unless `ignore_space_check` is `true` or total size is unknown; on `422 insufficient_space` the probe is preserved and the error detail includes `needed_bytes` and `available_bytes`. Allowed for a probe in any status (`probing` and `failed` are "start anyway"). The probe is consumed only once validation and preflight succeed. Errors: `404 probe_not_found`, `404 location_not_found`, `422 dir_unavailable`, `422 bad_name`, `422 bad_request`, `422 insufficient_space`, `503 engine_unavailable`. |
 | `GET /api/downloads?before_id=&limit=` | `limit` 1–200 (default 100) | `200` `{ "downloads": [Download], "has_more": true }`. Finished downloads only, older than the finished download `before_id`, newest first. Used to page history beyond the snapshot. |
 | `GET /api/downloads/{id}` | — | `200` DownloadDetail |
 | `POST /api/downloads/{id}/pause` | `{}` | `200` Download. Allowed from `queued`, `preparing`, `downloading`; otherwise `409 bad_status`. |
 | `POST /api/downloads/{id}/resume` | `{}` | `200` Download. Allowed from `paused`. |
-| `POST /api/downloads/{id}/retry` | `{}` | `200` Download. Allowed from `failed`. Keeps the same ID, directory and name; resumes partial data when possible. |
+| `POST /api/downloads/{id}/retry` | `{}` | `200` Download. Allowed from `failed`, or from `downloading`/`preparing` when `stalled` is `true`. Keeps the same ID, directory, name and selected files; resumes partial data when possible. |
+| `POST /api/downloads/{id}/queue` | `{ "action": "top" \| "up" \| "down" }` | `200` Download. Reorders a `queued` item in aria2's waiting queue (skipping interleaved `paused` entries) and saves the session. Idempotent at queue bounds. Non-queued items return `409 bad_status`. |
+| `PATCH /api/settings` | `{ "max_overall_download_limit_bps": 2097152 }` | `200` ServerInfo. Updates the global download speed limit live via `aria2.changeGlobalOption` (`0` = unlimited, `null` = reset to `config.toml` default), persists the override in `<data>/settings.json`, and broadcasts a `server` SSE event. |
 | `DELETE /api/downloads/{id}?delete_files=true` | — | `204`. `delete_files` is required (`true` or `false`); missing → `422 missing_parameter`. |
 | `POST /api/downloads/pause-all` | `{}` | `200` `{ "affected": 3 }` |
 | `POST /api/downloads/resume-all` | `{}` | `200` `{ "affected": 3 }` |
@@ -301,8 +307,8 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 | 404 | `not_found`, `download_not_found`, `probe_not_found`, `location_not_found`, `dir_not_found`, `subscription_not_found`, `push_disabled` |
 | 405 | `bad_request` (defined path with an unsupported method) |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
-| 413 | `body_too_large` (over 256 KiB) |
-| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable` |
+| 413 | `body_too_large` (over 256 KiB, or over 6 MiB on `POST /api/probes/torrent`) |
+| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable`, `bad_torrent`, `insufficient_space` (includes `needed_bytes` and `available_bytes`) |
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
 
@@ -421,9 +427,11 @@ requests made. The line never contains the endpoint, a key or the error detail. 
 | `aria2.rpc_port` | integer | `7265` | Loopback port for aria2's RPC |
 | `aria2.max_concurrent_downloads` | integer 1–20 | `3` | Downloads running at once; the rest are queued |
 | `aria2.connections_per_download` | integer 1–16 | `8` | Connections per HTTP/FTP download |
+| `aria2.max_overall_download_limit` | string or integer | `"0"` | Default global download speed cap (`"0"` unlimited, or bytes/sec / `"K"` / `"M"`, e.g. `"10M"`); overridden by `<data>/settings.json` when changed via Settings |
 | `aria2.extra_options` | array of strings | `[]` | Validated extra `key=value` lines emitted before Sangria-managed aria2 directives |
 | `downloads.default_dir` | string | `"~/Downloads"` | Directory of the first location, created on first start |
 | `downloads.history_limit` | integer 100–100000 | `2000` | Finished entries kept |
+| `downloads.stall_timeout_seconds` | integer ≥ 0 | `60` | Seconds of zero byte progress before an active download is marked `stalled` (`0` disables) |
 | `torrent.seed_minutes` | integer ≥ 0 | `0` | How long to seed after completion |
 | `push.enabled` | boolean | `true` | Web Push on or off |
 | `push.contact` | string | `"https://github.com/SandunRathsara/sangria"` | VAPID `sub` claim (`https:` or `mailto:` URL) |
@@ -453,7 +461,8 @@ and BitTorrent tuning (for example `max-tries`, `retry-wait`, `timeout`, `connec
 `console-log-level`, `log-level`, `max-concurrent-downloads`, `max-connection-per-server`,
 `split`, `min-split-size`, `auto-file-renaming`, `allow-overwrite`, `file-allocation`,
 `follow-metalink`, `seed-time`, `enable-dht`, `dht-file-path`, `max-download-result`,
-`summary-interval`, and `show-console-readout`. Hook keys (`on-download-*`, `on-bt-*`) and
+`max-overall-download-limit`, `bt-save-metadata`, `rpc-save-upload-metadata`,
+`bt-remove-unselected-file`, `summary-interval`, and `show-console-readout`. Hook keys (`on-download-*`, `on-bt-*`) and
 unsafe keys (`daemon`, `conf-path`, `log`, `quiet`, `stderr`, `stop`, `no-conf`, `help`,
 `version`, `torrent-file`, `metalink-file`, `show-files`, `gid`, `out`, `index-out`,
 `select-file`, `checksum`, `pause`, `dry-run`) are rejected. Any other key fails with
@@ -488,12 +497,16 @@ save-session-interval=30
 input-file=<data>/aria2.session        # only when the file exists
 max-concurrent-downloads=<aria2.max_concurrent_downloads>
 max-connection-per-server=<aria2.connections_per_download>
+max-overall-download-limit=<effective global limit bytes/sec>
 split=<aria2.connections_per_download>
 min-split-size=8M
 auto-file-renaming=true
 allow-overwrite=false
 file-allocation=none
 follow-metalink=false
+bt-save-metadata=true
+rpc-save-upload-metadata=true
+bt-remove-unselected-file=false
 seed-time=<torrent.seed_minutes>
 enable-dht=true
 dht-file-path=<data>/dht.dat
@@ -507,9 +520,9 @@ summary-interval=0
 
 JSON-RPC 2.0 over HTTP POST to `http://127.0.0.1:<rpc_port>/jsonrpc`. The first parameter of every call is `"token:<secret>"`. Numbers in aria2 responses are strings and must be parsed with fallible parsing.
 
-Methods used: `aria2.getVersion`, `aria2.addUri`, `aria2.tellStatus`, `aria2.tellActive`, `aria2.tellWaiting`, `aria2.tellStopped`, `aria2.getFiles`, `aria2.pause`, `aria2.forcePause`, `aria2.unpause`, `aria2.remove`, `aria2.forceRemove`, `aria2.removeDownloadResult`, `aria2.changeOption`, `aria2.getGlobalStat`, `aria2.saveSession`, `aria2.shutdown`, `system.multicall`.
+Methods used: `aria2.getVersion`, `aria2.addUri`, `aria2.addTorrent`, `aria2.tellStatus`, `aria2.tellActive`, `aria2.tellWaiting`, `aria2.tellStopped`, `aria2.getFiles`, `aria2.pause`, `aria2.forcePause`, `aria2.unpause`, `aria2.remove`, `aria2.forceRemove`, `aria2.removeDownloadResult`, `aria2.changeOption`, `aria2.changeGlobalOption`, `aria2.getGlobalOption`, `aria2.changePosition`, `aria2.getGlobalStat`, `aria2.saveSession`, `aria2.shutdown`, `system.multicall`.
 
-Status keys requested: `gid`, `status`, `totalLength`, `completedLength`, `downloadSpeed`, `connections`, `numSeeders`, `errorCode`, `errorMessage`, `dir`, `files`, `bittorrent`, `followedBy`, `following`.
+Status keys requested: `gid`, `status`, `totalLength`, `completedLength`, `downloadSpeed`, `connections`, `numSeeders`, `errorCode`, `errorMessage`, `dir`, `files`, `bittorrent`, `infoHash`, `followedBy`, `following`.
 
 ### 9.3 Status mapping
 
@@ -563,7 +576,9 @@ Unfinished: `aria2.forceRemove`, wait for status `removed` (up to 5 s), `aria2.r
         downloads.json                        { "next_id": 43, "downloads": [StoredDownload] }
         locations.json                        { "next_id": 3, "locations": [Location without "available"] }
         push.json                             { "subscriptions": [ { "endpoint", "p256dh", "auth", "added_at_ms" } ] }
+        settings.json                         { "schema": 1, "max_overall_download_limit_bps": null }
         vapid.json                            { "private_key": "<base64url 32 bytes>", "public_key": "<base64url 65 bytes>" }
+        torrents/<id>.torrent                 uploaded .torrent metadata persisted for Retry & recovery (mode 0600)
         aria2.conf  aria2.session  dht.dat    engine files
         probe/                                scratch directory for probes
 ~/.local/bin/sangria -> ../share/sangria/current/sangria

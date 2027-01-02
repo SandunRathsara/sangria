@@ -135,6 +135,33 @@ pub layer Probes.EngineTestStub(
 
     fn cancel(_id: u64) {}
 
+    fn create_torrent(
+        _filename: Option<str>,
+        _torrent_b64: str,
+        _now_ms: u64,
+    ) -> Probe fails { SangriaError } {
+        fail engine_test_unimplemented()
+    }
+
+    fn peek(id: u64) -> TakenProbe fails { SangriaError } {
+        let res: Result<TakenProbe, SangriaError> =
+            std.sync.Shared.with_mutex<
+                EngineProbesStubState,
+                Result<TakenProbe, SangriaError>,
+            >(
+                state,
+                |mut st: EngineProbesStubState| -> Result<TakenProbe, SangriaError> {
+                    for entry in st.entries {
+                        if entry.probe.id == id {
+                            return .Ok(entry.clone())
+                        }
+                    }
+                    .Err(sangria_error(404u16, "probe_not_found", "Probe $id was not found."))
+                },
+            )
+        res?
+    }
+
     fn take(id: u64) -> TakenProbe fails { SangriaError } {
         let res: Result<TakenProbe, SangriaError> =
             std.sync.Shared.with_mutex<

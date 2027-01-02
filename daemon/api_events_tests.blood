@@ -158,6 +158,14 @@ priv layer T25Engine(
         fail t25_engine_unimplemented()
     }
 
+    fn reorder_queue(_id: u64, _action: str) -> Download fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
+    fn update_settings(_req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
+        fail t25_engine_unimplemented()
+    }
+
     fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
 
     fn recover(_now_ms: u64) fails { SangriaError } {

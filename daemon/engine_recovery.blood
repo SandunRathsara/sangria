@@ -362,4 +362,12 @@ pub layer Engine.Live(
         engine_recover(state, now_ms)?
         engine_sync_active_sources(state, active_sources)
     }
+
+    fn reorder_queue(_id: u64, _action: str) -> Download fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "reorder_queue not implemented yet.")
+    }
+
+    fn update_settings(_req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "update_settings not implemented yet.")
+    }
 }

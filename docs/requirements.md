@@ -65,8 +65,8 @@ The project is free, open source (MIT) and public on GitHub. A stranger must be 
 - Background service that starts automatically.
 - Publishing to the tailnet over HTTPS with `tailscale serve`.
 - A responsive, installable PWA.
-- Downloads over HTTP, HTTPS, FTP/SFTP and magnet links, with a metadata preview before the download starts.
-- Live progress, pause, resume, cancel, retry, remove (with or without deleting files).
+- Downloads over HTTP, HTTPS, FTP/SFTP, magnet links and `.torrent` file uploads, with metadata preview and add-time selective file download before starting.
+- Live progress, pause, resume, cancel, retry, queue priority reordering, global download speed limit, disk-space preflight, stalled-download detection with error recovery hints, and remove (with or without deleting files).
 - Persistent download history.
 - Saved download locations with a folder browser.
 - Clipboard link detection, batch paste, Android share target.
@@ -77,8 +77,8 @@ The project is free, open source (MIT) and public on GitHub. A stranger must be 
 
 | ID | Not in v1 |
 |---|---|
-| NG-1 | `.torrent` file upload, Metalink, choosing individual files inside a torrent |
-| NG-2 | Speed limits, scheduling, queue-size controls in the UI (fixed values come from the config file) |
+| NG-1 | Metalink, changing individual file selection after a download has started |
+| NG-2 | Time-of-day bandwidth schedules, per-download speed limits, queue-size controls in the UI (concurrency comes from the config file) |
 | NG-3 | Pulling a finished file from the host to the browsing device |
 | NG-4 | Login, user accounts, allow-lists, per-user history |
 | NG-5 | Windows, Intel macOS, a native desktop or mobile app, a browser extension |

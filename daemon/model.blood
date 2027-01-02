@@ -17,6 +17,19 @@ pub struct ApiErrorEnvelope {
 }
 
 @derive(std.Json, std.Eq, std.Show)
+pub struct SpaceErrorDetail {
+    pub code: str,
+    pub message: str,
+    pub needed_bytes: u64,
+    pub available_bytes: u64,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct SpaceErrorEnvelope {
+    pub error: SpaceErrorDetail,
+}
+
+@derive(std.Json, std.Eq, std.Show)
 pub struct DownloadError {
     pub code: str,
     pub message: str,
@@ -25,9 +38,11 @@ pub struct DownloadError {
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct DownloadFile {
+    pub index: u64 = 1u64,
     pub path: str,
     pub total_bytes: u64,
     pub completed_bytes: u64,
+    pub selected: bool = true,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -52,6 +67,9 @@ pub struct Download {
     pub added_at_ms: u64,
     pub started_at_ms: Option<u64>,
     pub finished_at_ms: Option<u64>,
+    pub queue_position: Option<u64> = .None,
+    pub stalled: bool = false,
+    pub stalled_since_ms: Option<u64> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -76,12 +94,16 @@ pub struct DownloadDetail {
     pub added_at_ms: u64,
     pub started_at_ms: Option<u64>,
     pub finished_at_ms: Option<u64>,
+    pub queue_position: Option<u64> = .None,
+    pub stalled: bool = false,
+    pub stalled_since_ms: Option<u64> = .None,
     pub average_speed_bps: u64,
     pub files: Vec<DownloadFile>,
 }
 
 @derive(std.Json, std.Eq, std.Show)
 pub struct ProbeFile {
+    pub index: u64 = 1u64,
     pub path: str,
     pub total_bytes: u64,
 }
@@ -137,6 +159,8 @@ pub struct ServerInfo {
     pub active_count: u64,
     pub completed_total: u64,
     pub failed_total: u64,
+    pub max_overall_download_limit_bps: u64 = 0u64,
+    pub default_download_limit_bps: u64 = 0u64,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -169,6 +193,12 @@ pub struct CreateProbesRequest {
 }
 
 @derive(std.Json, std.Eq, std.Show)
+pub struct CreateTorrentProbeRequest {
+    pub filename: Option<str> = .None,
+    pub torrent_base64: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
 pub struct CreateProbesResponse {
     pub probes: Vec<Probe>,
     pub rejected: Vec<RejectedLink>,
@@ -180,6 +210,18 @@ pub struct StartDownloadRequest {
     pub location_id: Option<u64> = .None,
     pub dir: Option<str> = .None,
     pub name: Option<str> = .None,
+    pub select_files: Option<Vec<u64>> = .None,
+    pub ignore_space_check: bool = false,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct QueueActionRequest {
+    pub action: str,
+}
+
+@derive(Copy, std.Json, std.Eq, std.Show)
+pub struct UpdateSettingsRequest {
+    pub max_overall_download_limit_bps: Option<u64> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -320,6 +362,10 @@ pub struct StoredDownload {
     pub finished_at_ms: Option<u64>,
     pub gid: Option<str>,
     pub average_speed_bps: u64,
+    @std.Json(omit_empty: true)
+    pub selected_files: Option<Vec<u64>> = .None,
+    @std.Json(omit_empty: true)
+    pub info_hash: Option<str> = .None,
 }
 
 @derive(std.Json, std.Eq, std.Show)
@@ -367,6 +413,12 @@ pub struct VapidFile {
     pub public_key: str,
 }
 
+@derive(Copy, std.Json, std.Eq, std.Show)
+pub struct SettingsFile {
+    pub schema: u64 = 1u64,
+    pub max_overall_download_limit_bps: Option<u64> = .None,
+}
+
 // Configuration (§8)
 
 @derive(std.Eq, std.Show)
@@ -377,9 +429,11 @@ pub struct Config {
     pub aria2_rpc_port: u16 = 7265u16,
     pub aria2_max_concurrent_downloads: u64 = 3u64,
     pub aria2_connections_per_download: u64 = 8u64,
+    pub aria2_max_overall_download_limit_bps: u64 = 0u64,
     pub aria2_extra_options: Vec<str> = [],
     pub downloads_default_dir: str = "~/Downloads",
     pub downloads_history_limit: u64 = 2000u64,
+    pub downloads_stall_timeout_seconds: u64 = 60u64,
     pub torrent_seed_minutes: u64 = 0u64,
     pub push_enabled: bool = true,
     pub push_contact: str = "https://github.com/SandunRathsara/sangria",
@@ -404,6 +458,7 @@ pub struct Aria2FileEntry {
     pub path: str,
     pub length: u64,
     pub completed_length: u64,
+    pub selected: bool = true,
 }
 
 @derive(std.Eq, std.Show)
@@ -421,6 +476,7 @@ pub struct Aria2Job {
     pub files: Vec<Aria2FileEntry>,
     pub is_bittorrent: bool,
     pub bt_name: Option<str>,
+    pub info_hash: Option<str> = .None,
     pub followed_by: Vec<str>,
     pub following: Option<str>,
 }
@@ -432,6 +488,14 @@ pub struct Aria2AllJobs {
     pub stopped: Vec<Aria2Job>,
 }
 
+// Disk space information for preflight checks and doctor
+@derive(std.Eq, std.Show)
+pub struct DiskSpaceInfo {
+    pub mount_point: str,
+    pub available_bytes: u64,
+    pub total_bytes: u64,
+}
+
 // Unified domain error mapped to HTTP status + api-contract §5.1 codes
 
 @derive(std.Eq, std.Show)
@@ -439,10 +503,32 @@ pub struct SangriaError {
     pub status: u16,
     pub code: str,
     pub message: str,
+    pub needed_bytes: Option<u64> = .None,
+    pub available_bytes: Option<u64> = .None,
 }
 
 pub fn sangria_error(status: u16, code: str, message: str) -> SangriaError {
-    SangriaError { status, code: code.clone(), message: message.clone() }
+    SangriaError {
+        status,
+        code: code.clone(),
+        message: message.clone(),
+        needed_bytes: .None,
+        available_bytes: .None,
+    }
+}
+
+pub fn sangria_space_error(
+    needed_bytes: u64,
+    available_bytes: u64,
+    message: str,
+) -> SangriaError {
+    SangriaError {
+        status: 422u16,
+        code: "insufficient_space",
+        message: message.clone(),
+        needed_bytes: .Some(needed_bytes),
+        available_bytes: .Some(available_bytes),
+    }
 }
 
 // Resolved target for starting a download
@@ -453,11 +539,13 @@ pub struct ResolvedDir {
     pub location_name: str,
 }
 
-// Probe hand-over when starting a download (Probes.take)
+// Probe hand-over when starting a download (Probes.take / Probes.peek)
 @derive(std.Eq, std.Show)
 pub struct TakenProbe {
     pub probe: Probe,
     pub gid: Option<str>,
     pub followed_gid: Option<str>,
     pub probe_dir: str,
+    pub torrent_bytes: Option<Vec<u8>> = .None,
+    pub info_hash: Option<str> = .None,
 }

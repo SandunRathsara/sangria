@@ -478,6 +478,14 @@ priv layer Engine.T23Fake(
     fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}
 
     fn recover(_now_ms: u64) fails { SangriaError } {}
+
+    fn reorder_queue(_id: u64, _action: str) -> Download fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "Not implemented in T-23 test stub.")
+    }
+
+    fn update_settings(_req: UpdateSettingsRequest) -> ServerInfo fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "Not implemented in T-23 test stub.")
+    }
 }
 
 pub struct T23ProbesState {
@@ -630,6 +638,18 @@ priv layer Probes.T23Fake(
             "internal",
             "Not implemented in T-23 test stub.",
         )
+    }
+
+    fn create_torrent(
+        _filename: Option<str>,
+        _torrent_b64: str,
+        _now_ms: u64,
+    ) -> Probe fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "Not implemented in T-23 test stub.")
+    }
+
+    fn peek(_id: u64) -> TakenProbe fails { SangriaError } {
+        fail sangria_error(500u16, "internal", "Not implemented in T-23 test stub.")
     }
 
     fn tick(_jobs: Aria2AllJobs, _now_ms: u64) {}

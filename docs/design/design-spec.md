@@ -818,6 +818,7 @@ With `prefers-reduced-motion: reduce`:
 | `header.idle` | Idle | Header, replaces speed and count when nothing is active |
 | `header.offline` | Offline | Header, replaces speed and count while disconnected |
 | `header.engineDown` | Engine down | Header, replaces speed and count while the engine restarts |
+| `header.speedCap` | Cap {speed} | Subtle header indicator when a global download speed limit is active |
 | `filter.label` | Filter downloads | aria-label of the filter group |
 | `filter.all` | All | Filter tab |
 | `filter.active` | Active | Filter tab |
@@ -829,6 +830,7 @@ With `prefers-reduced-motion: reduce`:
 | `search.results` | {count} results | Live region after typing stops (300 ms) |
 | `search.resultsOne` | 1 result | Same, for exactly one |
 | `list.unfinished` | In progress | Heading above unfinished downloads |
+| `list.queued` | Queued | Heading above queued downloads ordered by execution priority |
 | `list.today` | Today | Day heading |
 | `list.yesterday` | Yesterday | Day heading |
 
@@ -857,6 +859,7 @@ With `prefers-reduced-motion: reduce`:
 | `kind.http` | HTTP | Kind label (http and https links) |
 | `kind.ftp` | FTP | Kind label (ftp and sftp links) |
 | `kind.magnet` | Magnet | Kind label |
+| `kind.torrent` | Torrent | Kind label for uploaded .torrent files |
 | `progress.label` | Progress of {name} | aria-label of the progress bar |
 | `progress.bytes` | {done} of {total} | Bytes line, size known |
 | `progress.bytesUnknown` | {done} downloaded | Bytes line, size unknown |
@@ -864,7 +867,10 @@ With `prefers-reduced-motion: reduce`:
 | `progress.preparing` | Fetching metadata | Second line of a preparing download |
 | `progress.preparingPeers` | {count} peers | Right side of a preparing download |
 | `progress.etaUnknown` | Time unknown | Replaces the time left when it cannot be calculated |
-| `progress.stalled` | Stalled | Replaces the time left when speed is 0 while downloading |
+| `progress.connecting` | Connecting… | Shown while active with 0 B/s before stall threshold |
+| `progress.stalled` | Stalled | Shown once active download has 0 byte progress past stall timeout |
+| `progress.stalledNoPeers` | No peers yet — check trackers or DHT | Shown on stalled magnet/torrent with 0 connected peers |
+| `progress.stalledHint` | No progress for a while. Retry to reconnect. | Detail notice on a stalled download |
 | `progress.pausedAt` | Paused at {percent} | aria-valuetext when paused |
 | `size.unknown` | Unknown size | Anywhere a total size is missing |
 
@@ -895,6 +901,10 @@ With `prefers-reduced-motion: reduce`:
 | `action.retryNamed` | Retry {name} | aria-label on cards |
 | `action.remove` | Remove | Button in detail; confirm button when files are kept |
 | `action.removeNamed` | Remove {name} | aria-label on cards |
+| `action.moveTop` | Move to top | Queued row menu and detail action |
+| `action.moveUp` | Move up | Queued row menu and detail action |
+| `action.moveDown` | Move down | Queued row menu and detail action |
+| `action.queuePosition` | #{pos} in queue | Subtle position indicator on queued rows |
 
 ### 8.7 Remove confirmation
 
@@ -933,6 +943,8 @@ With `prefers-reduced-motion: reduce`:
 | `detail.notYet` | Not yet | Value of Started or Finished when it has not happened |
 | `detail.files` | Files | Section heading, followed by the count |
 | `detail.fileDone` | Done | Replaces the percentage of a finished file |
+| `detail.fileSkipped` | Skipped | Replaces progress on an unselected torrent file |
+| `detail.nextStep` | Suggested next step | Heading above per-error recovery hint in detail view |
 | `detail.errorCode` | Error code {code}: {message} | Raw engine text; detail view only |
 | `detail.goneTitle` | This download is no longer in the list | Unknown id, for example from an old notification |
 | `detail.goneBody` | It was removed or cleared. | Body |
@@ -961,6 +973,10 @@ With `prefers-reduced-motion: reduce`:
 | `add.readyCount` | {ready} of {total} ready | Footer text, 2 or more previews |
 | `add.other` | Other… | Last chip; opens the folder browser |
 | `add.skipped` | Not added | Heading above rejected lines in step 2 |
+| `add.uploadTorrent` | Choose .torrent files | File picker button in Add dialog |
+| `add.dropHint` | Paste links or drop .torrent files here | Drop-zone helper text in Add dialog |
+| `add.torrentTooLarge` | {name} is larger than 4 MiB. | Rejected .torrent file over size cap |
+| `add.torrentInvalid` | {name} isn’t a valid .torrent file. | Rejected non-bencode or corrupted .torrent file |
 
 ### 8.10 Link validation (reason for one line)
 
@@ -989,7 +1005,14 @@ With `prefers-reduced-motion: reduce`:
 | `preview.nameDone` | Done | Confirms the edited name |
 | `preview.duplicate` | Already in your list and not finished. | Duplicate hint |
 | `preview.cancelNamed` | Cancel {name} | aria-label of the X on a preview |
-| `preview.startAnyway` | Start anyway | Failed preview; magnet after 60 s |
+| `preview.startAnyway` | Start anyway | Failed preview; magnet after 60 s; disk-space override |
+| `preview.selectAll` | Select all | File selection toolbar in preview |
+| `preview.selectNone` | Select none | File selection toolbar in preview |
+| `preview.selectedCount` | {selected} of {total} selected · {size} | Selection summary in preview |
+| `preview.filterFiles` | Filter files… | Search input in multi-file preview |
+| `preview.pieceBoundaryNote` | aria2 may also download small edge parts of neighbouring files. | Honest note under selective file picker |
+| `preview.tooManyFilesNote` | This torrent has {count} files — all files will download. | Shown when file_count exceeds 1000 |
+| `preview.selectAtLeastOne` | Select at least one file to start. | Shown when all checkboxes are unchecked |
 | `nameError.empty` | Enter a file name | Name is empty |
 | `nameError.separator` | A file name can’t contain / or \ | Path separator |
 | `nameError.reserved` | This file name is not allowed | Name is . or .. |
@@ -1016,6 +1039,8 @@ With `prefers-reduced-motion: reduce`:
 | `startError.probe_not_found` | This preview expired. Add the link again. | API code probe_not_found (30 minutes, ADD-10) |
 | `startError.location_not_found` | This location was deleted. Choose another one. | API code location_not_found |
 | `startError.engine_unavailable` | The download engine is restarting. Try again in a moment. | API code engine_unavailable |
+| `startError.insufficient_space` | Needs {needed}, but only {available} is free on this drive. | API code insufficient_space |
+| `startError.pickAnother` | Pick another location | Action beside insufficient_space notice |
 | `startError.unknown` | Couldn’t start the download. Try again. | Everything else |
 
 ### 8.14 Download failures
@@ -1032,6 +1057,17 @@ With `prefers-reduced-motion: reduce`:
 | `dlError.bad_link` | The link or torrent data is damaged. | error.code bad_link |
 | `dlError.interrupted` | The download engine stopped before the file finished. Retry to continue. | error.code interrupted |
 | `dlError.unknown` | Failed for an unknown reason. | error.code unknown, probe_timeout, or any new code |
+| `dlHint.not_found` | Open the source link in a browser to check if the file moved or expired. | Next-action hint for not_found |
+| `dlHint.timed_out` | Check your internet connection or retry later — the host may be overloaded. | Next-action hint for timed_out |
+| `dlHint.network` | Verify the host is reachable from {host} and retry once the network recovers. | Next-action hint for network |
+| `dlHint.access_denied` | The link may need authentication or a fresh signed URL — copy a new link and add it again. | Next-action hint for access_denied |
+| `dlHint.bad_response` | The server returned an unexpected response or rate-limited the request (e.g. HTTP 429). Wait a moment and retry. | Next-action hint for bad_response |
+| `dlHint.no_space` | Free up disk space on {host} or remove old downloads, then retry or pick another location. | Next-action hint for no_space |
+| `dlHint.file_error` | Check folder permissions and ensure the target directory exists on {host}. | Next-action hint for file_error |
+| `dlHint.bad_link` | Check that the URL, magnet URI, or .torrent file is intact and add it again. | Next-action hint for bad_link |
+| `dlHint.interrupted` | Retry to resume from the bytes already saved on disk. | Next-action hint for interrupted |
+| `dlHint.probe_timeout` | The remote host was slow to answer — try starting directly or check the link. | Next-action hint for probe_timeout |
+| `dlHint.unknown` | Retry the download, or inspect `sangria doctor` and service logs on {host}. | Next-action hint for unknown |
 
 ### 8.15 Folder browser
 
@@ -1180,6 +1216,14 @@ With `prefers-reduced-motion: reduce`:
 | `settings.themeLight` | Light | Choice |
 | `settings.storage` | Storage | Section heading |
 | `settings.locationsCount` | {count} saved | Right side of the Download locations row |
+| `settings.bandwidth` | Download speed limit | Section heading in Settings |
+| `settings.bandwidthHint` | Applies immediately to all downloads on {host}. | Helper text under speed limit |
+| `settings.bandwidthUnlimited` | Unlimited | Preset label for 0 |
+| `settings.bandwidthCustom` | Custom (MiB/s) | Label for custom speed limit input |
+| `settings.bandwidthApply` | Apply | Button beside custom speed input |
+| `settings.bandwidthReset` | Reset to config default ({speed}) | Button to clear runtime override |
+| `settings.bandwidthSaved` | Speed limit updated | Toast after saving speed limit |
+| `settings.bandwidthErr` | Enter 0 or a positive number. | Validation error on custom speed input |
 | `settings.install` | Install app | Section heading; button |
 | `settings.installBody` | Opens in its own window from your dock or home screen. | Section body |
 | `settings.about` | About | Section heading |

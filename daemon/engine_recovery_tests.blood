@@ -107,6 +107,21 @@ pub layer Probes.ErTestStub(taken: Option<TakenProbe>): Probes {
 
     fn cancel(_id: u64) {}
 
+    fn create_torrent(
+        _filename: Option<str>,
+        _torrent_b64: str,
+        _now_ms: u64,
+    ) -> Probe fails { SangriaError } {
+        fail er_unimplemented()
+    }
+
+    fn peek(_id: u64) -> TakenProbe fails { SangriaError } {
+        match taken {
+            .Some(value) => value.clone(),
+            .None => fail er_unimplemented(),
+        }
+    }
+
     fn take(_id: u64) -> TakenProbe fails { SangriaError } {
         match taken {
             .Some(value) => value.clone(),
