@@ -367,7 +367,7 @@ test.describe('layout and touch targets with mock daemon', () => {
     await expect(page.getByRole('alertdialog')).toBeVisible();
   });
 
-  test('mobile_stacked_toasts_do_not_overlap_bottom_sheet_modal_actions', async ({ browser }) => {
+  test('mobile_toast_stack_clears_top_items_and_bottom_sheet_modals', async ({ browser }) => {
     const page = await phonePage(browser, 390, 844);
     await page.goto(`${baseUrl}/`);
     await expect(page.locator('.download-card').first()).toBeVisible();
@@ -385,7 +385,59 @@ test.describe('layout and touch targets with mock daemon', () => {
       await expect(confirm).toBeHidden();
     }
 
-    // Open a bottom-sheet remove dialog for a paused download while all 3 toasts are stacked.
+    const toasts = page.locator('.toast-region .toast');
+    await expect(toasts).toHaveCount(3);
+
+    // 1. On the main page (no dialog): collapsed card deck sits at the bottom and never
+    //    covers the header, toolbar, or the top download row.
+    //    Wait for the 200ms stack transition to settle before reading deck geometry.
+    await expect
+      .poll(async () => {
+        return await page.evaluate(() => {
+          const front = document
+            .querySelector('.toast-stack__item[data-depth="0"] .toast')
+            ?.getBoundingClientRect();
+          const back1 = document
+            .querySelector('.toast-stack__item[data-depth="1"] .toast')
+            ?.getBoundingClientRect();
+          const back2 = document
+            .querySelector('.toast-stack__item[data-depth="2"] .toast')
+            ?.getBoundingClientRect();
+          if (!front || !back1 || !back2) return false;
+          return (
+            back1.width < front.width - 1 &&
+            back2.width < back1.width - 1 &&
+            back1.bottom > front.bottom + 1 &&
+            back2.bottom > back1.bottom + 1
+          );
+        });
+      })
+      .toBe(true);
+
+    const mainGeometry = await page.evaluate(() => {
+      const stack = document.querySelector('.toast-stack')!.getBoundingClientRect();
+      const front = document
+        .querySelector('.toast-stack__item[data-depth="0"] .toast')!
+        .getBoundingClientRect();
+      const header = document.querySelector('.app-header')!.getBoundingClientRect();
+      const toolbar = document.querySelector('.list-toolbar')!.getBoundingClientRect();
+      const firstRow = document.querySelector('.download-card')!.getBoundingClientRect();
+      return {
+        viewportHeight: window.innerHeight,
+        stack: { top: stack.top, bottom: stack.bottom, height: stack.height },
+        front: { width: front.width, height: front.height, bottom: front.bottom },
+        topAreaBottom: Math.max(header.bottom, toolbar.bottom, firstRow.bottom),
+      };
+    });
+
+    // Compact single-card footprint (not 3 full stacked cards).
+    expect(mainGeometry.stack.height).toBeLessThan(mainGeometry.front.height + 24);
+    // Seated near the bottom, completely clear of header, toolbar, and top download row.
+    expect(mainGeometry.stack.top).toBeGreaterThan(mainGeometry.topAreaBottom);
+    expect(mainGeometry.stack.bottom).toBeLessThanOrEqual(mainGeometry.viewportHeight);
+
+    // 2. Open a bottom-sheet remove dialog while all 3 toasts are stacked:
+    //    the stack moves above the dialog and overlaps nothing on the dialog.
     await page
       .locator('.download-card[data-status="paused"]')
       .first()
@@ -394,56 +446,30 @@ test.describe('layout and touch targets with mock daemon', () => {
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toBeVisible();
 
-    const toasts = page.locator('.toast-region .toast');
-    await expect(toasts).toHaveCount(3);
-
-    const geometry = await page.evaluate(() => {
-      const header = document.querySelector('.app-header')!.getBoundingClientRect();
-      const toastBoxes = Array.from(document.querySelectorAll('.toast-region .toast')).map((el) =>
-        el.getBoundingClientRect(),
-      );
+    const dialogGeometry = await page.evaluate(() => {
+      const stack = document.querySelector('.toast-stack')!.getBoundingClientRect();
+      const dialogBox = document.querySelector('[role="alertdialog"]')!.getBoundingClientRect();
       const footerButtons = Array.from(
         document.querySelectorAll<HTMLElement>('[role="alertdialog"] .dialog__footer button'),
       ).map((button) => {
         const box = button.getBoundingClientRect();
-        const cx = box.left + box.width / 2;
-        const cy = box.top + box.height / 2;
-        const hit = document.elementFromPoint(cx, cy);
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
         return {
           label: button.textContent?.trim() ?? '',
-          box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
           tappable: Boolean(hit && button.contains(hit)),
           hitClass: hit?.className ?? '',
         };
       });
       return {
-        headerBottom: header.bottom,
-        toasts: toastBoxes.map((box) => ({
-          left: box.left,
-          top: box.top,
-          right: box.right,
-          bottom: box.bottom,
-        })),
+        stack: { top: stack.top, bottom: stack.bottom },
+        dialogBox: { top: dialogBox.top, bottom: dialogBox.bottom },
         footerButtons,
       };
     });
 
-    expect(geometry.toasts.length).toBe(3);
-    expect(geometry.footerButtons.length).toBe(2);
-
-    for (const toast of geometry.toasts) {
-      expect(toast.top).toBeGreaterThanOrEqual(geometry.headerBottom);
-      for (const button of geometry.footerButtons) {
-        const overlaps =
-          toast.left < button.box.right &&
-          toast.right > button.box.left &&
-          toast.top < button.box.bottom &&
-          toast.bottom > button.box.top;
-        expect(overlaps, `toast should not overlap "${button.label}"`).toBe(false);
-      }
-    }
-
-    for (const button of geometry.footerButtons) {
+    expect(dialogGeometry.stack.bottom).toBeLessThanOrEqual(dialogGeometry.dialogBox.top);
+    expect(dialogGeometry.footerButtons.length).toBe(2);
+    for (const button of dialogGeometry.footerButtons) {
       expect(button.tappable, `"${button.label}" blocked by ${button.hitClass}`).toBe(true);
     }
 
@@ -453,7 +479,7 @@ test.describe('layout and touch targets with mock daemon', () => {
     await page.context().close();
   });
 
-  test('desktop_stacked_toasts_do_not_overlap_dialog_footer_actions', async ({ page }) => {
+  test('desktop_toast_stack_clears_top_items_and_dialog_actions', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`${baseUrl}/`);
     await expect(page.locator('.download-card').first()).toBeVisible();
@@ -470,17 +496,28 @@ test.describe('layout and touch targets with mock daemon', () => {
       await expect(confirm).toBeHidden();
     }
 
+    await expect(page.locator('.toast-region .toast')).toHaveCount(3);
+
+    // Main page: compact deck at bottom-right, clear of header/toolbar/first row.
+    const mainBox = await page.evaluate(() => {
+      const stack = document.querySelector('.toast-stack')!.getBoundingClientRect();
+      const toolbar = document.querySelector('.list-toolbar')!.getBoundingClientRect();
+      const firstRow = document.querySelector('.download-card')!.getBoundingClientRect();
+      return {
+        stackTop: stack.top,
+        topAreaBottom: Math.max(toolbar.bottom, firstRow.bottom),
+      };
+    });
+    expect(mainBox.stackTop).toBeGreaterThan(mainBox.topAreaBottom);
+
+    // Open Add dialog: stack moves to top-right and does not overlap dialog or footer actions.
     await page.getByRole('button', { name: 'Add download' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
-    await expect(page.locator('.toast-region .toast')).toHaveCount(3);
 
     const geometry = await page.evaluate(() => {
-      const header = document.querySelector('.app-header')!.getBoundingClientRect();
-      const toasts = Array.from(document.querySelectorAll('.toast-region .toast')).map((el) => {
-        const box = el.getBoundingClientRect();
-        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
-      });
+      const stack = document.querySelector('.toast-stack')!.getBoundingClientRect();
+      const dialogBox = document.querySelector('[role="dialog"]')!.getBoundingClientRect();
       const footerButtons = Array.from(
         document.querySelectorAll<HTMLElement>('[role="dialog"] .dialog__footer button'),
       ).map((button) => {
@@ -488,24 +525,27 @@ test.describe('layout and touch targets with mock daemon', () => {
         const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
         return {
           label: button.textContent?.trim() ?? '',
-          box: { left: box.left, top: box.top, right: box.right, bottom: box.bottom },
           tappable: Boolean(hit && button.contains(hit)),
         };
       });
-      return { headerBottom: header.bottom, toasts, footerButtons };
+      return {
+        stack: { left: stack.left, top: stack.top, right: stack.right, bottom: stack.bottom },
+        dialogBox: {
+          left: dialogBox.left,
+          top: dialogBox.top,
+          right: dialogBox.right,
+          bottom: dialogBox.bottom,
+        },
+        footerButtons,
+      };
     });
 
-    for (const toast of geometry.toasts) {
-      expect(toast.top).toBeGreaterThanOrEqual(geometry.headerBottom);
-      for (const button of geometry.footerButtons) {
-        const overlaps =
-          toast.left < button.box.right &&
-          toast.right > button.box.left &&
-          toast.top < button.box.bottom &&
-          toast.bottom > button.box.top;
-        expect(overlaps, `desktop toast should not overlap "${button.label}"`).toBe(false);
-      }
-    }
+    const overlapsDialog =
+      geometry.stack.left < geometry.dialogBox.right &&
+      geometry.stack.right > geometry.dialogBox.left &&
+      geometry.stack.top < geometry.dialogBox.bottom &&
+      geometry.stack.bottom > geometry.dialogBox.top;
+    expect(overlapsDialog, 'desktop toast stack should not overlap dialog').toBe(false);
     for (const button of geometry.footerButtons) {
       expect(button.tappable, `"${button.label}" should not be blocked`).toBe(true);
     }

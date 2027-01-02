@@ -449,24 +449,55 @@ describe('Toast and ToastRegion', () => {
     expect(empty.container.querySelector('.toast-region')).toBeTruthy();
   });
 
-  it('stacks multiple toasts in column order before region children', () => {
+  it('stacks multiple toasts as a depth-layered deck before region children and expands on click', async () => {
+    const onpause = vi.fn();
+    const onresume = vi.fn();
+    const dismissLatest = vi.fn();
     const { container } = render(ToastRegion, {
       props: {
         toasts: [
           { id: 't-1', tone: 'info', title: 'First removed', ondismiss: vi.fn() },
           { id: 't-2', tone: 'info', title: 'Second removed', ondismiss: vi.fn() },
-          { id: 't-3', tone: 'danger', title: 'Action failed', ondismiss: vi.fn() },
+          { id: 't-3', tone: 'danger', title: 'Action failed', ondismiss: dismissLatest },
         ],
+        onpause,
+        onresume,
         children: labelSnippet('<div class="update-prompt">Update ready</div>'),
       },
     });
     const region = container.querySelector('.toast-region');
     expect(region).toBeTruthy();
+    const stack = region!.querySelector('.toast-stack');
+    expect(stack?.getAttribute('data-count')).toBe('3');
+    expect(stack?.getAttribute('data-expanded')).toBeNull();
+
+    const items = Array.from(region!.querySelectorAll<HTMLElement>('.toast-stack__item'));
+    expect(items.map((el) => el.getAttribute('data-depth'))).toEqual(['2', '1', '0']);
+    expect(items[0].hasAttribute('inert')).toBe(true);
+    expect(items[1].hasAttribute('inert')).toBe(true);
+    expect(items[2].hasAttribute('inert')).toBe(false);
+
     const titles = Array.from(region!.querySelectorAll('.toast__title')).map((el) =>
       el.textContent?.trim(),
     );
     expect(titles).toEqual(['First removed', 'Second removed', 'Action failed']);
     expect(region!.lastElementChild?.classList.contains('update-prompt')).toBe(true);
+
+    // Clicking the front dismiss button dismisses without toggling expanded state.
+    await fireEvent.click(within(items[2]).getByRole('button', { name: t('toast.dismiss') }));
+    expect(dismissLatest).toHaveBeenCalledTimes(1);
+    expect(stack?.getAttribute('data-expanded')).toBeNull();
+
+    // Clicking the card body expands the stack and pauses auto-dismiss timers.
+    await fireEvent.click(within(items[2]).getByText('Action failed'));
+    expect(stack?.getAttribute('data-expanded')).toBe('true');
+    expect(items.every((el) => !el.hasAttribute('inert'))).toBe(true);
+    expect(onpause).toHaveBeenCalledTimes(1);
+
+    // Pressing Escape collapses the stack and resumes timers.
+    await fireEvent.keyDown(document, { key: 'Escape' });
+    expect(stack?.getAttribute('data-expanded')).toBeNull();
+    expect(onresume).toHaveBeenCalledTimes(1);
   });
 });
 

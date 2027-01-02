@@ -48,8 +48,12 @@
     padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
     background: var(--color-surface-2);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
+    border-color: color-mix(in srgb, var(--color-text) 14%, var(--color-border));
+    border-radius: var(--radius-xl);
     box-shadow: var(--shadow-2);
+  }
+  .toast > * {
+    transition: opacity var(--duration-fast) var(--ease-out);
   }
   .toast > :global(.icon) {
     color: var(--color-text-2);

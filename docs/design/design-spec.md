@@ -534,8 +534,10 @@ Popup under its button, right-aligned, at least 192 wide; opens upwards if there
 BulkActionsMenu items: Pause all (disabled if nothing is queued, preparing or downloading), Resume all (disabled if nothing is paused), separator, Clear finished (disabled if nothing is finished; opens a confirmation).
 
 ### 3.30 Toast, ToastRegion
-Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`. Position: top below the header (clearing `--safe-top`), full width on narrow; top right below the header, 384 wide, from 640px, so stacked notifications never cover bottom-sheet modals or dialog action footers.
-- Newest at the bottom, at most 3; a fourth removes the oldest. Visible 5 s, `danger` 10 s; the timer stops while hovered or focused and while the page is hidden.
+Icon, title, optional detail (2 lines), optional action, dismiss. Tones `info`, `success`, `danger` colour the icon only; the surface is always `surface-2`.
+- Stacked card deck: newest toast sits on front; up to 2 older toasts peek subtly beneath it (`translateY` + progressive scale) so multiple notifications occupy a single-card footprint instead of a tall column. Hovering or focusing on desktop (or tapping the stack body on touch) fans the stack out and pauses auto-dismiss.
+- Position: bottom (full width on narrow; bottom right, 352 wide, from 640px) so the header, toolbar, and top downloads are never covered; scrollable pages add matching bottom clearance while toasts are visible. When any modal dialog is open (`body.dialog-open`), the stack repositions to the top (full width on narrow, top right from 640px) and dialogs reserve matching top clearance so toasts never cover bottom-sheet actions or dialog content.
+- At most 3 toasts; a fourth removes the oldest. Visible 5 s, `danger` 10 s; the timer stops while hovered, focused, expanded, or while the page is hidden.
 - Several downloads finishing within 1 s: one toast each, up to the limit.
 - No completion toast for the download whose detail view is open.
 - `role="status"`, `danger` uses `role="alert"`. The region is always in the DOM.
