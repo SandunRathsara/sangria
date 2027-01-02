@@ -308,7 +308,7 @@ Polling fallback (DL-4): if the stream fails three times in a row, the client po
 | 405 | `bad_request` (defined path with an unsupported method) |
 | 409 | `bad_status`, `probe_not_failed`, `name_taken`, `last_location`, `already_exists` |
 | 413 | `body_too_large` (over 256 KiB, or over 6 MiB on `POST /api/probes/torrent`) |
-| 422 | `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable`, `bad_torrent`, `insufficient_space` (includes `needed_bytes` and `available_bytes`) |
+| 422 | `bad_request`, `missing_parameter`, `too_many_links`, `bad_name`, `bad_icon`, `bad_path`, `bad_order`, `bad_subscription`, `dir_unavailable`, `bad_torrent`, `insufficient_space` (includes `needed_bytes` and `available_bytes`) |
 | 500 | `internal` |
 | 503 | `engine_unavailable` |
 

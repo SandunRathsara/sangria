@@ -5,6 +5,53 @@ All notable changes to Sangria are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2027-01-02
+
+### Added
+
+- `.torrent` file upload and selective torrent/magnet file picking: drag-and-drop
+  or pick `.torrent` files up to 4 MiB in the Add dialog (`POST /api/probes/torrent`),
+  choose individual files (with Select all/none, Shift-click range selection,
+  filtering for >8 files, and a piece-boundary notice), and persist private
+  `0600` `.torrent` metadata and selections across restarts and retries until
+  removal (#9).
+- Global download speed cap: set `aria2.max_overall_download_limit` in
+  `config.toml` or adjust live from Settings (`PATCH /api/settings`) with binary
+  presets (Unlimited, 1/2/10/25 MiB/s), custom MiB/s input, Reset to config
+  default, persistent `<data>/settings.json`, and a subtle `Cap X MiB/s` header
+  indicator (#10).
+- Queue reordering: queued downloads appear in a dedicated **Queued** group
+  ordered by `queue_position`, with a keyboard-accessible `…` menu (**Move to
+  top**, **Move up**, **Move down**) backed by `POST /api/downloads/{id}/queue`
+  and saved to the aria2 session (#11).
+- Free disk-space preflight and `sangria doctor` check: starting a download with
+  a known size checks available space on the target mount point (minus remaining
+  bytes of active/queued jobs on the same mount plus 100 MiB headroom), returning
+  `422 insufficient_space` with `needed_bytes` and `available_bytes` without
+  consuming the preview so users can pick another location or **Start anyway**;
+  `sangria doctor` now reports `OK disk_space:` (#12).
+- Stalled download detection, one-click Retry, and error recovery hints:
+  configurable `downloads.stall_timeout_seconds` (default `60`, `0` disables)
+  marks zero-progress active downloads as `stalled` with a one-click **Retry**
+  that reconnects while preserving partial files (`continue=true`), and
+  DownloadDetail displays a concrete **Suggested next step** for every
+  `DownloadError.code` (#13).
+- Real-aria2 Playwright E2E coverage for all five v0.4.0 features (`features.spec.ts`)
+  and refreshed v0.4.0 documentation screenshots under `docs/design/screens/`.
+
+### Changed
+
+- Active downloads at `0 B/s` now show `Connecting…` until `stall_timeout_seconds`
+  elapses instead of immediately reporting `Stalled`, and stalled zero-peer
+  torrents/magnets note `No peers yet — check trackers or DHT` (#13).
+- Unselected torrent/magnet files in `FileList` render calmly dimmed with a
+  `Skipped` badge instead of a progress bar (#9).
+- Managed aria2 directives now include `rpc-max-request-size=8M`,
+  `max-overall-download-limit`, `bt-save-metadata=true`,
+  `rpc-save-upload-metadata=true`, and `bt-remove-unselected-file=false`;
+  `POST /api/probes/torrent` allows up to 6 MiB JSON bodies while all other
+  routes keep the 256 KiB cap (#9, #10).
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

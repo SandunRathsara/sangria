@@ -273,9 +273,10 @@ after typing stops, a visually hidden `aria-live="polite"` region announces `sea
 
 ### 3.8 DownloadGroup
 `<section>` with an `<h2>` and `<ul class="download-list">`. All groups share one bordered container (`surface`, radius
-`lg` from 640px, edge to edge below). The heading is 12/500 in `text-2`. Order: "In progress" (unfinished, newest
-`added_at_ms` first), then one group per local calendar day of `finished_at_ms` (Today, Yesterday, date), newest first.
-Empty groups are not rendered. The heading "In progress" is also shown when it is the only group.
+`lg` from 640px, edge to edge below). The heading is 12/500 in `text-2`. Order: "In progress" (`downloading`,
+`preparing`, `paused`, newest `added_at_ms` first), "Queued" (`queued`, ordered by `queue_position` ascending), then
+one group per local calendar day of `finished_at_ms` (Today, Yesterday, date), newest first. Empty groups are not
+rendered. The heading "In progress" is also shown when it is the only group.
 
 ### 3.9 DownloadCard
 The name is historical: it is a row.
@@ -294,16 +295,18 @@ The name is historical: it is a row.
 
 | Status | Meta line (dot-separated) | Bar | Figures | Buttons |
 |---|---|---|---|---|
-| `queued` | status · location | none | size (with bytes: percent, bytes) | Pause, Remove |
+| `queued` | status · location | none | size (with bytes: percent, bytes) | Queue menu (`…`: Move to top / Move up / Move down), Pause, Remove |
 | `preparing` | status · location | muted indeterminate | `progress.preparing`, `progress.preparingPeers` | Pause, Remove |
-| `downloading` | status · location | wine | percent, bytes, speed, time left | Pause, Remove |
-| `downloading`, size unknown | status · location | wine indeterminate | `progress.bytesUnknown`, speed, `size.unknown` | Pause, Remove |
+| `downloading` | status · location | wine | percent, bytes, speed, time left | Pause, Remove (plus Retry when `stalled`) |
+| `downloading`, size unknown | status · location | wine indeterminate | `progress.bytesUnknown`, speed, `size.unknown` | Pause, Remove (plus Retry when `stalled`) |
 | `paused` | status · location | muted | percent, bytes | Resume, Remove |
 | `completed` | status icon, size · location · finish time | none; green for 2.4 s after completing live | none | Remove |
 | `failed` | status · location · finish time; the reason on the next line | muted at the point of failure; none if no bytes were received | percent, bytes | Retry, Remove |
 
-- Time left is `progress.stalled` when `speed_bps` is 0, and `progress.etaUnknown` when speed is above 0 but
-  `eta_seconds` is null.
+- When active at `speed_bps === 0`, time left shows `progress.connecting` (`Connecting…`) until the daemon marks
+  `stalled === true`; once `stalled` is true, rows show `progress.stalled` (or `progress.stalledNoPeers` on 0-peer
+  magnets/torrents) alongside a one-click Retry action. When speed is above 0 but `eta_seconds` is null, time left is
+  `progress.etaUnknown`.
 - **Selected** (its detail panel is open): `surface-2` and a 2px `text-2` line at the left, `aria-current="true"` on the
   link.
 - **Disabled** (no connection or engine): buttons disabled, link still works.

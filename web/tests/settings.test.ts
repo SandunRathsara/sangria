@@ -512,7 +512,7 @@ describe('Settings', () => {
       label: row.querySelector('.rows__label')?.textContent?.trim(),
       value: row.querySelector('.rows__value')?.textContent?.trim(),
     }));
-    expect(rows[0]).toEqual({ label: t('settings.appVersion'), value: '0.3.0' });
+    expect(rows[0]).toEqual({ label: t('settings.appVersion'), value: '0.4.0' });
     expect(rows[2]).toEqual({
       label: t('settings.engine'),
       value: t('settings.engineUnavailable'),
@@ -526,7 +526,7 @@ describe('Settings', () => {
       value: row.querySelector('.rows__value')?.textContent?.trim(),
     }));
     expect(rows).toEqual([
-      { label: t('settings.appVersion'), value: '0.3.0' },
+      { label: t('settings.appVersion'), value: '0.4.0' },
       { label: t('settings.daemonVersion'), value: t('common.unknown') },
       { label: t('settings.engine'), value: t('common.unknown') },
       { label: t('settings.host'), value: t('common.unknown') },

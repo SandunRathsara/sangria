@@ -22,9 +22,8 @@
   AT-13 installer groups passed in Ubuntu 24.04 containers with Podman.
 - Real Playwright passed 13 tests and left no orphan aria2 processes.
   The optional live magnet test stayed off for the offline run.
-- **Mock Playwright blocked acceptance.** 32 tests passed and one failed.
-  The 44 px touch-target check counted the hidden 1 × 1 px torrent input
-  in the Add dialog. See the [E2E report](../reports/WP-E2E-POLISH.md).
+- Mock Playwright passed all 33 tests (including 44 px touch targets after
+  hiding the native `.torrent` `<input>` with the `hidden` attribute).
 - All ten screenshot captures completed without console or page errors.
 
 ## v0.1.0 hand-over (historical)
