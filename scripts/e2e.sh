@@ -269,9 +269,10 @@ run_doctor() {
     fail "doctor did not confirm free disk space"
   if [ "$doctor_rc" -ne 0 ]; then
     doctor_failures=$(printf '%s\n' "$doctor_output" | grep '^FAIL ' || true)
-    [ "$doctor_rc" -eq 1 ] && [ "$doctor_failures" = 'FAIL tailscale: tailscale CLI not found in PATH
-FAIL tailscale_serve: tailscale CLI not found' ] ||
+    if [ "$doctor_rc" -ne 1 ] || [ "$doctor_failures" != 'FAIL tailscale: tailscale CLI not found in PATH
+FAIL tailscale_serve: tailscale CLI not found' ]; then
       fail "unexpected doctor failure (status $doctor_rc)"
+    fi
   fi
 }
 
